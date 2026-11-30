@@ -144,10 +144,8 @@ movement, no opening balance, no wallet, no UI. **Open owner decision before any
 mechanism (and who holds delegation authority) for assigning `billing.account.provision` — S5 has no runtime
 assignment path; G4 keeps every API path fail-closed. Details: `BILLING.md`, `DATABASE.md`, `SECURITY.md`,
 `API.md`.
-**S6 — ordered account locking + BillingAccount lifecycle transitions — IMPLEMENTED + VERIFIED locally
-(`verify-clean`), committed on branch `feat/phase-13-2b-s6-billing-account-lifecycle` (worktree from `main`
-`e6e06ef`) and released through the S6 PR (owner authorization 2026-11-30: commit, push, PR, PR CI — **merge
-NOT authorized**); NOT deployed; commercial billing NOT activated.** Owner decisions S6-D1..D4 recorded as
+**S6 — ordered account locking + BillingAccount lifecycle transitions — IMPLEMENTED + VERIFIED
+(`verify-clean`), MERGED (`main`, PR #35, merge `cd06bb3`, 2026-11-30; PR CI job 141675546414 and post-merge CI job 141678520853 green); merged by the owner. NOT deployed; commercial billing NOT activated.** Owner decisions S6-D1..D4 recorded as
 **ADR-0022 Amendment 6** (supersedes the BA-13 runtime column-UPDATE clause). Migration
 `20261128180000_billing_account_lifecycle`: append-only `BillingAccountTransition` history (BL011 guard,
 deferred BL010 completeness against the ALLOWED audit event), ordered lock primitive
@@ -164,7 +162,7 @@ the refund-vs-forfeit decision (13-8 / Phase 15) remain mandatory before commerc
 **Tracked security gates:** financial-permission assignment/delegation governance (no real-user
 assignment); runtime-role `StepUpGrant` insertion weakness; QA-LEASE-001; SEC-DEP-001; production RLS
 (ADR-0005); commercial closure obligations; Node 20 CI maintenance.
-**NEXT (owner-gated):** merge of the S6 PR (separate authorization); S8 / S7 / S9 not started.
+**NEXT (owner-gated, not started):** S8 restricted metadata reads (separate authorization); then S7, S9.
 **SEC-DEP-001 (mandatory before commercial Beta):** CI dependency audit reports 44 advisories (4 critical,
 18 high); unresolved exploitable critical/high production vulnerabilities block commercial deployment.
 **CI maintenance (separate, not S1):** CI #58 shows a GitHub Actions Node.js 20 deprecation warning
@@ -1149,3 +1147,4 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-11-28 | **Phase 13-2B S4 — chart of accounts foundation** implemented on `feat/phase-13-2b-s4-chart-of-accounts` (worktree from `main` `fd0c3d1`) under owner decisions D1–D6 and AUTO-001; verified on the disposable `local-verify` environment and in CI; inert (no runtime EXECUTE). QA-LEASE-001 investigation recorded (false detection suspected, unconfirmed); S2 review registers reconciled. |
 | 2026-11-28 | **Phase 13-2B S5 — platform BillingAccount provisioning IMPLEMENTED + VERIFIED** (owner decisions O1–O7). P1 merged first (PR #33). New clean isolated verification profile `verify-clean` (PG 127.0.0.1:5436 / Redis 6383; the retained `local-verify` env with its S4 checksum mismatch left untouched). Migration `20261128150000_billing_account_provisioning`; SECURITY DEFINER `billing.billing_account_provision` with DB-side authority checks + deferred completeness BP010; direct BillingAccount INSERT grant rejected; runtime audit SELECT revoked. EXECUTED on verify-clean: 22/22 migration checksums, all drift blocks + PRIV_CHECK_OK, new S5 E2E 31/31, full E2E lane 34 files passed / 3 skipped, 369 tests passed / 3 skipped, API unit 49 files / 593, web 39 / 257, typecheck, lint, build. Not deployed. |
 | 2026-11-28 | **Phase 13-2B S6 — BillingAccount lifecycle + ordered locking IMPLEMENTED + VERIFIED locally** (owner decisions S6-D1..D4 → ADR-0022 Amendment 6). Branch `feat/phase-13-2b-s6-billing-account-lifecycle` from `main` `e6e06ef` (S5 merged, PR #34). Migration `20261128180000_billing_account_lifecycle`; endpoint `POST /v1/platform/billing-accounts/{id}/transitions`; permissions `billing.account.suspend` / `billing.account.close`. EXECUTED on `verify-clean`: 23/23 migration checksums match; every drift block incl. `BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK` and `PRIV_CHECK_OK`; S6 E2E 23/23; full E2E lane 35 files passed / 3 skipped, 392 tests passed / 3 skipped; API unit 50 files / 606 passed; web 39 / 257 passed; typecheck, lint and production build green. QA-LEASE-001: the first full E2E attempt (15:41–15:46) aborted fail-closed with "run lease LOST" after 17 of 38 files, none failing; unit tests and a production build were running on the same machine in that window, but **no evidence links the abort to that load** — cause not established. The guard was not bypassed; the re-run (15:49, nothing else running) passed. Both logs preserved with SHA-256 in `D:\Claude Dev\portal.telvyn-evidence\qa-lease-001\2026-11-28-s6\`. 2026-11-30: owner approved the reason codes and authorized commit / push / PR / PR CI (not merge). |
+| 2026-11-30 | **Phase 13-2B S6 MERGED** — PR #35 (commits `75500a1` + `8315ac9`) merged by the owner at 06:41 UTC, `main` = `cd06bb3`. PR CI `typecheck · lint · test · build` job 141675546414 success (4m03s); post-merge CI job 141678520853 success (2m55s); dependency audit (advisory) green on both. Status lines reconciled in a docs-only follow-up. NOT deployed; commercial billing NOT activated; S8 not started. |

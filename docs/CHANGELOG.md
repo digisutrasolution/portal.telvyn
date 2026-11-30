@@ -5,6 +5,10 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Changed
+- 2026-11-30 — **S6 merge reconciliation (docs only):** S6 MERGED (`main`, PR #35, merge `cd06bb3`, 2026-11-30; PR CI job 141675546414 and post-merge CI job 141678520853 green). PROJECT_STATE, ROADMAP, BILLING and
+  SECURITY status lines updated from "PR open, merge not authorized" to merged. No code or schema change.
+
 ### Added
 - 2026-11-28 — **Phase 13-2B S6 — BillingAccount lifecycle transitions + ordered account locking** (owner
   decisions S6-D1..D4, ADR-0022 Amendment 6; NOT deployed; commercial billing not activated; no money
