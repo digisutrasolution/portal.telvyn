@@ -865,7 +865,7 @@ Owner decisions O1–O7. Controls, each enforced in the application AND re-check
 - **Open owner decision:** the governed assignment mechanism and delegation authority for
   `billing.account.provision` (no runtime path exists in S5; fixture rows are used by tests only).
 
-## BillingAccount lifecycle transitions — IMPLEMENTED (Phase 13-2B S6, 2026-11-28; S6 PR, NOT merged, NOT deployed)
+## BillingAccount lifecycle transitions — MERGED (Phase 13-2B S6, PR #35, `cd06bb3`, 2026-11-30; NOT deployed)
 
 Owner decisions S6-D1..D4 (ADR-0022 Amendment 6). Controls, each enforced in the application AND re-checked
 in the database:

@@ -78,7 +78,7 @@ action. Those are later, owner-gated slices.
   (before 13-3/13-4 postings) are still to be designed and accepted. The runtime cannot open accounts until S5.
 - **13-2B S5 — MERGED (`main`, PR #34, merge `e6e06ef`); NOT deployed.** Platform provisioning of
   zero-balance PREPAID accounts (see `API.md`, `DATABASE.md`).
-- **13-2B S6 — IMPLEMENTED + VERIFIED (`verify-clean`); S6 PR open, merge not authorized; NOT deployed.** Lifecycle
+- **13-2B S6 — MERGED (`main`, PR #35, merge `cd06bb3`); NOT deployed.** Lifecycle
   transitions under the ordered account lock (ADR-0022 Amendment 6, S6-D1..D4): ACTIVE↔SUSPENDED
   (`billing.account.suspend`), ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE, CLOSING→CLOSED
   (`billing.account.close`); CLOSED terminal. Each transition needs the platform tenant, the edge's
