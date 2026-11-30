@@ -1,9 +1,10 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import type { BillingAccountStatus, Currency, FinancialAuditDecision, Prisma } from "@prisma/client";
 import type { RequestContext } from "@/common/request-context";
 import type { TenantContext } from "@/authz/tenant-context";
 import { AuditService } from "@/authz/audit.service";
 import { PrismaService } from "@/infra/prisma.service";
+import { financialReadErrorKind, financialReadHttpError } from "./financial-read.errors";
 import {
   FINANCIAL_READ_STATEMENT_TIMEOUT_MS,
   pageOf,
@@ -87,12 +88,6 @@ const accountView = (r: AccountRow): BillingAccountView => ({
   isDefault: r.is_default,
   createdAt: iso(r.created_at),
 });
-
-/** PostgreSQL SQLSTATE from a Prisma raw-query error. */
-function sqlstateOf(err: unknown): string | undefined {
-  const e = err as { code?: string; meta?: { code?: string } };
-  return e?.code === "P2010" && typeof e.meta?.code === "string" ? e.meta.code : undefined;
-}
 
 /**
  * Restricted financial metadata reads (Phase 13-2B S8; ADR-0022 BA-01 / BA-12,
@@ -231,7 +226,7 @@ export class FinancialReadService {
     return page;
   }
 
-  /** READ ONLY transaction + statement timeout; maps the read functions' SQLSTATEs. */
+  /** READ ONLY transaction + statement timeout; maps authority / input / capacity errors (financial-read.errors). */
   private async read<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     try {
       return await this.prisma.$transaction(
@@ -243,10 +238,10 @@ export class FinancialReadService {
         { timeout: FINANCIAL_READ_STATEMENT_TIMEOUT_MS * 2, maxWait: 5_000 },
       );
     } catch (e) {
-      const code = sqlstateOf(e);
-      if (code === "RD001") throw new ForbiddenException("Missing the financial read authority required for this request");
-      if (code === "RD002" || code === "RD003") throw new BadRequestException("Invalid financial read request");
-      this.logger.error(`financial read failed: ${code ?? (e instanceof Error ? e.name : "unknown")}`);
+      const mapped = financialReadHttpError(e);
+      if (mapped && mapped.getStatus() === 503) this.logger.warn(`financial read at capacity: ${financialReadErrorKind(e)}`);
+      if (mapped) throw mapped;
+      this.logger.error(`financial read failed: ${financialReadErrorKind(e)}`);
       throw e;
     }
   }

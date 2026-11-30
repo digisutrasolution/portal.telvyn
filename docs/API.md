@@ -640,4 +640,6 @@ Contract operations in `packages/contracts/openapi/telvyn.v1.yaml`: `listOwnBill
   billingAccountId, actorUserId, actorTenantId, permission, reasonCode, before, after, details,
   correlationId`. No balances.
 - **Errors:** 400 invalid query (incl. audit window > 92 days or `to` ≤ `from`); 401; 403 missing key / MFA
-  / platform; 404 unknown or out-of-scope account (identical).
+  / platform; 404 unknown or out-of-scope account (identical); 503 reads temporarily at capacity — no
+  connection or transaction slot within 5 s, or the 5 s statement timeout — safe to retry (reads have no side
+  effects; no `Retry-After` header).

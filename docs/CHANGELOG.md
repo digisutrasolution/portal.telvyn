@@ -6,6 +6,12 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Fixed
+- 2026-11-30 — **S8 financial reads: capacity exhaustion is a 503, not a 500.** Under heavy concurrent load
+  a read could not start its interactive transaction within 5 s (Prisma P2028) and surfaced as an HTTP 500.
+  `financial-read.errors.ts` now maps P2024 / P2028 and SQLSTATE 57014 / 53300 to 503 "temporarily at
+  capacity; retry shortly" (403 / 400 / 404 unchanged; other faults stay 500; logs carry the code only).
+  OpenAPI declares 503 on the seven S8 read operations. Unit tests plus E2E with real P2028 / 57014 errors
+  captured through the restricted runtime role.
 - 2026-11-30 — **S8 E2E harness flake (test-only):** post-merge CI on `main` `c36d84f` (job 141723682366)
   failed one S8 test — the concurrent-read case ended with `read ECONNRESET` after 39 ms (it had passed on
   the PR's CI and locally). The suite drove supertest against a non-listening server, so each request opened

@@ -1447,7 +1447,7 @@ export interface paths {
         };
         /**
          * Read the append-only financial audit trail (platform only, audited)
-         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). PLATFORM member + `billing.audit.read` (wildcard-excluded, MFA); there is no tenant path. Masked projection: never the step-up grant id, idempotency key, ledger transaction id, IP address or user agent. When both bounds are given the window must be positive and at most 92 days. Recorded in the operational audit log. Audit history is never modified.
+         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). PLATFORM member + `billing.audit.read` (wildcard-excluded, MFA); there is no tenant path. Masked projection: never the step-up grant id, idempotency key, ledger transaction id, IP address or user agent. When both bounds are given the window must be positive and at most 92 days. Recorded in the operational audit log. Audit history is never modified. 503 when reads are temporarily at capacity (safe to retry).
          */
         get: operations["listFinancialAuditEvents"];
         put?: never;
@@ -5203,6 +5203,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     getOwnBillingAccount: {
@@ -5229,6 +5230,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     listOwnBillingAccountTransitions: {
@@ -5259,6 +5261,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     listPlatformBillingAccounts: {
@@ -5289,6 +5292,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     provisionBillingAccount: {
@@ -5357,6 +5361,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     listPlatformBillingAccountTransitions: {
@@ -5387,6 +5392,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     transitionBillingAccount: {
@@ -5467,6 +5473,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
 }

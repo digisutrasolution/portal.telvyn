@@ -1909,6 +1909,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/billing-accounts/{id}:
     get:
       tags: [billing]
@@ -1930,6 +1931,7 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/billing-accounts/{id}/transitions:
     get:
       tags: [billing]
@@ -1953,6 +1955,7 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/platform/billing-accounts:
     get:
       tags: [billing]
@@ -1978,6 +1981,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
     post:
       tags: [billing]
       summary: Provision a zero-balance PREPAID billing account for a customer tenant (platform)
@@ -2046,6 +2050,7 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/platform/billing-accounts/{id}/transitions:
     get:
       tags: [billing]
@@ -2068,6 +2073,7 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
     post:
       tags: [billing]
       summary: Change a billing account's lifecycle status (platform)
@@ -2136,6 +2142,7 @@ paths:
         idempotency key, ledger transaction id, IP address or user agent. When
         both bounds are given the window must be positive and at most 92 days.
         Recorded in the operational audit log. Audit history is never modified.
+        503 when reads are temporarily at capacity (safe to retry).
       operationId: listFinancialAuditEvents
       parameters:
         - { name: tenantId, in: query, required: false, schema: { type: string, format: uuid } }
@@ -2155,6 +2162,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
