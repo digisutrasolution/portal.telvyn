@@ -286,6 +286,34 @@ column and function privileges are granted by that migration and drift-checked
   check accepts such catalogue rows only on a database carrying the admin-set
   `telvyn.e2e_instance` marker.
 
+## Financial governance owner `telvyn_fin_gov` (Phase 13-3B, ADR-0024) — IMPLEMENTED + VERIFIED (not deployed)
+
+**Bootstrap order now creates `telvyn_fin_gov`.** `scripts/db/trust-roles-bootstrap.sql` (admin, never a
+migration) creates — or refuses to adopt an elevated or member — `telvyn_fin_gov`: `NOLOGIN NOSUPERUSER
+NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION NOINHERIT`, no membership, `USAGE ON SCHEMA public`
+only. It owns the `billing.fin_gov_*` functions; it never logs in and no runtime identity can `SET ROLE`
+to it. Order per environment (CI, verify, any future environment):
+
+1. Restricted-role bootstrap (`ci-bootstrap-roles.sql` in CI / `ledger-dev-bootstrap.sql` locally).
+2. `trust-roles-bootstrap.sql` — `telvyn_authn`, `telvyn_finance` **and `telvyn_fin_gov`**.
+3. `ledger-migration-pre.sql` — the pre/post window now also covers `telvyn_fin_gov`: it asserts the role
+   exists unelevated, then grants `telvyn_fin_gov TO telvyn_migrator WITH INHERIT FALSE, SET TRUE` and
+   asserts ADMIN FALSE / SET TRUE / INHERIT FALSE.
+4. `prisma migrate deploy` as `telvyn_migrator` — `20261130210000` fails closed if the role is missing,
+   elevated, or the window is not open; `20261130210100` asserts the function ACLs.
+5. `ledger-migration-post.sql` — revokes the `telvyn_fin_gov` membership and fails closed if it remains or
+   if the role gained LOGIN / SUPERUSER / BYPASSRLS.
+6. Grants scripts (`ci-bootstrap-grants.sql` / `ledger-dev-grants.sql`) — classify the four governance
+   tables and keep only the migration-defined `telvyn_app` column read of `FinancialPermissionAssignment`.
+7. `ledger-drift-check.sql` (`FIN_GOV_DRIFT_OK`, extended TB-R2 allow-list) and `ci-privilege-check.sql`
+   (`PRIV_CHECK_GOVERNANCE_OK`).
+
+No new credential or environment variable: governance actions run on the existing `telvyn_finance` pool
+(`FINANCE_DATABASE_URL`; still three pools, OPS-POOL-001). Governance keys for real people are provisioned
+only through `scripts/db/fin-gov-bootstrap.sql` (`RUNBOOK.md`) — **not authorized for production users in
+13-3B**. Process isolation (TB-RR-1, `docs/design/TB-RR-1-process-isolation.md`) is PROPOSED, not
+implemented, and mandatory before commercial activation.
+
 ## To fill in as they land
 
 Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod hosting

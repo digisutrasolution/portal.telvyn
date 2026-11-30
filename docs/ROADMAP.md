@@ -124,10 +124,22 @@ work merged with 13-2A (PR #26).
 
 | Slice | Scope | Status |
 |---|---|---|
-| 13-3A | Financial trust-boundary remediation (ADR-0023): three runtime identities, owner-only protected authority, catalogue-keyed single-use posting authorization, mandatory posting audit | Implemented + verified (this slice's PR); FIN-TRUST-001/002/003 remediated for credential compromise; residual TB-RR-1 (process isolation) needs an owner decision; NOT deployed |
-| 13-3B | Maker-checker governance for financial-key assignment (OSF-GOV-001) — the first runtime assignment path, recognised by the 13-3A guards | Not started (owner-gated) |
-| 13-3C | Counterparty treatment + first catalogued operation (proposed `prepaid.funding.manual`), mandatory positive end-to-end posting test | Not started (owner decisions open) |
+| 13-3A | Financial trust-boundary remediation (ADR-0023): three runtime identities, owner-only protected authority, catalogue-keyed single-use posting authorization, mandatory posting audit | Implemented + verified; **merged** (PR #42, `main` `5f7f10e`); FIN-TRUST-001/002/003 remediated for credential compromise; residual TB-RR-1 (process isolation) needs an owner decision; NOT deployed |
+| 13-3B | Maker-checker governance for financial-key assignment (OSF-GOV-001) — the first runtime assignment path, recognised by the 13-3A guards | **Implemented + verified** `feat/phase-13-3b-financial-governance` (ADR-0024, owner-authorized 2026-11-30); gate evidence EXECUTED; NOT deployed; no real-user assignment; governance UI deferred (UI-GOV-001) |
+| TB-RR-1 | Process isolation of authentication trust and financial execution (authn-svc / finance-svc, KMS-held TOTP key, actor attestations) | **Design PROPOSED** (`docs/design/TB-RR-1-process-isolation.md`); not implemented; needs its own owner authorization and a superseding ADR; **mandatory before commercial activation** |
+| 13-3C | Counterparty treatment + first catalogued operation (proposed `prepaid.funding.manual`), mandatory positive end-to-end posting test | Not started — **not authorized** (owner decisions open) |
 | 13-3D.. | Balance read function, wallet projection, closure obligations | Not started |
+
+**13-3B decisions (ADR-0024 G1–G10, Accepted 2026-11-30; taken by engineering under the owner's 13-3B
+authorization, owner may ratify or amend):** G1 `billing.*` authority only from ACTIVE
+`FinancialPermissionAssignment`s; G2 drift-pinned policy catalogue; G3 delegation keys
+`billing.governance.*` separate and OWNER_ONLY; G4 owner bootstrap script only, no runtime bootstrap; G5
+maker-checker state machine with details-hash review; G6 24 h request expiry (72 h cap), no assignment
+expiry yet; G7 independent actor checks with purpose-, session- and transaction-bound step-up, separation
+of duties and 90-day reciprocity; G8 atomic append-only governance audit; G9 no real-user assignment in
+13-3B, TB-RR-1 before any; G10 NOLOGIN owner `telvyn_fin_gov`. Owner values still open: dual-control
+thresholds, re-certification period, governance-event retention, who holds `billing.governance.revoke` in
+production, whether governance keys ever become maker-checker grantable.
 
 **S3 database decisions (OWNER-APPROVED 2026-11-26):** S3-D1 label required, non-blank, unique per
 tenant on `lower(btrim(label))` among non-CLOSED accounts (max length → S5); S3-D2 successor lineage

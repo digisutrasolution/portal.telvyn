@@ -124,6 +124,126 @@ Operational notes:
   `AZ010`/`AZ011` an MFA-state / trusted-writer violation. None of these is retried.
 - Granting a `billing.*` permission to anyone requires the schema owner today; there is no runtime
   path until 13-3B (maker-checker). Do not assign financial permissions to real users.
+  *Update 2026-11-30 (Phase 13-3B, ADR-0024 — implemented + verified):* a role-held
+  `billing.*` key no longer confers anything; financial permissions are granted only through the governed
+  procedures in the next section. Still: do not assign financial permissions to real users.
+
+## Financial permission governance (Phase 13-3B, ADR-0024) — keys, revocation, expiry
+
+Status: implemented + verified (`feat/phase-13-3b-financial-governance`); **not deployed**. No
+financial permission is assigned to a real user. Every database that receives
+`20261130210000_financial_permission_governance` needs `telvyn_fin_gov` first — re-run
+`scripts/db/trust-roles-bootstrap.sql` exactly as in the previous section (it is idempotent and now also
+creates `telvyn_fin_gov`), then `ledger-migration-pre.sql` → `prisma migrate deploy` →
+`ledger-migration-post.sql` (`DEVOPS.md`).
+
+### Provision a governance key (`fin-gov-bootstrap.sql`) — NOT AUTHORIZED for production users in 13-3B
+
+The four keys `billing.governance.request` / `.approve` / `.revoke` / `.read` are OWNER_ONLY: the API
+cannot grant them. One run inserts **one** BOOTSTRAP assignment and its OWNER event atomically. Every run
+needs an owner-approved change reference; in 13-3B it may be run only on an isolated dev / verify
+database for test identities. Running it for a real person — on any environment — waits for the
+commercial-activation gate (TB-RR-1, ADR-0024 G9) and a separate owner authorization.
+
+Run as the cluster/bootstrap administrator of **that** database (it must be able to `SET ROLE
+telvyn_migrator`; never 5432/5433/5434 protected instances without separate authorization). The membership
+id and change reference are copied from the owner-approved change record; the script asserts the database
+name, `confirm_target`, the key (governance keys only), the change-reference format
+(`^[A-Z][A-Z0-9_-]{2,63}$`), and that the membership is ACTIVE, MFA-enabled, in an ACTIVE PLATFORM tenant,
+and does not already hold the key:
+
+```powershell
+# From the repo root (D:\Claude Dev\portal.telvyn.co). Example: the isolated ledger dev cluster.
+# $MembershipId and $ChangeRef come from the owner-approved change record; one key per run.
+Get-Content scripts/db/fin-gov-bootstrap.sql | docker exec -i telvyn-ledger-dev-pg `
+  psql -U telvyn_ledger_admin -d telvyn_ledger_e2e -v ON_ERROR_STOP=1 -v confirm_target=1 `
+  -v db_name=telvyn_ledger_e2e -v membership_id=$MembershipId `
+  -v permission_key=billing.governance.approve -v change_ref=$ChangeRef -f -
+```
+
+Expected last line: `FIN_GOV_BOOTSTRAP_OK: one governance assignment and its OWNER event committed.` Any
+`ABORT:` line means nothing was written. Separation of duties is only meaningful with at least two
+distinct approvers (`billing.governance.approve`) who are not the requesters of each other's grants
+(FG020 / FG021); provision request, approve, revoke and read keys to different people where possible.
+
+### Emergency revocation
+
+Pick the fastest path that is available; each one is immediate, permanent and audited
+(`FinancialPermissionEvent`). Re-activating a membership or user later restores **nothing** — authority
+needs a new governed request.
+
+**A. Via the API (preferred — needs a member holding `billing.governance.revoke` with MFA).** Find the
+ACTIVE assignment (`billing.governance.read`), take a step-up grant for purpose
+`financial_permission.revoke` with the revoker's current TOTP code, then revoke within 300 s:
+
+```bash
+# 1. List the subject's active assignments (reader token).
+curl -fsS "https://api.portal.telvyn.co/v1/platform/financial-permission-assignments?status=ACTIVE&userId=$SUBJECT_USER_ID" \
+  -H "Authorization: Bearer $TELVYN_PLATFORM_TOKEN"
+# 2. Step-up for the revoke purpose (the TOTP code is read without echo, never stored).
+read -rs TOTP
+GRANT_ID=$(curl -fsS -X POST https://api.portal.telvyn.co/v1/auth/step-up \
+  -H "Authorization: Bearer $TELVYN_PLATFORM_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"purpose\":\"financial_permission.revoke\",\"code\":\"$TOTP\"}" | jq -r .grantId); unset TOTP
+# 3. Revoke one assignment (repeat 2-3 per assignment: each grant is single-use).
+curl -fsS -X POST "https://api.portal.telvyn.co/v1/platform/financial-permission-assignments/$ASSIGNMENT_ID/revoke" \
+  -H "Authorization: Bearer $TELVYN_PLATFORM_TOKEN" -H "Content-Type: application/json" \
+  -H "X-Correlation-Id: $INCIDENT_ID" \
+  -d "{\"reasonCode\":\"EMERGENCY_REVOKE\",\"stepUpGrantId\":\"$GRANT_ID\"}"
+```
+
+Response `{ "id": "…", "status": "REVOKED" }`. A 403 `step_up_required` means the grant expired, was
+already used, or belongs to another session or purpose — take a new one. A 409 `already_decided` means
+the assignment is already REVOKED; a 404 `not_found` means the id is unknown.
+
+**B. Via membership (or user) suspension — no governance key needed, revokes everything at once.** As the
+schema owner on that database; the SECURITY DEFINER triggers revoke every ACTIVE assignment of the
+membership (`MEMBERSHIP_INACTIVE`) or of all the user's memberships (`USER_INACTIVE`, or `MFA_DISABLED`
+when MFA is turned off) and write SYSTEM events in the same transaction. This also removes all
+non-financial access of that membership / user:
+
+```powershell
+# $MembershipId from the incident record. Example: the isolated ledger dev cluster.
+@'
+BEGIN;
+SET LOCAL ROLE telvyn_migrator;
+UPDATE "Membership" SET "status" = 'SUSPENDED', "updatedAt" = now() WHERE "id" = :'membership_id';
+COMMIT;
+SELECT "permissionKey", "status", "revocationKind" FROM "FinancialPermissionAssignment"
+ WHERE "membershipId" = :'membership_id' ORDER BY "grantedAt";
+'@ | docker exec -i telvyn-ledger-dev-pg psql -U telvyn_ledger_admin -d telvyn_ledger_e2e `
+  -v ON_ERROR_STOP=1 -v membership_id=$MembershipId -f -
+```
+
+The final SELECT must show no ACTIVE row. Any writer that suspends the membership (or disables / deletes
+the user, or turns off MFA) has the same effect, because the trigger fires for every writer.
+
+### Expiry sweep
+
+PENDING requests expire 24 h after creation. Approve / reject / cancel already expire a due request lazily
+(the caller gets 409 `request_expired`), so the sweep is housekeeping: it moves the remaining due requests
+to EXPIRED with a SYSTEM event. It is bounded (`limit` 1..1000), idempotent and `SKIP LOCKED`-safe to run
+concurrently. There is no in-process timer and no HTTP endpoint in 13-3B; only `telvyn_finance` may execute
+it. Run it as `telvyn_finance` (password typed at the prompt from the secret store, never on the command
+line):
+
+```powershell
+docker exec -it telvyn-ledger-dev-pg psql -h 127.0.0.1 -U telvyn_finance -d telvyn_ledger_e2e `
+  -v ON_ERROR_STOP=1 -c "SELECT billing.fin_gov_expire_due(1000) AS expired"
+```
+
+Repeat while `expired` equals the limit.
+
+### SQLSTATEs (none is retried by the API except 40001 / 40P01 / 55P03 → 503 `busy`)
+
+`FG001` actor not an active MFA platform member · `FG002` governance key missing · `FG003` step-up not
+fresh / not bound · `FG005` arguments · `FG006` idempotency key reused differently · `FG010` key not
+grantable via maker-checker · `FG011` subject not eligible · `FG012` already held · `FG013` duplicate
+pending / reused key or grant · `FG014` not found · `FG015` already decided · `FG016` stale details ·
+`FG020` separation of duties · `FG021` reciprocity · `FG022` maker no longer authorized · `FG023` cancel by
+non-maker · `FG090` change without event · `FG091` delete / truncate / append-only · `FG092` wrong writer ·
+`FG093` illegal transition · `FG094` binding immutable · `FG095` FIXTURE without E2E marker · `FG096`
+binding mismatch.
 
 ## Live engine management plane — Kamailio over mTLS/WireGuard (Phase 12M-4)
 

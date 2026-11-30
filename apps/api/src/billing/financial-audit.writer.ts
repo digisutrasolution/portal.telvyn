@@ -32,6 +32,36 @@ import {
   LedgerContextAuditDetailsSchema,
   LedgerContextDeniedDetailsSchema,
 } from "./financial-authorization.contract";
+import {
+  FIN_PERM_APPROVE_OPERATION,
+  FIN_PERM_CANCEL_OPERATION,
+  FIN_PERM_REJECT_OPERATION,
+  FIN_PERM_REQUEST_OPERATION,
+  FIN_PERM_REVOKE_OPERATION,
+  GOVERNANCE_ALLOWED_REASON_CODES,
+  GOVERNANCE_DENIED_REASON_CODES,
+  GOVERNANCE_OPERATION_PERMISSION,
+  GovernanceDeniedDetailsSchema,
+  type GovernanceOperation,
+} from "./financial-permission-governance.contract";
+
+/**
+ * Phase 13-3B (ADR-0024) governance operations: DENIED attempts only. The
+ * ALLOWED evidence of a governance action is the immutable
+ * FinancialPermissionEvent the definer function writes in the same transaction
+ * (deferred check FG090), so no ALLOWED reason code is approved here — an
+ * ALLOWED financial audit event for these operations is refused by the writer.
+ */
+function governanceAuditSpec(operation: GovernanceOperation): [string, FinancialAuditOperationSpec] {
+  return [
+    operation,
+    {
+      permission: GOVERNANCE_OPERATION_PERMISSION[operation],
+      allowed: { before: null, after: null, details: null, reasonCodes: GOVERNANCE_ALLOWED_REASON_CODES },
+      denied: { details: GovernanceDeniedDetailsSchema, reasonCodes: GOVERNANCE_DENIED_REASON_CODES },
+    },
+  ];
+}
 
 /**
  * Financial audit writer — ADR-0022 Amendment 5 BA-14, Phase 13-2B S2 (owner
@@ -74,7 +104,8 @@ export interface FinancialAuditOperationSpec {
 }
 
 /** The approved financial operation catalog (F1; provisioning named in S5, lifecycle transitions in S6,
- *  the ledger-context minting decision in S7 — its permission is the minted operation's explicit key). */
+ *  the ledger-context minting decision in S7 — its permission is the minted operation's explicit key —
+ *  and the 13-3B financial permission governance actions, DENIED only). */
 export const FINANCIAL_AUDIT_OPERATIONS: ReadonlyMap<string, FinancialAuditOperationSpec> = new Map([
   [
     BILLING_ACCOUNT_PROVISION_OPERATION,
@@ -110,6 +141,11 @@ export const FINANCIAL_AUDIT_OPERATIONS: ReadonlyMap<string, FinancialAuditOpera
       denied: { details: LedgerContextDeniedDetailsSchema, reasonCodes: LEDGER_CONTEXT_REFUSALS },
     },
   ],
+  governanceAuditSpec(FIN_PERM_REQUEST_OPERATION),
+  governanceAuditSpec(FIN_PERM_APPROVE_OPERATION),
+  governanceAuditSpec(FIN_PERM_REJECT_OPERATION),
+  governanceAuditSpec(FIN_PERM_CANCEL_OPERATION),
+  governanceAuditSpec(FIN_PERM_REVOKE_OPERATION),
 ]);
 
 /**

@@ -1458,13 +1458,157 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/platform/financial-permission-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List financial-permission requests (platform governance, audited)
+         * @description Phase 13-3B (ADR-0024). PLATFORM member holding `billing.governance.read` (wildcard-excluded, effective only through an ACTIVE FinancialPermissionAssignment, MFA); the assignment is re-verified inside the read transaction. Masked projection: never a step-up grant id or the idempotency key. Keyset pagination, newest first. Recorded in the operational audit log. 503 when reads are temporarily at capacity.
+         */
+        get: operations["listFinancialPermissionRequests"];
+        put?: never;
+        /**
+         * Request a protected financial permission for another member (maker)
+         * @description Phase 13-3B (ADR-0024) maker-checker. Every `billing.*` permission is effective ONLY through an ACTIVE FinancialPermissionAssignment; role grants confer none. Requires an active MFA-enabled PLATFORM member holding `billing.governance.request` and a fresh single-use step-up grant for purpose `financial_permission.request` bound to the caller's session. The permission must be GOVERNED in the policy catalogue (the `billing.governance.*` keys are owner-only and cannot be requested), the subject must be an eligible member of an allowed tenant type, and nobody may request for themselves. The request expires after 24 h. The `idempotencyKey` (per requester) replays an identical request with 200; the same key with different content is 409 `idempotency_conflict`. Every refused attempt by an authenticated member is recorded as a DENIED financial audit event. Error codes - 403: platform_required, permission_denied, step_up_required, actor_ineligible, separation_of_duties; 400: invalid_request; 409: idempotency_conflict, already_assigned, request_conflict; 422: permission_not_grantable, subject_ineligible; 503: busy.
+         */
+        post: operations["createFinancialPermissionRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/financial-permission-requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one financial-permission request (platform governance, audited)
+         * @description Phase 13-3B (ADR-0024). PLATFORM member + `billing.governance.read`. The `detailsHash` is what a checker states when approving.
+         */
+        get: operations["getFinancialPermissionRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/financial-permission-requests/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a pending financial-permission request (checker)
+         * @description Phase 13-3B (ADR-0024). Requires `billing.governance.approve` and a fresh step-up grant for purpose `financial_permission.approve`. The checker must differ from the requester and the subject (403 `separation_of_duties`), may not approve for someone who requested or approved financial authority for the checker in the last 90 days (403 `reciprocal_grant`), and must state the `detailsHash` they reviewed (409 `stale_approval` otherwise). The requester must still hold request authority (409 `requester_ineligible`). On success the ACTIVE assignment is created and the request is APPROVED in one transaction. If the request had expired, its EXPIRED state is committed and 409 `request_expired` is returned. Other codes - 404: not_found; 409: already_decided, already_assigned; 422: subject_ineligible; 403: platform_required, permission_denied, step_up_required, actor_ineligible; 400: invalid_request; 503: busy.
+         */
+        post: operations["approveFinancialPermissionRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/financial-permission-requests/{id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject a pending financial-permission request (checker)
+         * @description Phase 13-3B (ADR-0024). Requires `billing.governance.approve`, a fresh step-up grant for purpose `financial_permission.reject` and a reason code; the checker must differ from the requester and the subject. 409 `request_expired` when the request had expired (its EXPIRED state is committed).
+         */
+        post: operations["rejectFinancialPermissionRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/financial-permission-requests/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel an own pending financial-permission request (maker)
+         * @description Phase 13-3B (ADR-0024). Requires `billing.governance.request` and a fresh step-up grant for purpose `financial_permission.cancel`; only the requester may cancel (403 `not_requester`). 409 `request_expired` when the request had expired (its EXPIRED state is committed).
+         */
+        post: operations["cancelFinancialPermissionRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/financial-permission-assignments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List effective and revoked financial-permission assignments (platform governance, audited)
+         * @description Phase 13-3B (ADR-0024). PLATFORM member + `billing.governance.read` (re-verified in the read transaction). Keyset pagination, newest first. Recorded in the operational audit log.
+         */
+        get: operations["listFinancialPermissionAssignments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/financial-permission-assignments/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke an effective financial-permission assignment immediately (emergency)
+         * @description Phase 13-3B (ADR-0024). A single authorized actor holding `billing.governance.revoke` with a fresh step-up grant for purpose `financial_permission.revoke` and a reason code. ACTIVE to REVOKED only; an assignment is never restored (a new governed request is required). Codes - 404: not_found; 409: already_decided; 403: platform_required, permission_denied, step_up_required, actor_ineligible; 400: invalid_request; 503: busy.
+         */
+        post: operations["revokeFinancialPermissionAssignment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         StepUpIssueRequest: {
             /** @enum {string} */
-            purpose: "billing_account.provision" | "billing_account.transition";
+            purpose: "billing_account.provision" | "billing_account.transition" | "financial_permission.request" | "financial_permission.approve" | "financial_permission.reject" | "financial_permission.cancel" | "financial_permission.revoke";
             /** @description Current TOTP code (recovery codes are not accepted) */
             code: string;
         };
@@ -1638,10 +1782,162 @@ export interface components {
             /** Format: uuid */
             nextCursor: string | null;
         };
+        CreateFinancialPermissionRequest: {
+            /**
+             * Format: uuid
+             * @description The membership that would receive the permission (never the requester's own)
+             */
+            subjectMembershipId: string;
+            /** @description A GOVERNED key of the policy catalogue */
+            permissionKey: string;
+            reasonCode: string;
+            /** @description Trimmed; no control characters */
+            justification: string;
+            /** @description Per requester; an identical retry replays the original request */
+            idempotencyKey: string;
+            /**
+             * Format: uuid
+             * @description Fresh grant for purpose financial_permission.request
+             */
+            stepUpGrantId: string;
+        };
+        ApproveFinancialPermissionRequest: {
+            /** @description The detailsHash of the request the checker reviewed */
+            expectedDetailsHash: string;
+            /**
+             * Format: uuid
+             * @description Fresh grant for purpose financial_permission.approve
+             */
+            stepUpGrantId: string;
+        };
+        RejectFinancialPermissionRequest: {
+            reasonCode: string;
+            /**
+             * Format: uuid
+             * @description Fresh grant for purpose financial_permission.reject
+             */
+            stepUpGrantId: string;
+        };
+        CancelFinancialPermissionRequest: {
+            /**
+             * Format: uuid
+             * @description Fresh grant for purpose financial_permission.cancel
+             */
+            stepUpGrantId: string;
+        };
+        RevokeFinancialPermissionAssignment: {
+            reasonCode: string;
+            /**
+             * Format: uuid
+             * @description Fresh grant for purpose financial_permission.revoke
+             */
+            stepUpGrantId: string;
+        };
+        FinancialPermissionRequestCreated: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | "EXPIRED";
+            detailsHash: string;
+            /** Format: date-time */
+            expiresAt: string;
+            replayed: boolean;
+        };
+        FinancialPermissionRequestDecision: {
+            /**
+             * Format: uuid
+             * @description The request id
+             */
+            id: string;
+            /** @enum {string} */
+            status: "APPROVED" | "REJECTED" | "CANCELLED";
+            /**
+             * Format: uuid
+             * @description Approval only: the ACTIVE assignment created
+             */
+            assignmentId?: string;
+        };
+        FinancialPermissionAssignmentRevoked: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "REVOKED";
+        };
+        FinancialPermissionRequestRecord: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | "EXPIRED";
+            permissionKey: string;
+            reasonCode: string;
+            justification: string;
+            detailsHash: string;
+            /** Format: uuid */
+            requesterUserId: string;
+            /** Format: uuid */
+            requesterTenantId: string;
+            /** Format: uuid */
+            requesterMembershipId: string;
+            /** Format: uuid */
+            subjectMembershipId: string;
+            /** Format: uuid */
+            subjectUserId: string;
+            /** Format: uuid */
+            subjectTenantId: string;
+            /** Format: date-time */
+            expiresAt: string;
+            /** Format: uuid */
+            decidedByUserId: string | null;
+            decisionReasonCode: string | null;
+            /** Format: date-time */
+            decidedAt: string | null;
+            /** Format: uuid */
+            assignmentId: string | null;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        FinancialPermissionRequestPage: {
+            items: components["schemas"]["FinancialPermissionRequestRecord"][];
+            /** Format: uuid */
+            nextCursor: string | null;
+        };
+        FinancialPermissionAssignmentRecord: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            membershipId: string;
+            /** Format: uuid */
+            userId: string;
+            /** Format: uuid */
+            tenantId: string;
+            permissionKey: string;
+            /** @enum {string} */
+            kind: "GOVERNED" | "BOOTSTRAP" | "FIXTURE";
+            /** @enum {string} */
+            status: "ACTIVE" | "REVOKED";
+            /** Format: uuid */
+            requestId: string | null;
+            /** Format: date-time */
+            grantedAt: string;
+            /** Format: date-time */
+            revokedAt: string | null;
+            /** Format: uuid */
+            revokedByUserId: string | null;
+            /** @description MANUAL, MEMBERSHIP_INACTIVE, USER_INACTIVE or MFA_DISABLED */
+            revocationKind: string | null;
+            revocationReasonCode: string | null;
+        };
+        FinancialPermissionAssignmentPage: {
+            items: components["schemas"]["FinancialPermissionAssignmentRecord"][];
+            /** Format: uuid */
+            nextCursor: string | null;
+        };
         Problem: {
             type?: string;
             title: string;
             status: number;
+            /** @description Stable machine-readable error code, when the endpoint defines one (e.g. request_expired, step_up_required) */
+            code?: string;
             detail?: string;
             issues?: Record<string, never>[];
         };
@@ -5473,6 +5769,276 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listFinancialPermissionRequests: {
+        parameters: {
+            query?: {
+                status?: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | "EXPIRED";
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Requests (newest first) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionRequestPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    createFinancialPermissionRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateFinancialPermissionRequest"];
+            };
+        };
+        responses: {
+            /** @description Replay of an earlier identical request with the same idempotencyKey */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionRequestCreated"];
+                };
+            };
+            /** @description Request created (PENDING) */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionRequestCreated"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getFinancialPermissionRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionRequestRecord"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    approveFinancialPermissionRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveFinancialPermissionRequest"];
+            };
+        };
+        responses: {
+            /** @description Approved; the assignment is effective immediately */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionRequestDecision"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    rejectFinancialPermissionRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectFinancialPermissionRequest"];
+            };
+        };
+        responses: {
+            /** @description Rejected */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionRequestDecision"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    cancelFinancialPermissionRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelFinancialPermissionRequest"];
+            };
+        };
+        responses: {
+            /** @description Cancelled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionRequestDecision"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listFinancialPermissionAssignments: {
+        parameters: {
+            query?: {
+                status?: "ACTIVE" | "REVOKED";
+                userId?: string;
+                permissionKey?: string;
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Assignments (newest first) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionAssignmentPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    revokeFinancialPermissionAssignment: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevokeFinancialPermissionAssignment"];
+            };
+        };
+        responses: {
+            /** @description Revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialPermissionAssignmentRevoked"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

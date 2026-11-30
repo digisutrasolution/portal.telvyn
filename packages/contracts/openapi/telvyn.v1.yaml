@@ -2163,6 +2163,279 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/financial-permission-requests:
+    get:
+      tags: [billing]
+      summary: List financial-permission requests (platform governance, audited)
+      description: >-
+        Phase 13-3B (ADR-0024). PLATFORM member holding `billing.governance.read`
+        (wildcard-excluded, effective only through an ACTIVE
+        FinancialPermissionAssignment, MFA); the assignment is re-verified inside
+        the read transaction. Masked projection: never a step-up grant id or the
+        idempotency key. Keyset pagination, newest first. Recorded in the
+        operational audit log. 503 when reads are temporarily at capacity.
+      operationId: listFinancialPermissionRequests
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: Requests (newest first)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionRequestPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+    post:
+      tags: [billing]
+      summary: Request a protected financial permission for another member (maker)
+      description: >-
+        Phase 13-3B (ADR-0024) maker-checker. Every `billing.*` permission is
+        effective ONLY through an ACTIVE FinancialPermissionAssignment; role
+        grants confer none. Requires an active MFA-enabled PLATFORM member
+        holding `billing.governance.request` and a fresh single-use step-up
+        grant for purpose `financial_permission.request` bound to the caller's
+        session. The permission must be GOVERNED in the policy catalogue (the
+        `billing.governance.*` keys are owner-only and cannot be requested), the
+        subject must be an eligible member of an allowed tenant type, and nobody
+        may request for themselves. The request expires after 24 h. The
+        `idempotencyKey` (per requester) replays an identical request with 200;
+        the same key with different content is 409 `idempotency_conflict`.
+        Every refused attempt by an authenticated member is recorded as a
+        DENIED financial audit event. Error codes - 403: platform_required,
+        permission_denied, step_up_required, actor_ineligible,
+        separation_of_duties; 400: invalid_request; 409: idempotency_conflict,
+        already_assigned, request_conflict; 422: permission_not_grantable,
+        subject_ineligible; 503: busy.
+      operationId: createFinancialPermissionRequest
+      parameters:
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateFinancialPermissionRequest" }
+      responses:
+        "201":
+          description: Request created (PENDING)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionRequestCreated" }
+        "200":
+          description: Replay of an earlier identical request with the same idempotencyKey
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionRequestCreated" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/financial-permission-requests/{id}:
+    get:
+      tags: [billing]
+      summary: Read one financial-permission request (platform governance, audited)
+      description: >-
+        Phase 13-3B (ADR-0024). PLATFORM member + `billing.governance.read`.
+        The `detailsHash` is what a checker states when approving.
+      operationId: getFinancialPermissionRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionRequestRecord" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/financial-permission-requests/{id}/approve:
+    post:
+      tags: [billing]
+      summary: Approve a pending financial-permission request (checker)
+      description: >-
+        Phase 13-3B (ADR-0024). Requires `billing.governance.approve` and a
+        fresh step-up grant for purpose `financial_permission.approve`. The
+        checker must differ from the requester and the subject (403
+        `separation_of_duties`), may not approve for someone who requested or
+        approved financial authority for the checker in the last 90 days (403
+        `reciprocal_grant`), and must state the `detailsHash` they reviewed (409
+        `stale_approval` otherwise). The requester must still hold request
+        authority (409 `requester_ineligible`). On success the ACTIVE assignment
+        is created and the request is APPROVED in one transaction. If the
+        request had expired, its EXPIRED state is committed and 409
+        `request_expired` is returned. Other codes - 404: not_found; 409:
+        already_decided, already_assigned; 422: subject_ineligible; 403:
+        platform_required, permission_denied, step_up_required,
+        actor_ineligible; 400: invalid_request; 503: busy.
+      operationId: approveFinancialPermissionRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApproveFinancialPermissionRequest" }
+      responses:
+        "200":
+          description: Approved; the assignment is effective immediately
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionRequestDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/financial-permission-requests/{id}/reject:
+    post:
+      tags: [billing]
+      summary: Reject a pending financial-permission request (checker)
+      description: >-
+        Phase 13-3B (ADR-0024). Requires `billing.governance.approve`, a fresh
+        step-up grant for purpose `financial_permission.reject` and a reason
+        code; the checker must differ from the requester and the subject. 409
+        `request_expired` when the request had expired (its EXPIRED state is
+        committed).
+      operationId: rejectFinancialPermissionRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RejectFinancialPermissionRequest" }
+      responses:
+        "200":
+          description: Rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionRequestDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/financial-permission-requests/{id}/cancel:
+    post:
+      tags: [billing]
+      summary: Cancel an own pending financial-permission request (maker)
+      description: >-
+        Phase 13-3B (ADR-0024). Requires `billing.governance.request` and a
+        fresh step-up grant for purpose `financial_permission.cancel`; only the
+        requester may cancel (403 `not_requester`). 409 `request_expired` when
+        the request had expired (its EXPIRED state is committed).
+      operationId: cancelFinancialPermissionRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CancelFinancialPermissionRequest" }
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionRequestDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/financial-permission-assignments:
+    get:
+      tags: [billing]
+      summary: List effective and revoked financial-permission assignments (platform governance, audited)
+      description: >-
+        Phase 13-3B (ADR-0024). PLATFORM member + `billing.governance.read`
+        (re-verified in the read transaction). Keyset pagination, newest first.
+        Recorded in the operational audit log.
+      operationId: listFinancialPermissionAssignments
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [ACTIVE, REVOKED] } }
+        - { name: userId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: permissionKey, in: query, required: false, schema: { type: string, maxLength: 128, pattern: "^billing\\.[a-z_]+(\\.[a-z_]+)+$" } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: Assignments (newest first)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionAssignmentPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/financial-permission-assignments/{id}/revoke:
+    post:
+      tags: [billing]
+      summary: Revoke an effective financial-permission assignment immediately (emergency)
+      description: >-
+        Phase 13-3B (ADR-0024). A single authorized actor holding
+        `billing.governance.revoke` with a fresh step-up grant for purpose
+        `financial_permission.revoke` and a reason code. ACTIVE to REVOKED only;
+        an assignment is never restored (a new governed request is required).
+        Codes - 404: not_found; 409: already_decided; 403: platform_required,
+        permission_denied, step_up_required, actor_ineligible; 400:
+        invalid_request; 503: busy.
+      operationId: revokeFinancialPermissionAssignment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RevokeFinancialPermissionAssignment" }
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialPermissionAssignmentRevoked" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -2185,7 +2458,16 @@ components:
       additionalProperties: false
       required: [purpose, code]
       properties:
-        purpose: { type: string, enum: [billing_account.provision, billing_account.transition] }
+        purpose:
+          type: string
+          enum:
+            - billing_account.provision
+            - billing_account.transition
+            - financial_permission.request
+            - financial_permission.approve
+            - financial_permission.reject
+            - financial_permission.cancel
+            - financial_permission.revoke
         code: { type: string, pattern: "^[0-9]{6}$", description: "Current TOTP code (recovery codes are not accepted)" }
     StepUpGrant:
       type: object
@@ -2325,6 +2607,117 @@ components:
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/FinancialAuditEventRecord" } }
         nextCursor: { type: string, format: uuid, nullable: true }
+    CreateFinancialPermissionRequest:
+      type: object
+      additionalProperties: false
+      required: [subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey, stepUpGrantId]
+      properties:
+        subjectMembershipId: { type: string, format: uuid, description: "The membership that would receive the permission (never the requester's own)" }
+        permissionKey: { type: string, maxLength: 128, pattern: "^billing\\.[a-z_]+(\\.[a-z_]+)+$", description: "A GOVERNED key of the policy catalogue" }
+        reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
+        justification: { type: string, minLength: 10, maxLength: 1000, description: "Trimmed; no control characters" }
+        idempotencyKey: { type: string, pattern: "^[A-Za-z0-9._:-]{16,128}$", description: "Per requester; an identical retry replays the original request" }
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.request" }
+    ApproveFinancialPermissionRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedDetailsHash, stepUpGrantId]
+      properties:
+        expectedDetailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$", description: "The detailsHash of the request the checker reviewed" }
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.approve" }
+    RejectFinancialPermissionRequest:
+      type: object
+      additionalProperties: false
+      required: [reasonCode, stepUpGrantId]
+      properties:
+        reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.reject" }
+    CancelFinancialPermissionRequest:
+      type: object
+      additionalProperties: false
+      required: [stepUpGrantId]
+      properties:
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.cancel" }
+    RevokeFinancialPermissionAssignment:
+      type: object
+      additionalProperties: false
+      required: [reasonCode, stepUpGrantId]
+      properties:
+        reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.revoke" }
+    FinancialPermissionRequestCreated:
+      type: object
+      required: [id, status, detailsHash, expiresAt, replayed]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED] }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+        expiresAt: { type: string, format: date-time }
+        replayed: { type: boolean }
+    FinancialPermissionRequestDecision:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string, format: uuid, description: "The request id" }
+        status: { type: string, enum: [APPROVED, REJECTED, CANCELLED] }
+        assignmentId: { type: string, format: uuid, description: "Approval only: the ACTIVE assignment created" }
+    FinancialPermissionAssignmentRevoked:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [REVOKED] }
+    FinancialPermissionRequestRecord:
+      type: object
+      required: [id, status, permissionKey, reasonCode, justification, detailsHash, requesterUserId, requesterTenantId, requesterMembershipId, subjectMembershipId, subjectUserId, subjectTenantId, expiresAt, decidedByUserId, decisionReasonCode, decidedAt, assignmentId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED] }
+        permissionKey: { type: string }
+        reasonCode: { type: string }
+        justification: { type: string }
+        detailsHash: { type: string }
+        requesterUserId: { type: string, format: uuid }
+        requesterTenantId: { type: string, format: uuid }
+        requesterMembershipId: { type: string, format: uuid }
+        subjectMembershipId: { type: string, format: uuid }
+        subjectUserId: { type: string, format: uuid }
+        subjectTenantId: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+        decidedByUserId: { type: string, format: uuid, nullable: true }
+        decisionReasonCode: { type: string, nullable: true }
+        decidedAt: { type: string, format: date-time, nullable: true }
+        assignmentId: { type: string, format: uuid, nullable: true }
+        createdAt: { type: string, format: date-time }
+    FinancialPermissionRequestPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/FinancialPermissionRequestRecord" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
+    FinancialPermissionAssignmentRecord:
+      type: object
+      required: [id, membershipId, userId, tenantId, permissionKey, kind, status, requestId, grantedAt, revokedAt, revokedByUserId, revocationKind, revocationReasonCode]
+      properties:
+        id: { type: string, format: uuid }
+        membershipId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        permissionKey: { type: string }
+        kind: { type: string, enum: [GOVERNED, BOOTSTRAP, FIXTURE] }
+        status: { type: string, enum: [ACTIVE, REVOKED] }
+        requestId: { type: string, format: uuid, nullable: true }
+        grantedAt: { type: string, format: date-time }
+        revokedAt: { type: string, format: date-time, nullable: true }
+        revokedByUserId: { type: string, format: uuid, nullable: true }
+        revocationKind: { type: string, nullable: true, description: "MANUAL, MEMBERSHIP_INACTIVE, USER_INACTIVE or MFA_DISABLED" }
+        revocationReasonCode: { type: string, nullable: true }
+    FinancialPermissionAssignmentPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/FinancialPermissionAssignmentRecord" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
     Problem:
       type: object
       required: [title, status]
@@ -2332,6 +2725,7 @@ components:
         type: { type: string }
         title: { type: string }
         status: { type: integer }
+        code: { type: string, pattern: "^[a-z][a-z0-9_]{2,63}$", description: "Stable machine-readable error code, when the endpoint defines one (e.g. request_expired, step_up_required)" }
         detail: { type: string }
         issues: { type: array, items: { type: object } }
     LoginRequest:

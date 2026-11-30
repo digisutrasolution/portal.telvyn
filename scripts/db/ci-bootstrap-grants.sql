@@ -74,6 +74,16 @@ DECLARE
   financial_audit_tables text[] := ARRAY[
     'FinancialAuditEvent'
   ];
+  -- Financial permission governance (Phase 13-3B, ADR-0024 G-R6): every write goes
+  -- through the telvyn_fin_gov definer functions. The GENERAL runtime role keeps
+  -- only the migration-defined column read of FinancialPermissionAssignment (the
+  -- TenantGuard effective-authority columns); this script never widens it.
+  governance_tables text[] := ARRAY[
+    'FinancialPermissionPolicy',
+    'FinancialPermissionRequest',
+    'FinancialPermissionAssignment',
+    'FinancialPermissionEvent'
+  ];
 BEGIN
   IF current_database() <> target THEN
     RAISE EXCEPTION 'ABORT: connected to %, expected %. Refusing to grant.', current_database(), target;
@@ -92,6 +102,11 @@ BEGIN
       EXECUTE format('REVOKE ALL ON public.%I FROM telvyn_app', t);
     ELSIF t = ANY(financial_audit_tables) THEN
       EXECUTE format('REVOKE ALL ON public.%I FROM telvyn_app', t);
+    ELSIF t = ANY(governance_tables) THEN
+      EXECUTE format('REVOKE ALL ON public.%I FROM telvyn_app', t);
+      IF t = 'FinancialPermissionAssignment' THEN
+        EXECUTE 'GRANT SELECT ("id", "membershipId", "permissionKey", "status") ON public."FinancialPermissionAssignment" TO telvyn_app';
+      END IF;
     ELSIF t = ANY(immutable_tables) THEN
       EXECUTE format('GRANT SELECT, INSERT ON public.%I TO telvyn_app', t);
     ELSE

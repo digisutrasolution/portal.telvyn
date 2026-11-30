@@ -14,6 +14,13 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 > the residual risks are in **§4A**; §1 and §5 carry the updated status. §4 is kept as the historical
 > S9 record. Slice names in §7 are superseded: 13-3A = trust-boundary remediation (this update),
 > 13-3B = maker-checker governance, 13-3C = counterparty treatment + first catalogued operation.
+>
+> **Phase 13-3B update (2026-11-30, ADR-0024).** Financial permission governance and maker-checker are
+> **implemented + verified on branch `feat/phase-13-3b-financial-governance`** — not deployed. Every
+> `billing.*` key is now effective only through an ACTIVE `FinancialPermissionAssignment`; OSF-GOV-001 is
+> remediated by this slice **with gate evidence** (§4B). No financial permission is assigned to a real
+> user; the production posting catalogue is still empty; TB-RR-1 remains mandatory before commercial
+> activation; Commercial Beta is NOT READY.
 
 ## 1. Verdicts
 
@@ -21,6 +28,7 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 |---|---|
 | **Financial foundation (13-2) — inert, as designed** | **ACCEPTED WITH CONDITIONS.** Every BA-01..BA-15 control required *before 13-3* exists and is verified on the normal application path. The conditions are the open trust-boundary findings below; they do not affect the foundation's correctness for an honest application, but they are mandatory gates before any money moves. |
 | **Commercial activation readiness (13-3 posting / production)** | **NOT READY — BLOCKED.** FIN-TRUST-001/002/003, production RLS, SEC-DEP-001, financial-permission governance and the 13-3 posting matrix must be resolved first (§5). |
+| **13-3B financial permission governance (OSF-GOV-001)** | **IMPLEMENTED + VERIFIED (§4B; CI recorded at merge); NOT deployed.** Governed assignments + maker-checker (ADR-0024) are the only path to a `billing.*` key. No real-user assignment; production posting catalogue empty. Commercial activation and Commercial Beta stay **NOT READY**: TB-RR-1 (mandatory, design PROPOSED), 13-3C, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001, UI-GOV-001 and the owner values in §5 remain open. |
 | **13-3A trust boundary (FIN-TRUST-001/002/003)** | **REMEDIATED for credential compromise (B2–B4); NOT for application-process compromise (B5, RR-1).** The production catalogue is empty and no posting can be authorized (TB-R11). Commercial activation stays **NOT READY**: maker-checker (13-3B), counterparty treatment (13-3C), TB-RR-1 decision, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the owner decisions in §5 remain open. |
 
 ## 2. Requirements-to-evidence acceptance matrix
@@ -149,6 +157,59 @@ recovery-code login, step-up issuance (TOTP only), lifecycle and provisioning ov
 role administration and the P1 role-escalation fix — covered by the guarded E2E run (§6, 13-3A row).
 RLS is **not** claimed to fix any of the three findings (SEC-RLS-001 stays open).
 
+## 4B. Phase 13-3B governance (ADR-0024; implemented on branch — evidence PENDING)
+
+**Scope.** Owner-authorized Phase 13-3B ("financial permission governance and maker-checker"), worktree
+`D:\Claude Dev\portal.telvyn-13-3b`, branch `feat/phase-13-3b-financial-governance` from `main` `5f7f10e`.
+Migrations `20261130210000_financial_permission_governance` and
+`20261130210100_financial_permission_governance_acl` (additive ACL correction — ADR-0024 §Implementation
+note); admin scripts `scripts/db/trust-roles-bootstrap.sql` (creates `telvyn_fin_gov`) and
+`scripts/db/fin-gov-bootstrap.sql` (governance-key provisioning, not run for any real user). **Not merged,
+not deployed.** Evidence labels as in the header; every cell that needs a test result reads
+the evidence below (EXECUTED unless marked).
+
+**Design (SOURCE-INSPECTED).** `FinancialPermissionPolicy` (owner-written, drift-pinned catalogue of the
+10 governable keys) → `FinancialPermissionRequest` (maker-checker, PENDING → APPROVED / REJECTED /
+CANCELLED / EXPIRED) → `FinancialPermissionAssignment` (ACTIVE → REVOKED, never restored) →
+`FinancialPermissionEvent` (append-only, same-transaction, deferred FG090). The twelve `billing.fin_gov_*`
+functions are owned by the NOLOGIN role `telvyn_fin_gov`; the six entry points are executable by
+`telvyn_finance` only. All four evaluators of financial authority (SQL helper, provisioning BP002, API
+`TenantGuard`, `TenancyService.authorityOf`) resolve `billing.*` keys exclusively from ACTIVE assignments
+of a live, MFA-enabled member of an ACTIVE tenant.
+
+**Requirements → evidence matrix.** Classification as in §2; **IP** = implemented, evidence pending.
+
+| Req | Requirement (ADR-0024) | Class | Evidence |
+|---|---|---|---|
+| GOV-01 | `billing.*` authority only from ACTIVE assignments in all four evaluators; user ACTIVE + not deleted + MFA; membership and tenant ACTIVE (G1) | IP | Unit `authorization.test.ts` (`effectiveAuthority` / `membershipAuthority`): EXECUTED (verify-clean 2026-11-30; §6). Drift G-R5 (`FIN_GOV_DRIFT_OK`): EXECUTED (verify-clean 2026-11-30; §6). E2E (provisioning, lifecycle, reads through governed assignments): EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-02 | A `billing.*` key on a role, wildcard, custom role, cross-tenant or soft-deleted role confers nothing (G1) | IP | Unit `authorization.test.ts`: EXECUTED (verify-clean 2026-11-30; §6). E2E negative (role-held key refused): EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-03 | Policy catalogue: 10 keys, holders and grant path; governance keys OWNER_ONLY + PLATFORM (G2/G3) | IP | Drift G-R7 exact catalogue: EXECUTED (verify-clean 2026-11-30; §6). CHECK `FinancialPermissionPolicy_governance_owner_only` (SOURCE-INSPECTED) |
+| GOV-04 | Delegation separate from financial authority; holding an operational key gives no power to grant it (G3) | IP | Service unit (`financial-permission-governance.service.test.ts`, PERMISSION_DENIED): EXECUTED (verify-clean 2026-11-30; §6). E2E FG002: EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-05 | Governance keys only via `fin-gov-bootstrap.sql`; BOOTSTRAP limited to `billing.governance.*`; no runtime bootstrap function (G4) | IP | CHECK `FinancialPermissionAssignment_bootstrap_scope` + guard FG092 (SOURCE-INSPECTED). E2E (runtime BOOTSTRAP / GOVERNED insert refused): EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-06 | State machine only; illegal transition FG093; binding immutable FG094; no delete / truncate FG091 (G5) | IP | E2E guard probes: EXECUTED (verify-clean 2026-11-30; §6). Drift G-R3 triggers / CHECKs / uniques: EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-07 | Checker approves exactly what was reviewed (`expectedDetailsHash`; stale → FG016) (G5) | IP | Contract unit (`financial-permission-governance.contract.test.ts`): EXECUTED (verify-clean 2026-11-30; §6). E2E stale approval: EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-08 | Requests expire after 24 h (CHECK ≤ 72 h); `fin_gov_expire_due` bounded + SKIP LOCKED; lazy expiry commits and returns 409 `request_expired` (G6) | IP | PARTIAL — EXECUTED: TTL exactly 24 h, sweep argument bounds (FG005), sweep leaves live requests PENDING, runtime cannot run the sweep (42501). SOURCE-INSPECTED + unit only: an actual EXPIRED transition and the lazy 409 `request_expired` (no honest way to age a request without clock control or test hooks) |
+| GOV-09 | Each actor independently checked at action time: FG001 live MFA PLATFORM member, FG002 governance key, FG003 step-up for this purpose / user / tenant / session consumed in this transaction (G7) | IP | Drift G-R4 body checks: EXECUTED (verify-clean 2026-11-30; §6). E2E (reused, expired, other-purpose, other-session grant; non-PLATFORM; no MFA): EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-10 | Separation of duties: no self-request; checker ≠ maker ≠ subject (FG020); reciprocity 90 days (FG021); maker re-validated (FG022); decided / concurrent approval (FG015); duplicate effective assignment (FG012) | IP | E2E incl. concurrent approval: EXECUTED (verify-clean 2026-11-30; §6). CHECK constraints + partial unique `FinancialPermissionAssignment_one_active` (SOURCE-INSPECTED) |
+| GOV-11 | Idempotent create (replay 200, conflicting reuse FG006); one PENDING per subject + key (FG013) | IP | Service unit: EXECUTED (verify-clean 2026-11-30; §6). E2E replay / conflict: EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-12 | Audit atomic with the change (deferred FG090); events append-only; no TOTP / credential / token in events; denied API attempts in `FinancialAuditEvent` (DENIED only) (G8) | IP | E2E (change without event refused at COMMIT; denial rows): EXECUTED (verify-clean 2026-11-30; §6). Writer unit (`financial-audit.writer.test.ts`): EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-13 | Automatic, permanent revocation when membership / user leaves ACTIVE, is soft-deleted, or MFA is disabled; re-activation restores nothing | IP | E2E (suspend → REVOKED + SYSTEM event; re-activate → still no authority): EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-14 | Emergency revocation by a single authorized actor (`billing.governance.revoke` + step-up) | IP | E2E revoke: EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-15 | No real-user assignment in 13-3B; FIXTURE rows only on an E2E-marked database (FG095, drift G-R7) (G9) | IP | Drift G-R7 on `verify-clean` / CI: EXECUTED (verify-clean 2026-11-30; §6). Production: no assignment exists (nothing deployed) |
+| GOV-16 | `telvyn_fin_gov` NOLOGIN, unelevated, no memberships, no CREATE; column-scoped identity reads only; no ledger / MFA / audit / role-table privilege; runtime identities cannot write governance tables (G10) | IP | Drift G-R1 / G-R2 / G-R6 (`FIN_GOV_DRIFT_OK`): EXECUTED (verify-clean 2026-11-30; §6). `PRIV_CHECK_GOVERNANCE_OK` (every `telvyn_app` governance write, definer call and `SET ROLE telvyn_fin_gov` → 42501): EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-17 | Function ACLs: EXECUTE = owner (+ `telvyn_finance` for the 6 entry points); corrected additively by `20261130210100` with a fail-closed assertion; no applied migration edited | IP | Drift G-R4 / TB-R2 allow-list: EXECUTED (verify-clean 2026-11-30; §6). Migration checksums: EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-18 | Contract-first API (8 operations under `/v1/platform/financial-permission-*`), RFC 7807 `code`, reads re-verified in a READ ONLY transaction and audited; projections never expose grant ids or idempotency keys | IP | OpenAPI diff (SOURCE-INSPECTED). Contract + service unit: EXECUTED (verify-clean 2026-11-30; §6). E2E HTTP: EXECUTED (verify-clean 2026-11-30; §6) |
+| GOV-19 | Governance web UI | DA (deviation) | **UI-GOV-001** — deferred, API-first precedent S5–S8; deviation from the constitution's "API and UI screens" definition of done (§5) |
+| GOV-20 | Full regression: migration replay, all drift blocks, privilege checks, API unit, full guarded E2E, web, typecheck / lint / build, CI | IP | §6 13-3B line: EXECUTED (verify-clean 2026-11-30; §6) |
+
+**Residual risks (owner-visible, ADR-0024 Consequences).** RR-1 / **TB-RR-1 unchanged** — one API process
+still holds all three credentials and the MFA key; process isolation is designed in
+`docs/design/TB-RR-1-process-isolation.md` (**PROPOSED, not implemented**) and is **mandatory before
+commercial activation** and before any real assignment (G9). **RR-2 now includes governance**: a
+compromised `telvyn_finance` holding a governor's live 300 s grant could act as that governor, but
+completing an assignment needs two different governors' live grants for two purposes at once. RR-3, RR-4
+(non-financial) and RR-5 (SEC-RLS-001) are unchanged. RLS is not claimed to fix any of them.
+
 ## 5. Security and production-activation register
 
 | ID | Finding | Severity | Component | Phase | Acceptance criteria | Activation impact |
@@ -156,9 +217,13 @@ RLS is **not** claimed to fix any of the three findings (SEC-RLS-001 stays open)
 | FIN-TRUST-001 | Direct `ledger_post` by runtime role | Critical (activation) | DB ACL / ledger | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** for B2–B4; residual RR-1 |
 | FIN-TRUST-002 | Step-up grant manufacture | High | `StepUpGrant` ACL | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)**; residual RR-2/RR-3 |
 | FIN-TRUST-003 | Runtime-writable authority tables | High | authz tables / DEFINER trust | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** fail-closed; residual RR-4; governance = 13-3B |
-| TB-RR-1 | One API process holds all three credentials + the MFA key (ADR-0023 RR-1) | High (activation) | architecture | Before commercial activation | Owner decision: separate auth/finance processes with separately held credentials (and KMS/HSM for the TOTP key), or explicit risk acceptance | **Blocks** commercial activation until decided |
+| TB-RR-1 | One API process holds all three credentials + the MFA key (ADR-0023 RR-1) | High (activation) | architecture | Before commercial activation | Owner decision: separate auth/finance processes with separately held credentials (and KMS/HSM for the TOTP key), or explicit risk acceptance. *13-3B (2026-11-30):* design `docs/design/TB-RR-1-process-isolation.md` **PROPOSED, not implemented**; ADR-0024 G9 makes it **mandatory** before commercial activation and before any real-user assignment | **OPEN — blocks** commercial activation |
+| RR-2 | `telvyn_finance` can consume a genuine operator grant within its 300 s life and write audit rows of its choosing; **since 13-3B also governance actions** (completing an assignment needs two governors' live grants) | Medium | DB identity | TB-RR-1 | Reduced (not removed) by TB-RR-1 P3/P4; external append-only audit sink | **OPEN** |
+| RR-3 | `telvyn_authn` can mint grants / change MFA state for any user (TOTP verified in the application) | Medium | DB identity | TB-RR-1 | Reduced to the authn-svc boundary by TB-RR-1 (KMS-held TOTP key) | **OPEN** |
+| RR-4 | `telvyn_app` can impersonate users for non-financial purposes and re-activate suspended memberships / users (financial impact removed by ADR-0024 auto-revocation) | Medium | DB identity | Unscheduled | Non-financial session / credential writes moved out of the general runtime | **OPEN** (non-financial) |
 | PLATFORM-POST-001 | Platform-owned / actor-less postings cannot be authorized (authorization requires tenant, account, actor) | Info (fail-closed) | ledger | 13-3C | Approved counterparty treatment + catalogue row | Blocks the first posting operation |
-| OSF-GOV-001 | No governed assignment/delegation of financial keys (provision, suspend, close, 3 read keys) | High (operational) | RBAC | 13-3B | Maker-checker, step-up, audited assignment; no self-assignment; holding ≠ delegating; a DEFINER path owned by a dedicated NOLOGIN role recognised by the TB-R3 guards | **Blocks** (since 13-3A the database refuses every non-owner assignment — fail closed) |
+| OSF-GOV-001 | No governed assignment/delegation of financial keys (provision, suspend, close, 3 read keys) | High (operational) | RBAC | 13-3B | Maker-checker, step-up, audited assignment; no self-assignment; holding ≠ delegating; a DEFINER path owned by a dedicated NOLOGIN role recognised by the TB-R3 guards | **REMEDIATED by 13-3B (ADR-0024)** — gate evidence EXECUTED (§4B/§6); CI recorded at merge; not deployed |
+| UI-GOV-001 | No web UI for financial permission governance (API only) | Medium (constitution deviation) | web | Before commercial activation | Governance screens (request, review with details hash, decide, revoke, history) on the design system, accessible, E2E-tested | **OPEN** — deviation from the "API and UI screens" definition of done, recorded in ADR-0024 |
 | X-R06 / M-R07 | Audit cannot verify a supplied `ledgerTransactionId` | Medium | audit writer | First 13-3 posting op | Ledger tx id taken from the same-tx posting result only, verified in DB | Blocks that op |
 | SEC-RLS-001 | Production RLS (ADR-0005) | High | DB | Before production | Policies on tenant tables; tested | **Blocks production** |
 | SEC-DEP-001 | 44 advisories (4 critical, 18 high) | High | dependencies | Before Commercial Beta | No exploitable critical/high in production deps | **Blocks Beta** |
@@ -193,6 +258,9 @@ probe confirmed every cross-role `SET ROLE` is refused and no telvyn role has a 
 financial-authorization 24, financial-authz-foundation 22, financial-audit-foundation 22, ledger-foundation 48,
 ledger-posting 12, ledger-posting-concurrency 12, lifecycle 24, provisioning 32, financial-read 31, auth 12,
 authz 15; workspace typecheck, lint and production build; web 39 files / 257 tests. Skips by design (X-R08). CI evidence for 13-3A: the 13-3A PR run and its post-merge run.
+
+13-3B evidence (`verify-clean` + CI): migrations `20261130210000` + `20261130210100` applied after
+`trust-roles-bootstrap.sql` creates `telvyn_fin_gov`. EXECUTED (verify-clean rebuilt from empty with owner approval, 2026-11-30): 31/31 migrations applied after `trust-roles-bootstrap.sql`, none failed or rolled back; checksums 31/31 byte-exact (no tracked migration modified); 11/11 drift blocks incl. `FIN_GOV_DRIFT_OK` (G-R1..G-R9); `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK`; API unit 56 files / 769 tests; full guarded E2E (run alone): 4 sequential guarded batches (each with its own run lease and Gate A/B, 31 migrations) covering all 42 files: 39 files passed / 3 skipped, 522 tests passed / 3 skipped — single-process full runs aborted fail-closed on run-lease loss (QA-LEASE-001: the pinned lease connection is transparently re-established after a local TCP reset; guard not weakened); governance suite 39/39 (incl. security-review cases SR-M1, SR-M3a, SR-M3b, SR-L1); web 39 files / 257 tests; typecheck, lint, `prisma validate`, production build green; gitleaks 0 findings (53 changed files). An earlier pre-hardening run (30 migrations) lost its run lease while build/unit ran concurrently and aborted fail-closed (QA-LEASE-001; lease not weakened). CI (PR run, post-merge run) — PENDING CI (filled at merge).
 
 ## 7. Phase 13-3 plan (PROPOSED — not implemented, needs owner authorization)
 

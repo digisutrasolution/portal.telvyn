@@ -21,7 +21,8 @@ import { fixturePrisma } from "./fixture-db";
  * Balances are NOT part of S8 (BA-12: balance/statement functions before 13-3),
  * so currency-aggregation and exact-money serialization are not applicable here.
  * Fixture accounts are inserted by the table owner; readers receive the keys via
- * fixture custom roles only (no runtime assignment path). Nothing is deleted.
+ * owner FIXTURE assignments (Phase 13-3B, ADR-0024 — a custom role holding them
+ * confers nothing). Nothing is deleted.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
@@ -39,6 +40,7 @@ import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
 import { PrismaService } from "../src/infra/prisma.service";
 import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billing-fixtures";
+import { grantFixtureAssignments, grantRoleOnly } from "./financial-permission-fixture";
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
@@ -103,8 +105,12 @@ interface Actor {
   token: string;
 }
 
-/** A member with an ACTIVE membership + live session; `perms` become ONE fixture custom role. */
-async function actor(o: { tenantId: string; mfa?: boolean; perms?: string[]; systemRoles?: string[] }): Promise<Actor> {
+/**
+ * A member with an ACTIVE membership + live session; `perms` become owner-inserted FIXTURE assignments
+ * (Phase 13-3B, ADR-0024: the only source of a billing.* key); `rolePerms` become ONE custom role
+ * instead (which confers nothing for billing.* keys).
+ */
+async function actor(o: { tenantId: string; mfa?: boolean; perms?: string[]; rolePerms?: string[]; systemRoles?: string[] }): Promise<Actor> {
   const secret = authenticator.generateSecret();
   const user = await fix.user.create({
     data: {
@@ -117,14 +123,8 @@ async function actor(o: { tenantId: string; mfa?: boolean; perms?: string[]; sys
   });
   const m = await fix.membership.create({ data: { userId: user.id, tenantId: o.tenantId, status: "ACTIVE" } });
   const perms = o.perms ?? [];
-  if (perms.length) {
-    const ps = await fix.permission.findMany({ where: { key: { in: perms } } });
-    expect(ps).toHaveLength(perms.length);
-    const role = await fix.role.create({
-      data: { tenantId: o.tenantId, key: `s8_rd_${++seq}`, name: `S8 read ${seq}`, isSystem: false, permissions: { create: ps.map((p) => ({ permissionId: p.id })) } },
-    });
-    await fix.membershipRole.create({ data: { membershipId: m.id, roleId: role.id } });
-  }
+  if (perms.length) await grantFixtureAssignments(fix, m.id, perms);
+  if (o.rolePerms?.length) await grantRoleOnly(fix, m.id, o.tenantId, `s8_rd_${++seq}`, o.rolePerms);
   for (const k of o.systemRoles ?? []) {
     const r = await fix.role.findFirstOrThrow({ where: { tenantId: null, key: k } });
     await fix.membershipRole.create({ data: { membershipId: m.id, roleId: r.id } });
@@ -362,6 +362,19 @@ describe("authority — explicit, wildcard-excluded, MFA-gated keys", () => {
   it("a holder without MFA is refused (wildcard-excluded keys are MFA-effective only)", async () => {
     const noMfa = await actor({ tenantId: fx.A, perms: [READ], mfa: false });
     expect((await get(noMfa, "/v1/billing-accounts")).status).toBe(403);
+  });
+
+  it("a custom role holding the read keys confers NOTHING (403) — protected keys only from ACTIVE assignments (ADR-0024 G1)", async () => {
+    const roleOnly = await actor({ tenantId: fx.A, rolePerms: [READ, LIFECYCLE] });
+    expect((await get(roleOnly, "/v1/billing-accounts")).status).toBe(403);
+    expect((await get(roleOnly, `/v1/billing-accounts/${fx.a1}`)).status).toBe(403);
+    // The database re-check (definer read function) ignores the role grant too.
+    expect(
+      await pgCode(() => runtime.$queryRawUnsafe(`SELECT * FROM billing.billing_account_read($1::uuid,$2::uuid,'TENANT',$3::uuid)`, roleOnly.userId, fx.A, fx.a1)),
+    ).toBe("RD001");
+    const platformRoleOnly = await actor({ tenantId: fx.P, rolePerms: [READ, AUDIT] });
+    expect((await get(platformRoleOnly, "/v1/platform/billing-accounts")).status).toBe(403);
+    expect((await get(platformRoleOnly, "/v1/platform/financial-audit-events")).status).toBe(403);
   });
 
   it("non-platform tenants cannot use the platform path even with the read keys", async () => {

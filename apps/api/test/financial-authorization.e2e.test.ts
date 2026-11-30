@@ -33,7 +33,7 @@ process.env.APP_ENCRYPTION_KEY ??= Buffer.alloc(32, 3).toString("base64");
 
 import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
-import { effectivePermissions, expandGrants } from "../src/authz/authorization";
+import { effectiveAuthority } from "../src/authz/authorization";
 import type { TenantContext } from "../src/authz/tenant-context";
 import { StepUpService } from "../src/auth/step-up.service";
 import { FinancialAuditDenialRecorder, FinancialAuditWriter } from "../src/billing/financial-audit.writer";
@@ -48,6 +48,7 @@ import {
 } from "../src/billing/financial-authorization.contract";
 import { FinancialAuthorizationService, type FinancialCaller, type MintedLedgerContext } from "../src/billing/financial-authorization.service";
 import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billing-fixtures";
+import { grantFixtureAssignments, grantRoleOnly } from "./financial-permission-fixture";
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
@@ -104,8 +105,21 @@ interface Actor {
   sessionId: string;
 }
 
-/** A member with an ACTIVE membership + live session. ctx.permissions is the REAL S1 derivation of its roles. */
-async function actor(o: { tenantId: string; type: TType; mfa?: boolean; perms?: string[]; systemRoles?: string[]; claimed?: string[] }): Promise<Actor> {
+/**
+ * A member with an ACTIVE membership + live session. `perms` become owner-inserted FIXTURE assignments
+ * (Phase 13-3B, ADR-0024: the only source of a billing.* key); `rolePerms` become ONE custom role
+ * (which confers nothing for billing.* keys). ctx.permissions is the REAL TenantGuard derivation
+ * (effectiveAuthority: role grants stripped of protected keys + ACTIVE assignments, MFA-gated).
+ */
+async function actor(o: {
+  tenantId: string;
+  type: TType;
+  mfa?: boolean;
+  perms?: string[];
+  rolePerms?: string[];
+  systemRoles?: string[];
+  claimed?: string[];
+}): Promise<Actor> {
   const mfa = o.mfa !== false;
   const user = await fix.user.create({
     data: {
@@ -119,14 +133,10 @@ async function actor(o: { tenantId: string; type: TType; mfa?: boolean; perms?: 
   const m = await fix.membership.create({ data: { userId: user.id, tenantId: o.tenantId, status: "ACTIVE" } });
   const granted: string[] = [];
   const perms = o.perms ?? [];
-  if (perms.length) {
-    const ps = await fix.permission.findMany({ where: { key: { in: perms } } });
-    expect(ps).toHaveLength(perms.length);
-    const role = await fix.role.create({
-      data: { tenantId: o.tenantId, key: `s7_lc_${++seq}`, name: `S7 ${seq}`, isSystem: false, permissions: { create: ps.map((p) => ({ permissionId: p.id })) } },
-    });
-    await fix.membershipRole.create({ data: { membershipId: m.id, roleId: role.id } });
-    granted.push(...perms);
+  if (perms.length) await grantFixtureAssignments(fix, m.id, perms);
+  if (o.rolePerms?.length) {
+    await grantRoleOnly(fix, m.id, o.tenantId, `s7_lc_${++seq}`, o.rolePerms);
+    granted.push(...o.rolePerms);
   }
   for (const k of o.systemRoles ?? []) {
     const r = await fix.role.findFirstOrThrow({ where: { tenantId: null, key: k }, include: { permissions: { include: { permission: true } } } });
@@ -139,7 +149,7 @@ async function actor(o: { tenantId: string; type: TType; mfa?: boolean; perms?: 
     tenantId: o.tenantId,
     tenantType: o.type,
     membershipId: m.id,
-    permissions: o.claimed ? new Set(o.claimed) : effectivePermissions(expandGrants(granted), mfa),
+    permissions: o.claimed ? new Set(o.claimed) : effectiveAuthority(granted, perms, mfa),
   };
   return { caller: { ctx, sessionId: session.id, req: { ipAddress: null, userAgent: null } }, userId: user.id, tenantId: o.tenantId, sessionId: session.id };
 }
@@ -348,6 +358,27 @@ describe("authority is server-derived and re-verified in the database", () => {
     expect(owner.caller.ctx.permissions.has(CLOSE)).toBe(false);
     const acct = await account(fx.A);
     expect(await refused(mint(owner, { billingAccountId: acct.id, stepUpGrantId: await grant(owner) }))).toBe("PERMISSION_DENIED");
+  });
+
+  it("a custom role holding the key confers nothing: not in the guard-derived set, and refused by the database (LC001) — ADR-0024 G1", async () => {
+    const roleOnly = await actor({ tenantId: fx.P, type: "PLATFORM", rolePerms: [CLOSE] });
+    expect(roleOnly.caller.ctx.permissions.has(CLOSE)).toBe(false);
+    const acct = await account(fx.A);
+    expect(await refused(mint(roleOnly, { billingAccountId: acct.id, stepUpGrantId: await grant(roleOnly) }))).toBe("PERMISSION_DENIED");
+    // Even with the key claimed in-process, the database helper ignores the role grant.
+    const claimed = await actor({ tenantId: fx.P, type: "PLATFORM", rolePerms: [CLOSE], claimed: [CLOSE] });
+    const g = await grant(claimed);
+    expect(await refused(mint(claimed, { billingAccountId: acct.id, stepUpGrantId: g }))).toBe("PERMISSION_DENIED");
+    expect(await consumedAt(g)).toBeNull();
+    // Direct call on the financial identity: the database itself refuses (LC001 — billing_account_actor_has_permission is false).
+    const g2 = await grant(claimed);
+    const code = await finance
+      .$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g2);
+        return tx.$queryRaw`SELECT * FROM billing.ledger_context_authorize(${OP_P}, ${claimed.userId}::uuid, ${fx.P}::uuid, ${g2}::uuid, ${acct.id}::uuid)`;
+      }, TX)
+      .then(() => "NO_ERROR", (e: { meta?: { code?: string } }) => e.meta?.code);
+    expect(code).toBe("LC001");
   });
 
   it("a forged permission claim is refused by the database itself (LC001)", async () => {

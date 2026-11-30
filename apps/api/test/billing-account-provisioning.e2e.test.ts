@@ -9,7 +9,8 @@ import { fixturePrisma } from "./fixture-db";
  * (telvyn_finance — since Phase 13-3A the only runtime identity that may EXECUTE
  * billing_account_provision, ADR-0023 TB-R2) and the table owner:
  *   - authorization: platform tenant + explicit, MFA-effective
- *     `billing.account.provision` (never via `*`) + a fresh single-use step-up
+ *     `billing.account.provision` (never via `*`; since Phase 13-3B only from an
+ *     ACTIVE assignment — here an owner FIXTURE row) + a fresh single-use step-up
  *     grant bound to user/session/tenant/purpose — re-checked in the database;
  *   - atomicity: BillingAccount + customer_funds LedgerAccount + ALLOWED audit in
  *     one transaction (deferred BP010 completeness), full rollback on failure,
@@ -40,6 +41,7 @@ import {
   generateAccountNumberSuffix,
   provisioningFingerprint,
 } from "../src/billing/billing-account-provisioning.contract";
+import { grantFixtureAssignments, grantRoleOnly, revokeFixtureAssignments } from "./financial-permission-fixture";
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
@@ -80,13 +82,18 @@ async function tenant(type: TType = "CUSTOMER", status: "ACTIVE" | "SUSPENDED" |
 interface Actor {
   userId: string;
   tenantId: string;
+  membershipId: string;
   sessionId: string;
   secret: string;
   token: string;
 }
 
-/** A member with an ACTIVE membership + live session; `perm` adds a custom role holding ONLY billing.account.provision. */
-async function actor(o: { tenantId?: string; type?: TType; mfa?: boolean; perm?: boolean; systemRoles?: string[] } = {}): Promise<Actor> {
+/**
+ * A member with an ACTIVE membership + live session; `perm` adds an owner-inserted FIXTURE assignment of
+ * billing.account.provision (Phase 13-3B, ADR-0024: the only source of a billing.* key); `roleOnly` adds a
+ * custom role holding the key instead (which confers nothing).
+ */
+async function actor(o: { tenantId?: string; type?: TType; mfa?: boolean; perm?: boolean; roleOnly?: boolean; systemRoles?: string[] } = {}): Promise<Actor> {
   const secret = authenticator.generateSecret();
   const user = await fix.user.create({
     data: {
@@ -99,21 +106,19 @@ async function actor(o: { tenantId?: string; type?: TType; mfa?: boolean; perm?:
   });
   const tenantId = o.tenantId ?? (await tenant(o.type ?? "PLATFORM")).id;
   const m = await fix.membership.create({ data: { userId: user.id, tenantId, status: "ACTIVE" } });
-  if (o.perm !== false) {
-    // Explicit assignment by fixture: S5 has no runtime delegation path for this key (O4).
-    const p = await fix.permission.findUniqueOrThrow({ where: { key: PERM } });
-    const role = await fix.role.create({
-      data: { tenantId, key: `s5_prov_${++seq}`, name: `S5 provisioner ${seq}`, isSystem: false, permissions: { create: [{ permissionId: p.id }] } },
-    });
-    await fix.membershipRole.create({ data: { membershipId: m.id, roleId: role.id } });
+  if (o.perm !== false && !o.roleOnly) {
+    // Explicit FIXTURE assignment by the schema owner (the governed runtime path is tested in
+    // financial-permission-governance.e2e).
+    await grantFixtureAssignments(fix, m.id, [PERM]);
   }
+  if (o.roleOnly) await grantRoleOnly(fix, m.id, tenantId, `s5_prov_${++seq}`, [PERM]);
   for (const k of o.systemRoles ?? []) {
     const r = await fix.role.findFirstOrThrow({ where: { tenantId: null, key: k } });
     await fix.membershipRole.create({ data: { membershipId: m.id, roleId: r.id } });
   }
   const session = await fix.session.create({ data: { userId: user.id, tenantId, expiresAt: new Date(Date.now() + 86_400_000) } });
   const token = tokens.signAccess(user.id, session.id, tenantId).accessToken;
-  return { userId: user.id, tenantId, sessionId: session.id, secret, token };
+  return { userId: user.id, tenantId, membershipId: m.id, sessionId: session.id, secret, token };
 }
 
 /** A step-up grant inserted by the owner (bypasses TOTP) — the HTTP issuance path is tested separately. */
@@ -292,7 +297,7 @@ describe("idempotency (O5)", () => {
     const t = await tenant();
     const idem = key();
     expect((await provision(a, body(t.id, await grant(a)), idem)).status).toBe(201);
-    await fix.membershipRole.deleteMany({ where: { membership: { userId: a.userId } } });
+    await revokeFixtureAssignments(fix, a.membershipId, a.userId, [PERM]);
     const res = await provision(a, body(t.id, await grant(a)), idem);
     expect(res.status).toBe(403);
     expect((await audits(a.userId, "DENIED")).map((d) => d.reasonCode)).toEqual(["PERMISSION_DENIED"]);
@@ -350,6 +355,23 @@ describe("authorization (O1/O2/O4) — every refusal is a DENIED audit event", (
     const t = await tenant();
     expect((await provision(a, body(t.id, await grant(a)), key())).status).toBe(403);
     expect((await audits(a.userId, "DENIED")).map((d) => d.reasonCode)).toEqual(["PERMISSION_DENIED"]);
+  });
+
+  it("a custom role holding billing.account.provision confers NOTHING (403 PERMISSION_DENIED; BP002 in the database) — ADR-0024 G1", async () => {
+    const a = await actor({ roleOnly: true });
+    const t = await tenant();
+    expect((await provision(a, body(t.id, await grant(a)), key())).status).toBe(403);
+    expect((await audits(a.userId, "DENIED")).map((d) => d.reasonCode)).toEqual(["PERMISSION_DENIED"]);
+    const code = await pgCode(() =>
+      grant(a).then((g) =>
+        finance.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
+          await platformContext(tx, a.userId);
+          await callProvision(tx, a, g, t.id);
+        }, TX)),
+    );
+    expect(code).toBe("BP002");
+    expect(await accountsFor(t.id)).toHaveLength(0);
   });
 
   it("a platform member without the permission is refused (403)", async () => {
@@ -561,12 +583,12 @@ describe("restricted runtime role — no bypass of the provisioning invariants",
     const noPerm = await actor({ perm: false, systemRoles: ["owner"] });
     const probe = async (x: Actor) =>
       pgCode(() =>
-        finance.$transaction(async (tx) => {
-          const g = await grant(x);
-          await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
-          await platformContext(tx, x.userId);
-          await callProvision(tx, x, g, t.id);
-        }, TX),
+        grant(x).then((g) =>
+          finance.$transaction(async (tx) => {
+            await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
+            await platformContext(tx, x.userId);
+            await callProvision(tx, x, g, t.id);
+          }, TX)),
       );
     expect(await probe(nonPlatform)).toBe("BP001");
     expect(await probe(noMfa)).toBe("BP001");
@@ -576,12 +598,12 @@ describe("restricted runtime role — no bypass of the provisioning invariants",
     const stranger = await actor();
     expect(
       await pgCode(() =>
-        finance.$transaction(async (tx) => {
-          const g = await grant(a);
-          await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
-          await platformContext(tx, a.userId);
-          await callProvision(tx, { userId: a.userId, tenantId: stranger.tenantId }, g, t.id);
-        }, TX),
+        grant(a).then((g) =>
+          finance.$transaction(async (tx) => {
+            await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
+            await platformContext(tx, a.userId);
+            await callProvision(tx, { userId: a.userId, tenantId: stranger.tenantId }, g, t.id);
+          }, TX)),
       ),
     ).toBe("BP001");
     expect(await accountsFor(t.id)).toHaveLength(0);
@@ -595,12 +617,12 @@ describe("restricted runtime role — no bypass of the provisioning invariants",
     const suffix = String(first.body.accountNumber).slice(-12);
     const t2 = await tenant();
     const code = await pgCode(() =>
-      finance.$transaction(async (tx) => {
-        const g = await grant(a);
-        await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
-        await platformContext(tx, a.userId);
-        await callProvision(tx, a, g, t2.id, { suffix });
-      }, TX),
+      grant(a).then((g) =>
+        finance.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
+          await platformContext(tx, a.userId);
+          await callProvision(tx, a, g, t2.id, { suffix });
+        }, TX)),
     );
     expect(code).toBe("BP007");
     expect(await accountsFor(t2.id)).toHaveLength(0);

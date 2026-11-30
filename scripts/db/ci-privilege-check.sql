@@ -511,4 +511,56 @@ BEGIN
 END
 $$;
 
+-- ---------------------------------------------------------------------------
+-- Phase 13-3B (ADR-0024): the general runtime role cannot touch financial
+-- permission governance except the four TenantGuard columns of
+-- FinancialPermissionAssignment. Every probe must fail with 42501.
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+  stmt text;
+  n int;
+  denied text[] := ARRAY[
+    'INSERT INTO "FinancialPermissionAssignment"("membershipId","userId","tenantId","permissionId","permissionKey","kind") SELECT m."id", m."userId", m."tenantId", p."id", p."key", ''GOVERNED'' FROM "Membership" m, "Permission" p WHERE p."key" = ''billing.account.provision'' LIMIT 1',
+    'UPDATE "FinancialPermissionAssignment" SET "status" = ''REVOKED'' WHERE false',
+    'DELETE FROM "FinancialPermissionAssignment" WHERE false',
+    'SELECT "kind" FROM "FinancialPermissionAssignment" LIMIT 1',
+    'SELECT "requestId" FROM "FinancialPermissionAssignment" LIMIT 1',
+    'SELECT 1 FROM "FinancialPermissionRequest" LIMIT 1',
+    'INSERT INTO "FinancialPermissionRequest"("requesterUserId") VALUES (uuidv7())',
+    'SELECT 1 FROM "FinancialPermissionEvent" LIMIT 1',
+    'INSERT INTO "FinancialPermissionEvent"("eventType","actorKind","permissionKey","subjectMembershipId","assignmentId") VALUES (''ASSIGNMENT_GRANTED'',''OWNER'',''billing.account.read'',uuidv7(),uuidv7())',
+    'SELECT 1 FROM "FinancialPermissionPolicy" LIMIT 1',
+    'UPDATE "FinancialPermissionPolicy" SET "grantPath" = ''GOVERNED'' WHERE false',
+    'SELECT * FROM billing.fin_gov_request_create(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''billing.account.read'',''PRIV_CHECK'',''privilege check probe'',''priv-check-probe-0001'')',
+    'SELECT * FROM billing.fin_gov_request_approve(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''v1:00'')',
+    'SELECT * FROM billing.fin_gov_request_reject(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''PRIV_CHECK'')',
+    'SELECT * FROM billing.fin_gov_request_cancel(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7())',
+    'SELECT * FROM billing.fin_gov_assignment_revoke(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''PRIV_CHECK'')',
+    'SELECT billing.fin_gov_expire_due(1)',
+    'SELECT billing.fin_gov_revoke_for(ARRAY[uuidv7()], ''MANUAL'')',
+    'SELECT billing.fin_gov_actor_check(uuidv7(),uuidv7(),uuidv7(),uuidv7(),''x'',''y'')',
+    'SET ROLE telvyn_fin_gov'
+  ];
+BEGIN
+  IF to_regclass('public."FinancialPermissionAssignment"') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: FinancialPermissionAssignment missing (13-3B migration not applied)';
+  END IF;
+  FOREACH stmt IN ARRAY denied LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on financial governance: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: governance op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+  -- The permitted read: exactly the TenantGuard columns.
+  SELECT count(*) INTO n FROM (SELECT "id", "membershipId", "permissionKey", "status" FROM "FinancialPermissionAssignment" LIMIT 1) s;
+END
+$$;
+
+\echo 'PRIV_CHECK_GOVERNANCE_OK: runtime role denied every governance write, definer and SET ROLE path.'
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

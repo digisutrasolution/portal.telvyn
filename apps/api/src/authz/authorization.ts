@@ -78,6 +78,38 @@ export function effectivePermissions(
   return out;
 }
 
+/** Prefix of every protected financial permission key (ADR-0024). */
+export const PROTECTED_FINANCIAL_PREFIX = "billing.";
+
+/**
+ * Effective authority of a membership (Phase 13-3B, ADR-0024 — mirrors the SQL
+ * helper billing.billing_account_actor_has_permission):
+ *
+ *  - role grants are expanded (wildcards never reach a wildcard-excluded key)
+ *    and then STRIPPED of every protected financial key — a wildcard-excluded
+ *    key or any `billing.*` key — so a Role / RolePermission / MembershipRole
+ *    grant confers NO financial authority, even when explicit;
+ *  - protected financial keys come ONLY from the membership's ACTIVE
+ *    FinancialPermissionAssignment rows, and only keys the catalog marks
+ *    wildcard-excluded are accepted from there (an assigned ordinary key adds
+ *    nothing — ordinary keys stay on the role path);
+ *  - MFA-for-finance (BA-08) is applied last: without MFA no protected key is
+ *    effective.
+ */
+export function effectiveAuthority(
+  roleGrants: readonly string[],
+  assignedFinancialKeys: readonly string[],
+  mfaEnabled: boolean,
+  allKeys: readonly string[] = ALL_PERMISSION_KEYS,
+  excluded: ReadonlySet<string> = WILDCARD_EXCLUDED_KEYS,
+): Set<string> {
+  const isProtected = (k: string) => excluded.has(k) || k.startsWith(PROTECTED_FINANCIAL_PREFIX);
+  const keys = new Set<string>();
+  for (const k of expandGrants([...roleGrants], allKeys, excluded)) if (!isProtected(k)) keys.add(k);
+  for (const k of assignedFinancialKeys) if (excluded.has(k)) keys.add(k);
+  return effectivePermissions(keys, mfaEnabled, excluded);
+}
+
 /** Raised when a role/assignment would confer a wildcard-excluded permission. */
 export class WildcardExcludedAssignmentError extends Error {
   constructor(readonly keys: string[]) {

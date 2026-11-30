@@ -903,6 +903,19 @@ mandatory ALLOWED posting audit (LG041)). Every other decision in this ADR is un
 are remediated for credential compromise, with residual risks ADR-0023 RR-1..RR-5; evidence in
 `docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4A. Commercial activation remains NOT READY.
 
+## Phase 13-3B governance pointer (Amendment 11, 2026-11-30)
+
+Pointer only — no decision above is rewritten. **See ADR-0024** (financial permission governance and
+maker-checker, Accepted). Amendment 5 / S1 G4 ("wildcard-excluded keys are not assignable until the
+governed path exists") is superseded in part: the governed path now exists and is the **only** path — a
+`billing.*` key is effective solely through an ACTIVE `FinancialPermissionAssignment` created by the
+maker-checker workflow (or, for `billing.governance.*` keys only, by the owner bootstrap script), never
+through a role. BA-08's "governed assignment with step-up; maker-checker" is implemented for permission
+assignment (OSF-GOV-001, evidence pending in `docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4B); maker-checker
+for money-moving operations (BA-08 / BA-11, first operation 13-3C) and the dual-control thresholds remain
+open owner values. No financial permission is assigned to a real user; nothing is deployed; commercial
+activation remains NOT READY.
+
 ## Status rationale (now Accepted)
 
 This ADR records an **owner-approved product decision** (hybrid + the five

@@ -203,7 +203,13 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
       "billing_account_transitions_read", "financial_audit_read",
     ]);
     expect(await definers(authn)).toEqual([]);
-    expect(await definers(finance)).toEqual(["billing_account_provision", "billing_account_transition", "ledger_context_authorize", "ledger_post"]);
+    // Phase 13-3B (ADR-0024 G10): + the six governance entry points (owner telvyn_fin_gov).
+    expect(await definers(finance)).toEqual([
+      "billing_account_provision", "billing_account_transition",
+      "fin_gov_assignment_revoke", "fin_gov_expire_due", "fin_gov_request_approve", "fin_gov_request_cancel",
+      "fin_gov_request_create", "fin_gov_request_reject",
+      "ledger_context_authorize", "ledger_post",
+    ]);
   });
   it("no runtime identity is a member of, or can assume, another role", async () => {
     const identities: Array<[Client, string]> = [[app, "telvyn_app"], [authn, "telvyn_authn"], [finance, "telvyn_finance"]];
@@ -213,7 +219,7 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
         SELECT (SELECT count(*)::int FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = current_user) AS n,
                r.rolsuper AS su, r.rolcreaterole AS cr, r.rolbypassrls AS br FROM pg_roles r WHERE r.rolname = current_user`);
       expect(r[0]).toEqual({ n: 0, su: false, cr: false, br: false });
-      const others = ["telvyn_migrator", "telvyn_ledger_fn", "telvyn_app", "telvyn_authn", "telvyn_finance"].filter((t) => t !== self);
+      const others = ["telvyn_migrator", "telvyn_ledger_fn", "telvyn_fin_gov", "telvyn_app", "telvyn_authn", "telvyn_finance"].filter((t) => t !== self);
       for (const target of others) {
         expect(await code(c, `SET LOCAL ROLE ${target}`)).toBe("42501");
       }
@@ -399,6 +405,35 @@ describe("FIN-TRUST-003 — protected authority and MFA state cannot be manufact
       return "OK";
     });
     expect(r).toBe("OK");
+  });
+
+  it("a billing.* RolePermission inserted by the OWNER confers nothing (ADR-0024 G1): the database re-check refuses (BL002 / RD001)", async () => {
+    // An ACTIVE, MFA-enabled platform member holding the owner-created role with billing.account.suspend.
+    const user = await fix.user.create({
+      data: { email: `${uniq("r")}@trust-boundary.test`, passwordHash: "x", status: "ACTIVE", mfaEnabled: true,
+        mfaSecretEnc: encryptSecret(authenticator.generateSecret(), loadEnv().APP_ENCRYPTION_KEY) },
+    });
+    const m = await fix.membership.create({ data: { userId: user.id, tenantId: fx.P, status: "ACTIVE" } });
+    await fix.membershipRole.create({ data: { membershipId: m.id, roleId: fx.billingRoleId } });
+    const readRole = await fix.role.create({
+      data: { tenantId: fx.P, key: uniq("read_role").replace(/-/g, "_"), name: "owner read role", isSystem: false,
+        permissions: { create: [{ permissionId: (await fix.permission.findFirstOrThrow({ where: { key: "billing.account.read" } })).id }] } },
+    });
+    await fix.membershipRole.create({ data: { membershipId: m.id, roleId: readRole.id } });
+    const session = await fix.session.create({ data: { userId: user.id, tenantId: fx.P, expiresAt: new Date(Date.now() + 86_400_000) } });
+    const g = await fix.$queryRawUnsafe<Array<{ id: string }>>(
+      `INSERT INTO "StepUpGrant" ("userId","sessionId","tenantId","purpose","expiresAt")
+       VALUES ($1::uuid,$2::uuid,$3::uuid,'billing_account.transition', now() + interval '300 seconds') RETURNING "id"`, user.id, session.id, fx.P);
+    const fp = transitionFingerprint({ actorUserId: user.id, actorTenantId: fx.P, billingAccountId: fx.acctA1, toStatus: "SUSPENDED", reasonCode: "OPERATIONAL_HOLD" });
+    const r = await rolledBack(finance, async (tx) => {
+      await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g[0].id);
+      await tx.$queryRawUnsafe(`SELECT set_config('app.is_platform','on',true), set_config('app.tenant_id',$1,true), set_config('app.actor_id',$2,true)`, fx.P, user.id);
+      return tx.$queryRawUnsafe(`SELECT * FROM billing.billing_account_transition($1::uuid,$2::uuid,$3::uuid,$4::uuid,'SUSPENDED'::"BillingAccountStatus",'OPERATIONAL_HOLD',$5,$6)`,
+        user.id, fx.P, g[0].id, fx.acctA1, uniq("idem"), fp);
+    });
+    expect(r).toBe("BL002");
+    expect(await code(app, `SELECT * FROM billing.billing_account_read_list($1::uuid,$2::uuid,'PLATFORM',NULL::uuid,NULL,NULL,NULL,10)`, user.id, fx.P)).toBe("RD001");
+    expect((await fix.billingAccount.findUniqueOrThrow({ where: { id: fx.acctA1 } })).status).toBe("ACTIVE");
   });
 
   it("MFA state is writable by the authentication identity only (positive control, rolled back)", async () => {

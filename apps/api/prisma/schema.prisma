@@ -53,6 +53,13 @@ model User {
   provisionedBillingAccounts BillingAccount[] @relation("BillingAccountProvisionedBy")
   // S6: lifecycle transitions this user performed (append-only history).
   billingAccountTransitions BillingAccountTransition[] @relation("BillingAccountTransitionActor")
+  // Phase 13-3B financial permission governance (ADR-0024). Back-relations only.
+  financialPermissionRequestsMade     FinancialPermissionRequest[]    @relation("FinancialPermissionRequestRequester")
+  financialPermissionRequestsReceived FinancialPermissionRequest[]    @relation("FinancialPermissionRequestSubject")
+  financialPermissionRequestsDecided  FinancialPermissionRequest[]    @relation("FinancialPermissionRequestDecidedBy")
+  financialPermissionAssignments      FinancialPermissionAssignment[] @relation("FinancialPermissionAssignmentHolder")
+  financialPermissionRevocations      FinancialPermissionAssignment[] @relation("FinancialPermissionAssignmentRevokedBy")
+  financialPermissionEvents           FinancialPermissionEvent[]      @relation("FinancialPermissionEventActor")
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -129,6 +136,11 @@ model Tenant {
   ledgerPostingAuthorizationsActed LedgerPostingAuthorization[] @relation("LedgerPostingAuthorizationActorTenant")
   // S6: lifecycle transitions performed from this (platform) tenant.
   billingAccountTransitionsActed BillingAccountTransition[] @relation("BillingAccountTransitionActorTenant")
+  // Phase 13-3B financial permission governance (ADR-0024). Back-relations only.
+  financialPermissionRequestsMade     FinancialPermissionRequest[]    @relation("FinancialPermissionRequestRequesterTenant")
+  financialPermissionRequestsReceived FinancialPermissionRequest[]    @relation("FinancialPermissionRequestSubjectTenant")
+  financialPermissionAssignments      FinancialPermissionAssignment[] @relation("FinancialPermissionAssignmentTenant")
+  financialPermissionEventsActed      FinancialPermissionEvent[]      @relation("FinancialPermissionEventActorTenant")
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -153,6 +165,13 @@ model Membership {
   status   MembershipStatus @default(ACTIVE)
 
   roles MembershipRole[]
+
+  // Phase 13-3B (ADR-0024): the ONLY source of effective `billing.*` authority.
+  financialPermissionAssignments      FinancialPermissionAssignment[] @relation("FinancialPermissionAssignmentMembership")
+  financialPermissionRequestsMade     FinancialPermissionRequest[]    @relation("FinancialPermissionRequestRequesterMembership")
+  financialPermissionRequestsReceived FinancialPermissionRequest[]    @relation("FinancialPermissionRequestSubjectMembership")
+  financialPermissionRequestsDecided  FinancialPermissionRequest[]    @relation("FinancialPermissionRequestDecidedByMembership")
+  financialPermissionEvents           FinancialPermissionEvent[]      @relation("FinancialPermissionEventSubject")
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -204,6 +223,10 @@ model Permission {
   group       PermissionGroup? @relation(fields: [groupId], references: [id])
 
   roles RolePermission[]
+
+  // Phase 13-3B (ADR-0024) governance back-relations.
+  financialPermissionRequests    FinancialPermissionRequest[]    @relation("FinancialPermissionRequestPermission")
+  financialPermissionAssignments FinancialPermissionAssignment[] @relation("FinancialPermissionAssignmentPermission")
 
   createdAt DateTime @default(now())
 
@@ -1496,6 +1519,10 @@ model StepUpGrant {
   financialAuditEvents FinancialAuditEvent[]
   // Phase 13-3A posting authorizations bound to this grant.
   postingAuthorizations LedgerPostingAuthorization[]
+  // Phase 13-3B (ADR-0024): governance actions this grant authorized (single use).
+  financialPermissionRequest  FinancialPermissionRequest? @relation("FinancialPermissionRequestStepUp")
+  financialPermissionDecision FinancialPermissionRequest? @relation("FinancialPermissionRequestDecisionStepUp")
+  financialPermissionEvents   FinancialPermissionEvent[]  @relation("FinancialPermissionEventStepUp")
 
   @@index([userId, sessionId])
   @@index([tenantId])
@@ -1653,4 +1680,159 @@ model LedgerPostingAuthorization {
   @@index([billingAccountId, createdAt])
   @@index([stepUpGrantId])
   @@index([ledgerTransactionId])
+}
+
+// ===========================================================================
+// Financial permission governance — Phase 13-3B (ADR-0024), migration
+// 20261130210000_financial_permission_governance.
+//
+// After 13-3B every `billing.*` key is EFFECTIVE only through an ACTIVE
+// FinancialPermissionAssignment; role grants of `billing.*` confer nothing.
+// Assignments are created only by the maker-checker definer functions
+// (billing.fin_gov_*, owner telvyn_fin_gov), the owner bootstrap script or the
+// E2E fixture path. Status / kind columns are TEXT with raw-SQL CHECKs (no DB
+// enum types), so they are modelled as String.
+//
+// Raw SQL not expressible here (verified by scripts/db/ledger-drift-check.sql,
+// never by Prisma schema-diff — always review generated migrations with
+// --create-only): every CHECK (formats, state coherence, separation of duties,
+// bounded expiry), the partial unique indexes noted per model, the guard
+// triggers (FG091..FG096), the deferred audit-atomicity triggers (FG090) and the
+// automatic revocation triggers on Membership / User.
+// ===========================================================================
+
+/// Owner-written policy catalogue: which protected keys exist, which tenant types
+/// may hold them and how they are granted (GOVERNED via maker-checker, or
+/// OWNER_ONLY via the bootstrap script). Writer guard: schema owner only (AZ011).
+model FinancialPermissionPolicy {
+  permissionKey      String       @id
+  allowedTenantTypes TenantType[]
+  grantPath          String // CHECK IN ('GOVERNED', 'OWNER_ONLY')
+  createdAt          DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
+
+  requests    FinancialPermissionRequest[]
+  assignments FinancialPermissionAssignment[]
+  events      FinancialPermissionEvent[]
+}
+
+/// Maker-checker request. Binding columns are immutable after insert (FG094);
+/// PENDING -> APPROVED | REJECTED | CANCELLED | EXPIRED only (FG093); never deleted.
+/// Partial unique index (raw SQL, not expressible in Prisma):
+///   FinancialPermissionRequest_one_pending (subjectMembershipId, permissionKey) WHERE status = 'PENDING'.
+model FinancialPermissionRequest {
+  id                    String                         @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  status                String                         @default("PENDING") // CHECK IN (PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED)
+  requesterUserId       String                         @db.Uuid
+  requesterUser         User                           @relation("FinancialPermissionRequestRequester", fields: [requesterUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requesterTenantId     String                         @db.Uuid
+  requesterTenant       Tenant                         @relation("FinancialPermissionRequestRequesterTenant", fields: [requesterTenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requesterMembershipId String                         @db.Uuid
+  requesterMembership   Membership                     @relation("FinancialPermissionRequestRequesterMembership", fields: [requesterMembershipId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requestStepUpGrantId  String                         @unique @db.Uuid
+  requestStepUpGrant    StepUpGrant                    @relation("FinancialPermissionRequestStepUp", fields: [requestStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  subjectMembershipId   String                         @db.Uuid
+  subjectMembership     Membership                     @relation("FinancialPermissionRequestSubjectMembership", fields: [subjectMembershipId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  subjectUserId         String                         @db.Uuid
+  subjectUser           User                           @relation("FinancialPermissionRequestSubject", fields: [subjectUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  subjectTenantId       String                         @db.Uuid
+  subjectTenant         Tenant                         @relation("FinancialPermissionRequestSubjectTenant", fields: [subjectTenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  permissionId          String                         @db.Uuid
+  permission            Permission                     @relation("FinancialPermissionRequestPermission", fields: [permissionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  permissionKey         String
+  policy                FinancialPermissionPolicy      @relation(fields: [permissionKey], references: [permissionKey], onDelete: Restrict, onUpdate: Restrict)
+  reasonCode            String // CHECK ^[A-Z][A-Z0-9_]{2,63}$
+  justification         String // CHECK 10..1000 chars, trimmed, no control characters
+  idempotencyKey        String // CHECK ^[A-Za-z0-9._:-]{16,128}$
+  detailsHash           String // CHECK ^v1:[0-9a-f]{64}$
+  expiresAt             DateTime                       @db.Timestamptz(6)
+  decidedByUserId       String?                        @db.Uuid
+  decidedByUser         User?                          @relation("FinancialPermissionRequestDecidedBy", fields: [decidedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decidedByMembershipId String?                        @db.Uuid
+  decidedByMembership   Membership?                    @relation("FinancialPermissionRequestDecidedByMembership", fields: [decidedByMembershipId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionStepUpGrantId String?                        @unique @db.Uuid
+  decisionStepUpGrant   StepUpGrant?                   @relation("FinancialPermissionRequestDecisionStepUp", fields: [decisionStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionReasonCode    String?
+  decidedAt             DateTime?                      @db.Timestamptz(6)
+  assignmentId          String?                        @unique @db.Uuid
+  assignment            FinancialPermissionAssignment? @relation("FinancialPermissionRequestAssignment", fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdAt             DateTime                       @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime                       @default(now()) @updatedAt @db.Timestamptz(6)
+
+  /// The governed assignment created from this request (its requestId back-reference).
+  grantedAssignment FinancialPermissionAssignment? @relation("FinancialPermissionAssignmentRequest")
+  events            FinancialPermissionEvent[]
+
+  @@unique([requesterUserId, idempotencyKey])
+  @@index([status, expiresAt])
+  @@index([subjectUserId])
+  @@index([requesterTenantId, createdAt])
+}
+
+/// Effective protected financial authority. ACTIVE -> REVOKED only; never
+/// restored, never deleted. The general runtime role (telvyn_app) may read ONLY
+/// the columns id, membershipId, permissionKey and status.
+/// Partial unique index (raw SQL, not expressible in Prisma):
+///   FinancialPermissionAssignment_one_active (membershipId, permissionKey) WHERE status = 'ACTIVE'.
+model FinancialPermissionAssignment {
+  id                   String                      @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  membershipId         String                      @db.Uuid
+  membership           Membership                  @relation("FinancialPermissionAssignmentMembership", fields: [membershipId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  userId               String                      @db.Uuid
+  user                 User                        @relation("FinancialPermissionAssignmentHolder", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  tenantId             String                      @db.Uuid
+  tenant               Tenant                      @relation("FinancialPermissionAssignmentTenant", fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  permissionId         String                      @db.Uuid
+  permission           Permission                  @relation("FinancialPermissionAssignmentPermission", fields: [permissionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  permissionKey        String
+  policy               FinancialPermissionPolicy   @relation(fields: [permissionKey], references: [permissionKey], onDelete: Restrict, onUpdate: Restrict)
+  kind                 String // CHECK IN ('GOVERNED', 'BOOTSTRAP', 'FIXTURE')
+  requestId            String?                     @unique @db.Uuid
+  request              FinancialPermissionRequest? @relation("FinancialPermissionAssignmentRequest", fields: [requestId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  status               String                      @default("ACTIVE") // CHECK IN ('ACTIVE', 'REVOKED')
+  grantedAt            DateTime                    @default(now()) @db.Timestamptz(6)
+  revokedAt            DateTime?                   @db.Timestamptz(6)
+  revokedByUserId      String?                     @db.Uuid
+  revokedByUser        User?                       @relation("FinancialPermissionAssignmentRevokedBy", fields: [revokedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  revocationKind       String? // CHECK IN ('MANUAL', 'MEMBERSHIP_INACTIVE', 'USER_INACTIVE', 'MFA_DISABLED')
+  revocationReasonCode String?
+  createdAt            DateTime                    @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime                    @default(now()) @updatedAt @db.Timestamptz(6)
+
+  /// The request whose approval recorded this assignment (its assignmentId back-reference).
+  approvalRequest FinancialPermissionRequest? @relation("FinancialPermissionRequestAssignment")
+  events          FinancialPermissionEvent[]
+
+  @@index([userId, status])
+  @@index([tenantId, status])
+}
+
+/// Immutable governance audit trail (append-only, FG091/FG092). Every request /
+/// decision / assignment / revocation writes one in the same transaction (FG090).
+model FinancialPermissionEvent {
+  id                  String                         @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  eventType           String // CHECK: REQUEST_CREATED | REQUEST_APPROVED | REQUEST_REJECTED | REQUEST_CANCELLED | REQUEST_EXPIRED | ASSIGNMENT_GRANTED | ASSIGNMENT_REVOKED
+  requestId           String?                        @db.Uuid
+  request             FinancialPermissionRequest?    @relation(fields: [requestId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  assignmentId        String?                        @db.Uuid
+  assignment          FinancialPermissionAssignment? @relation(fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actorKind           String // CHECK IN ('USER', 'SYSTEM', 'OWNER')
+  actorUserId         String?                        @db.Uuid
+  actorUser           User?                          @relation("FinancialPermissionEventActor", fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actorTenantId       String?                        @db.Uuid
+  actorTenant         Tenant?                        @relation("FinancialPermissionEventActorTenant", fields: [actorTenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  stepUpGrantId       String?                        @db.Uuid
+  stepUpGrant         StepUpGrant?                   @relation("FinancialPermissionEventStepUp", fields: [stepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  permissionKey       String
+  policy              FinancialPermissionPolicy      @relation(fields: [permissionKey], references: [permissionKey], onDelete: Restrict, onUpdate: Restrict)
+  subjectMembershipId String                         @db.Uuid
+  subjectMembership   Membership                     @relation("FinancialPermissionEventSubject", fields: [subjectMembershipId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reasonCode          String?
+  details             Json                           @default("{}") // object, <= 2048 bytes (CHECK)
+  createdAt           DateTime                       @default(now()) @db.Timestamptz(6)
+
+  @@index([requestId])
+  @@index([assignmentId])
+  @@index([actorUserId, createdAt])
+  @@index([createdAt])
 }

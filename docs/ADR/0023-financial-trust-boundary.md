@@ -10,6 +10,9 @@
   (runtime `EXECUTE` on the 8-argument `ledger_context_authorize`).
 - Related: ADR-0004 (tenant isolation), ADR-0005 (RLS deferral — SEC-RLS-001),
   ADR-0022 (hybrid billing, Amendments 5–9), `docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md`.
+- Pointer (2026-11-30): **see ADR-0024** (Phase 13-3B, Accepted). The TB-R3 owner-only write
+  guards are kept unchanged; what a role-held `billing.*` key *means* is superseded in part — it no
+  longer confers financial authority anywhere. The text below is unchanged.
 
 ## Context
 
@@ -175,3 +178,13 @@ fail closed until 13-3C defines a counterparty treatment.
 - 13-3B (maker-checker governance) must add the first runtime assignment path as a
   SECURITY DEFINER function owned by a dedicated NOLOGIN role and recognised by the
   TB-R3 guards; 13-3C must add a counterparty treatment and the first catalogue row.
+
+## Phase 13-3B pointer (2026-11-30)
+
+Pointer only — no decision above is rewritten. **See ADR-0024** (financial permission governance,
+Accepted): the first runtime assignment path is the maker-checker workflow (`billing.fin_gov_*`, owned
+by the NOLOGIN role `telvyn_fin_gov`, EXECUTE `telvyn_finance` only), and every `billing.*` key is now
+effective **only** through an ACTIVE `FinancialPermissionAssignment`. The TB-R3 guards still refuse
+non-owner role grants of protected keys; such a grant is in any case ineffective. RR-1 (TB-RR-1) is
+unchanged and is designed, not implemented, in `docs/design/TB-RR-1-process-isolation.md` (PROPOSED);
+ADR-0024 extends RR-2 to governance actions. RR-3, RR-4 (non-financial) and RR-5 are unchanged.
