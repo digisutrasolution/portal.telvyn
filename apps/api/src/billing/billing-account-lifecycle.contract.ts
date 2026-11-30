@@ -21,7 +21,7 @@ export type LifecyclePermission = (typeof BILLING_ACCOUNT_LIFECYCLE_PERMISSIONS)
 /** Interactive-transaction timeout (ms). The DB functions carry lock_timeout = 2 s. */
 export const LIFECYCLE_TX_TIMEOUT_MS = 10_000;
 export const LIFECYCLE_TX_MAX_WAIT_MS = 5_000;
-/** Retries after the first attempt (S6-D1: up to 3), only on these SQLSTATEs. */
+/** Retries after the first attempt (S6-D1: up to 3 → at most 4 attempts), only on these SQLSTATEs. */
 export const LIFECYCLE_MAX_RETRIES = 3;
 export const LIFECYCLE_RETRYABLE_SQLSTATES: ReadonlySet<string> = new Set(["40001", "40P01", "55P03"]);
 /** Jittered backoff before retry n (1-based): uniform in [25, 100] ms × n. */
@@ -47,9 +47,11 @@ export function edgePermission(from: Status, to: Status): LifecyclePermission | 
 
 // ---- reason codes (mandatory on every transition, S6-D3) --------------------------
 /**
- * Approved lifecycle reason codes. The database enforces the format
- * (^[A-Z][A-Z0-9_]{2,63}$); the application restricts to this list, which is the
- * financial-audit `reasonCode` of the ALLOWED event. Extending it is a reviewed
+ * Lifecycle reason codes, owner-approved 2026-11-30 (ADR-0022 Amendment 6). The
+ * database enforces the format (^[A-Z][A-Z0-9_]{2,63}$); the application restricts
+ * to this list, which is the financial-audit `reasonCode` of the ALLOWED event.
+ * Codes are not scoped per edge and confer no authority: they never relax the
+ * permission, step-up, matrix or closure checks. Extending the list is a reviewed
  * code change.
  */
 export const LIFECYCLE_REASON_CODES = [

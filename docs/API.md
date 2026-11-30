@@ -603,12 +603,14 @@ No read, list, update or close endpoint exists yet (S6/S8).
 - **Headers:** `Idempotency-Key` (required, `^[A-Za-z0-9\-_.:]{16,128}$`); `X-Correlation-Id` (optional).
 - **Body (strict):** `{ "toStatus": "ACTIVE|SUSPENDED|CLOSING|CLOSED", "reasonCode": "<approved code>",
   "stepUpGrantId": "<uuid>" }`. Obtain the grant from `POST /v1/auth/step-up` with
-  `purpose: "billing_account.transition"`; it is single-use (300 s).
+  `purpose: "billing_account.transition"`; it is single-use (300 s). Reason codes: `CUSTOMER_REQUEST`,
+  `NON_PAYMENT`, `FRAUD_SUSPECTED`, `COMPLIANCE_HOLD`, `OPERATIONAL_HOLD`, `CONTRACT_ENDED`, `ISSUE_RESOLVED`,
+  `ERROR_CORRECTION` (any approved code on any allowed edge; a code never changes what is authorized).
 - **Responses:** `201` new transition; `200` replay (same key, same request, fresh grant) with
   `replayed: true`; `400` invalid request or key; `403` platform / permission / step-up refusal; `404`
   unknown account; `409` key reused for a different request, edge not allowed (incl. anything from CLOSED),
   closure blocked by a non-zero ledger balance, or a default-account conflict on reactivation; `503`
-  account busy after 3 retries (retry with the same key). Body: `transitionId`, `billingAccountId`,
+  account busy after 4 attempts (1 + 3 retries; retry with the same key). Body: `transitionId`, `billingAccountId`,
   `tenantId`, `accountNumber`, `fromStatus`, `toStatus`, `reasonCode`, `transitionedAt`, `replayed`.
 - Every refusal by an authenticated member is recorded as a DENIED financial audit event; no IP or user
   agent is stored there (security telemetry goes to `AuditLog`).

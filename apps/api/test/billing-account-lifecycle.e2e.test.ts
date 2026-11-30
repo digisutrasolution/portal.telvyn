@@ -34,6 +34,7 @@ import { TokenService } from "../src/auth/token.service";
 import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
 import { FinancialAuditWriter } from "../src/billing/financial-audit.writer";
+import { StepUpService } from "../src/auth/step-up.service";
 import { transitionFingerprint } from "../src/billing/billing-account-lifecycle.contract";
 import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billing-fixtures";
 
@@ -641,16 +642,25 @@ describe("concurrency and locking (S6-D1)", () => {
         { timeout: 30_000, maxWait: 10_000 },
       );
       await isLocked;
+      const consume = vi.spyOn(StepUpService.prototype, "consume");
       const started = Date.now();
       const res = await transition(a, acc.id, body("SUSPENDED", g), key());
       const elapsed = Date.now() - started;
       expect(res.status).toBe(503);
-      expect(elapsed).toBeGreaterThanOrEqual(4 * 2_000 - 250); // 1 attempt + 3 retries, each bounded by 2 s
+      // Exactly 4 attempts (1 initial + 3 retries), each its own transaction bounded by the 2 s lock_timeout.
+      expect(consume).toHaveBeenCalledTimes(4);
+      consume.mockRestore();
+      expect(elapsed).toBeGreaterThanOrEqual(4 * 2_000 - 250);
       await holder;
       expect(await statusOf(acc.id)).toBe("ACTIVE");
       expect(await history(acc.id)).toHaveLength(0);
+      // Every attempt rolled back (grant consumption included) before the next one; no ALLOWED event,
+      // exactly one DENIED event for the whole request.
       expect(await consumedAt(g)).toBeNull();
-      expect((await audits(a.userId, "DENIED"))[0].reasonCode).toBe("ACCOUNT_BUSY");
+      expect(await audits(a.userId, "ALLOWED")).toHaveLength(0);
+      const denied = await audits(a.userId, "DENIED");
+      expect(denied).toHaveLength(1);
+      expect(denied[0].reasonCode).toBe("ACCOUNT_BUSY");
       // The same request succeeds once the lock is released.
       expect((await transition(a, acc.id, body("SUSPENDED", await grant(a)), key())).status).toBe(201);
     },

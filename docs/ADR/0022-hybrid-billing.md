@@ -816,7 +816,7 @@ its own slice is authorized.
 
 | # | Decision |
 |---|---|
-| S6-D1 | Locking values for BA-07: `lock_timeout` **2 s** on the lock primitive and the transition function; interactive transaction **10 s**; up to **3** jittered retries (uniform 25–100 ms × attempt) in the outermost service on `40001` / `40P01` / **`55P03`** (lock-wait timeout added to the BA-07 list), then **fail closed** (503, recorded as a DENIED financial audit event). The single lock primitive `billing.billing_account_lock_ordered(uuid[])` locks rows in ascending id order. No deadlock-free claim. |
+| S6-D1 | Locking values for BA-07: `lock_timeout` **2 s** on the lock primitive and the transition function; interactive transaction **10 s**; up to **3** jittered retries (uniform 25–100 ms × attempt) in the outermost service on `40001` / `40P01` / **`55P03`** (lock-wait timeout added to the BA-07 list) — at most **4 attempts** per request (1 initial + 3 retries), each in its own transaction, fully rolled back (grant consumption included) before the next — then **fail closed** (503, recorded as a DENIED financial audit event). The single lock primitive `billing.billing_account_lock_ordered(uuid[])` locks rows in ascending id order. No deadlock-free claim. |
 | S6-D2 | **Function only.** Lifecycle transitions run only through the SECURITY DEFINER `billing.billing_account_transition` (owner `telvyn_ledger_fn`, hardened `search_path`, no dynamic SQL), which re-checks authority, the matrix and the closure invariants under the account lock. `telvyn_app` holds **no** `BillingAccount` privilege and no privilege on the transition history. **Supersedes the BA-13 runtime column-level UPDATE clause**; the rest of BA-13 is unchanged. |
 | S6-D3 | Platform only; two new wildcard-excluded, MFA-only permissions: `billing.account.suspend` (ACTIVE↔SUSPENDED) and `billing.account.close` (→CLOSING, CLOSING→ACTIVE, CLOSING→CLOSED). A fresh single-use step-up grant (purpose `billing_account.transition`) and a reason code are required on **every** transition. No auto-grant and no runtime assignment path (the governed delegation decision stays open). |
 | S6-D4 | Matrix: ACTIVE↔SUSPENDED; ACTIVE→CLOSING and SUSPENDED→CLOSING; CLOSING→ACTIVE; CLOSING→CLOSED. CLOSED is terminal. Every other edge is refused. |
@@ -824,11 +824,9 @@ its own slice is authorized.
 **Closure in S6:** CLOSING→CLOSED is refused, under the lock, while any linked ledger account nets to a
 non-zero balance. Reservations and invoices do not exist yet; their closure checks join when those slices
 land (BA-06 unchanged). Refund vs forfeit of remaining prepaid funds stays open (13-8 / Phase 15) — S6
-closes zero-balance accounts only.
+closes zero-balance accounts only. **Zero-balance closure is NOT commercial account-closure readiness.** Before commercial closure is activated, checks for active reservations, open invoices, unsettled usage and every other financial obligation remain mandatory (BA-06), as does the refund-vs-forfeit decision (13-8 / Phase 15).
 
-**Implementation proposal awaiting ratification:** the reason-code list (`CUSTOMER_REQUEST`, `NON_PAYMENT`,
-`FRAUD_SUSPECTED`, `COMPLIANCE_HOLD`, `OPERATIONAL_HOLD`, `CONTRACT_ENDED`, `ISSUE_RESOLVED`,
-`ERROR_CORRECTION`) was chosen during implementation; the database enforces only the format.
+Reason codes (owner-approved 2026-11-30): `CUSTOMER_REQUEST`, `NON_PAYMENT`, `FRAUD_SUSPECTED`, `COMPLIANCE_HOLD`, `OPERATIONAL_HOLD`, `CONTRACT_ENDED`, `ISSUE_RESOLVED`, `ERROR_CORRECTION`. They are validated against this list (application) and the format (database) and recorded in the history and the financial audit; they are **not scoped per edge** (any approved code is accepted on any allowed edge) and carry **no authority**: they never relax authorization, step-up, the matrix, the closure checks or any fraud/compliance control. A per-edge reason mapping, if wanted, is a separate owner decision.
 
 ## Status rationale (now Accepted)
 

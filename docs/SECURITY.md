@@ -865,7 +865,7 @@ Owner decisions O1–O7. Controls, each enforced in the application AND re-check
 - **Open owner decision:** the governed assignment mechanism and delegation authority for
   `billing.account.provision` (no runtime path exists in S5; fixture rows are used by tests only).
 
-## BillingAccount lifecycle transitions — IMPLEMENTED (Phase 13-2B S6, 2026-11-28; NOT committed, NOT deployed)
+## BillingAccount lifecycle transitions — IMPLEMENTED (Phase 13-2B S6, 2026-11-28; S6 PR, NOT merged, NOT deployed)
 
 Owner decisions S6-D1..D4 (ADR-0022 Amendment 6). Controls, each enforced in the application AND re-checked
 in the database:
@@ -877,7 +877,8 @@ in the database:
   suspend-only holder cannot close. A replay re-checks the original edge's permission.
 - **Step-up every time:** a fresh single-use grant for purpose `billing_account.transition`, consumed in
   the same transaction (BL003); a grant for another purpose or session is refused. A mandatory reason code
-  from an approved list (proposal; owner ratification pending).
+  from the owner-approved list (2026-11-30); codes are not scoped per edge and **confer no authority** — they
+  never relax authorization, step-up, the matrix, the closure checks or any fraud/compliance control.
 - **No runtime write path (S6-D2):** the earlier plan's column-level runtime UPDATE on
   `BillingAccount.status` would have let runtime-role code change a status without the matrix, the
   permission, the step-up, the closure checks, the history or the audit. It was **not granted**:
@@ -886,13 +887,16 @@ in the database:
   event commit together (deferred BL010). Every refusal by an authenticated member, including lock
   exhaustion (ACCOUNT_BUSY), is a DENIED financial audit event in its own transaction.
 - **Locking (S6-D1):** ascending-id `FOR UPDATE` via one primitive, `lock_timeout` 2 s, 10 s transaction,
-  3 jittered retries on 40001/40P01/55P03, then 503 (fail closed). No deadlock-free claim.
+  up to 3 jittered retries on 40001/40P01/55P03 — at most 4 attempts, each its own transaction rolled back
+  (grant consumption included) before the next, so a retry never duplicates an audit event or consumes a
+  grant — then 503 with exactly one DENIED event (fail closed; E2E-verified). No deadlock-free claim.
 - **Honest limits:** as in S5, a party already holding the runtime database role can insert a
   `StepUpGrant`; the database still demands a real MFA-enabled platform member with the explicit
   permission. RLS (ADR-0005) remains deferred and a production prerequisite.
-- **Open owner decisions:** governed assignment / delegation of `billing.account.provision`,
-  `billing.account.suspend` and `billing.account.close` (fixture rows in tests only); the reason-code list;
-  refund vs forfeit at closure (13-8 / Phase 15).
+- **Closure scope:** **Zero-balance closure is NOT commercial account-closure readiness.** Before commercial closure is activated, checks for active reservations, open invoices, unsettled usage and every other financial obligation remain mandatory (BA-06), as does the refund-vs-forfeit decision (13-8 / Phase 15).
+- **Open owner decisions / tracked gates:** governed assignment / delegation of `billing.account.provision`,
+  `billing.account.suspend` and `billing.account.close` (fixture rows in tests only; never assigned to real
+  users); refund vs forfeit at closure (13-8 / Phase 15); commercial closure obligations above.
 
 ## QA-LEASE-001 — E2E run-lease false detection (OPEN, reliability)
 
@@ -907,6 +911,12 @@ in the database:
   been missed, so the root cause is not conclusively established. The guard failed closed both times.
 - **Residual risk:** reliability (unattended runs abort); a false-positive *safety* outcome is not shown to be
   impossible and is not claimed so.
+- **S6 occurrence (EXECUTED, `verify-clean`, 2026-11-28):** first full E2E attempt 15:41–15:46 aborted with
+  the same "lease LOST" message after 17 of 38 files (none failing). Unit tests and a production build ran on
+  the same machine in that window; **no evidence links the abort to that load** — the cause is not
+  established. Re-run 15:49 (nothing else running): 35 files / 392 tests passed, 3 skipped. Both logs kept
+  with SHA-256 sums in `D:\Claude Dev\portal.telvyn-evidence\qa-lease-001\2026-11-28-s6\` (outside the repo).
+  Guard not weakened or bypassed; QA-LEASE-001 stays OPEN.
 - **Follow-up (separate task, not S4):** diagnostics only — log the heartbeat's backend PID and the observed
   lock-owner PID on every negative result. The lease guard is not weakened or bypassed.
 

@@ -12,7 +12,10 @@ Format: Keep a Changelog; SemVer once releases begin.
   - `POST /v1/platform/billing-accounts/{id}/transitions` — platform-only; ACTIVE↔SUSPENDED
     (`billing.account.suspend`), ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE, CLOSING→CLOSED
     (`billing.account.close`); CLOSED terminal; fresh step-up (purpose `billing_account.transition`) and a
-    reason code every time; mandatory Idempotency-Key (replay 200 / conflict 409); 503 after 3 retries.
+    owner-approved reason code every time (not edge-scoped, no authority); mandatory Idempotency-Key
+    (replay 200 / conflict 409); 503 after at most 4 attempts (1 + 3 retries, each rolled back).
+  - Closure requires a zero ledger balance only — NOT commercial closure readiness (reservation, invoice,
+    unsettled-usage and obligation checks remain mandatory before activation).
   - Migration `20261128180000_billing_account_lifecycle`: append-only `BillingAccountTransition` (BL011),
     deferred completeness BL010, `billing.billing_account_lock_ordered` (ascending id, `lock_timeout` 2 s),
     SECURITY DEFINER `billing.billing_account_transition` (BL001–BL009; zero-balance closure).
