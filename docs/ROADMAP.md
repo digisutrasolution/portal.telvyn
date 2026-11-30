@@ -115,7 +115,7 @@ work merged with 13-2A (PR #26).
 | S2 | Financial audit writer (dedicated append-only table, same transaction, fail closed) | — | **MERGED** (PR #31, `fd0c3d1`; post-merge CI #66 green); **inert** (empty operation catalog); NOT deployed |
 | S4 | Chart-of-accounts foundation: `LedgerAccount.billingAccountId` + `billing.ledger_account_open` | S3 | **IMPLEMENTED + VERIFIED** (disposable `local-verify` env + CI); released through the S4 PR; **inert** (no runtime EXECUTE); NOT deployed |
 | S5 | Atomic idempotent platform provisioning (via SECURITY DEFINER `billing.billing_account_provision`; the proposed direct BillingAccount grant was rejected) | S1, S2, S3, S4; account-number format + step-up TTLs (O1–O7) | Implemented + verified (S5 PR); not deployed |
-| S6 | Ordered account locking + full lifecycle transition matrix (column-level UPDATE grant) | S5; lock timeout/retry values | Not started |
+| S6 | Ordered account locking + full lifecycle transition matrix (via SECURITY DEFINER `billing.billing_account_transition`; the column-level runtime UPDATE grant was superseded by ADR-0022 Amendment 6) | S5; lock timeout/retry values (S6-D1..D4) | Implemented + verified (`verify-clean`); S6 PR open (merge not yet authorized); not deployed |
 | S8 | Restricted metadata reads (SECURITY DEFINER read functions, masked projections) | S5 | Not started |
 | S7 | Private ledger-context minting boundary (`FinancialAuthorizationService`) | S1, S6 | Not started |
 | S9 | 13-2 closure verification | all | Not started |
@@ -165,6 +165,14 @@ posting; provisioning idempotency stays S5. D5 `billing.ledger_account_open` SEC
 column-scoped function-owner privileges. D6 additive constraints for linkage, same tenant, same currency,
 immutable link, approved taxonomy/code/type/normal balance, uniqueness and RESTRICT; the cross-table code
 rule is a trigger, not a CHECK.
+
+**S6 decisions (OWNER-APPROVED 2026-11-28, ADR-0022 Amendment 6):** D1 `lock_timeout` 2 s, transaction
+10 s, up to 3 jittered retries on 40001/40P01/55P03, then fail closed (503). D2 transitions only through
+the SECURITY DEFINER `billing.billing_account_transition`; the runtime holds no BillingAccount privilege
+(supersedes the BA-13 column-UPDATE clause). D3 platform only; wildcard-excluded, MFA-only
+`billing.account.suspend` / `billing.account.close`; fresh step-up and reason code on every transition; no
+auto-grant, no runtime assignment path. D4 ACTIVE↔SUSPENDED, ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE,
+CLOSING→CLOSED; CLOSED terminal. Closure needs a zero ledger balance; refund/forfeit stays 13-8 / Phase 15.
 
 ## Dependency spine (critical path)
 

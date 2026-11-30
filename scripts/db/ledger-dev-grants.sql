@@ -49,12 +49,15 @@ DECLARE
   ledger_tables text[] := ARRAY[
     'LedgerAccount', 'LedgerTransaction', 'LedgerLeg', 'IdempotencyKey'
   ];
-  -- Commercial billing tables with NO runtime privilege yet (Phase 13-2B S3,
-  -- owner decision E — least privilege). Excluded from this loop and actively
-  -- revoked so a re-run can never widen access. BillingAccount gains exactly
-  -- SELECT+INSERT with S5, column-level UPDATE with S6 — never DELETE (BA-13).
+  -- Commercial billing tables with NO runtime privilege (Phase 13-2B S3, owner
+  -- decision E — least privilege). Excluded from this loop and actively revoked
+  -- so a re-run can never widen access. They stay without runtime privilege:
+  -- provisioning (S5) and lifecycle transitions (S6, ADR-0022 Amendment 6
+  -- superseding the BA-13 runtime-UPDATE clause) run only through SECURITY
+  -- DEFINER functions.
   no_runtime_tables text[] := ARRAY[
-    'BillingAccount'
+    'BillingAccount',
+    'BillingAccountTransition'
   ];
   -- Financial step-up grants (Phase 13-2B S1, BA-15, owner decision G2): runtime
   -- may read and issue grants and stamp "consumedAt" ONLY - no DELETE and no

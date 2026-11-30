@@ -326,4 +326,46 @@ BEGIN
 END
 $$;
 
+-- ---- BillingAccount lifecycle runtime negatives (Phase 13-2B S6) ---------
+-- Amendment 6 (S6-D2): status changes go through billing.billing_account_transition
+-- only. The runtime role may execute that function, and nothing else on this
+-- surface: no BillingAccount UPDATE (not even status), no access to the history
+-- table, no ordered-lock primitive, no internal helpers.
+DO $$
+DECLARE
+  stmt text;
+  forbidden text[] := ARRAY[
+    'UPDATE "BillingAccount" SET "status" = ''SUSPENDED'' WHERE false',
+    'UPDATE "BillingAccount" SET "updatedAt" = now() WHERE false',
+    'SELECT 1 FROM "BillingAccountTransition" LIMIT 1',
+    'INSERT INTO "BillingAccountTransition"("billingAccountId","tenantId","fromStatus","toStatus","reasonCode","actorUserId","actorTenantId","idempotencyKey","fingerprint") VALUES (uuidv7(),uuidv7(),''ACTIVE'',''SUSPENDED'',''NON_PAYMENT'',uuidv7(),uuidv7(),''aaaaaaaaaaaaaaaa'',''v1:'' || repeat(''0'',64))',
+    'UPDATE "BillingAccountTransition" SET "reasonCode" = ''XXX'' WHERE false',
+    'DELETE FROM "BillingAccountTransition" WHERE false',
+    'TRUNCATE TABLE "BillingAccountTransition"',
+    'ALTER TABLE "BillingAccountTransition" DISABLE TRIGGER billing_account_transition_complete',
+    'SELECT * FROM billing.billing_account_lock_ordered(ARRAY[uuidv7()])',
+    'SELECT billing.billing_account_edge_permission(''ACTIVE'',''SUSPENDED'')',
+    'SELECT billing.billing_account_actor_has_permission(uuidv7(),uuidv7(),''billing.account.close'')',
+    'DROP FUNCTION billing.billing_account_transition_guard()'
+  ];
+BEGIN
+  IF to_regprocedure('billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: billing.billing_account_transition missing (S6 migration not applied)';
+  END IF;
+  IF NOT has_function_privilege(current_user, 'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: runtime role must EXECUTE billing.billing_account_transition';
+  END IF;
+  FOREACH stmt IN ARRAY forbidden LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on lifecycle surface: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: lifecycle op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+END
+$$;
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

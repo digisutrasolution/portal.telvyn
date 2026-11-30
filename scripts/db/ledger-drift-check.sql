@@ -494,8 +494,9 @@ BEGIN
   SELECT string_agg(privilege_type::text||':'||column_name::text, ',' ORDER BY privilege_type::text, column_name::text) INTO v_txt
     FROM information_schema.column_privileges
    WHERE table_schema='public' AND table_name='BillingAccount' AND grantee='telvyn_ledger_fn';
-  -- S4 set, extended by S5 (provisioning INSERT columns + replay/conflict reads).
-  IF v_txt IS DISTINCT FROM 'INSERT:accountNumber,INSERT:currency,INSERT:isDefault,INSERT:label,INSERT:mode,INSERT:provisionedByUserId,INSERT:provisioningFingerprint,INSERT:provisioningKey,INSERT:tenantId,INSERT:updatedAt,SELECT:accountNumber,SELECT:createdAt,SELECT:currency,SELECT:id,SELECT:isDefault,SELECT:label,SELECT:mode,SELECT:provisionedByUserId,SELECT:provisioningFingerprint,SELECT:provisioningKey,SELECT:status,SELECT:tenantId,UPDATE:statusChangedAt' THEN
+  -- S4 set, extended by S5 (provisioning INSERT columns + replay/conflict reads)
+  -- and S6 (lifecycle: status/updatedAt UPDATE, statusChangedAt read; Amendment 6).
+  IF v_txt IS DISTINCT FROM 'INSERT:accountNumber,INSERT:currency,INSERT:isDefault,INSERT:label,INSERT:mode,INSERT:provisionedByUserId,INSERT:provisioningFingerprint,INSERT:provisioningKey,INSERT:tenantId,INSERT:updatedAt,SELECT:accountNumber,SELECT:createdAt,SELECT:currency,SELECT:id,SELECT:isDefault,SELECT:label,SELECT:mode,SELECT:provisionedByUserId,SELECT:provisioningFingerprint,SELECT:provisioningKey,SELECT:status,SELECT:statusChangedAt,SELECT:tenantId,UPDATE:status,UPDATE:statusChangedAt,UPDATE:updatedAt' THEN
     RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn BillingAccount column privileges changed: %', coalesce(v_txt,'<none>');
   END IF;
 END
@@ -619,3 +620,153 @@ END
 $$;
 
 \echo 'BILLING_ACCOUNT_PROVISIONING_DRIFT_OK: provisioning function, completeness trigger, formats, ACLs and owner privileges verified.'
+
+-- =============================================================================
+-- BillingAccount lifecycle (Phase 13-2B S6; ADR-0022 Amendment 5 BA-06/07,
+-- Amendment 6; owner decisions S6-D1..D4). The transition history table's CHECKs
+-- and triggers, the lifecycle functions (SECURITY DEFINER, lock_timeout 2 s), their
+-- ACLs and the function-owner grants are raw SQL - this block is their authority.
+-- =============================================================================
+DO $$
+DECLARE
+  v int; v_txt text; v_sig text; v_lock text;
+BEGIN
+  v_sig  := 'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)';
+  v_lock := 'billing.billing_account_lock_ordered(uuid[])';
+  IF to_regclass('public."BillingAccountTransition"') IS NULL THEN
+    RAISE EXCEPTION 'DRIFT: BillingAccountTransition missing';
+  END IF;
+  IF to_regprocedure(v_sig) IS NULL OR to_regprocedure(v_lock) IS NULL
+     OR to_regprocedure('billing.billing_account_edge_permission("BillingAccountStatus","BillingAccountStatus")') IS NULL
+     OR to_regprocedure('billing.billing_account_actor_has_permission(uuid,uuid,text)') IS NULL THEN
+    RAISE EXCEPTION 'DRIFT: a lifecycle function is missing';
+  END IF;
+
+  -- FKs: composite same-tenant account FK + actor FKs, all RESTRICT/RESTRICT.
+  SELECT count(*) INTO v FROM pg_constraint
+   WHERE conrelid='public."BillingAccountTransition"'::regclass AND contype='f'
+     AND confdeltype='r' AND confupdtype='r'
+     AND conname IN ('BillingAccountTransition_billingAccountId_tenantId_fkey',
+                     'BillingAccountTransition_actorUserId_fkey',
+                     'BillingAccountTransition_actorTenantId_fkey');
+  IF v <> 3 THEN RAISE EXCEPTION 'DRIFT: BillingAccountTransition FKs (RESTRICT/RESTRICT) missing or changed (%)', v; END IF;
+  SELECT count(*) INTO v FROM pg_indexes
+   WHERE schemaname='public' AND tablename='BillingAccountTransition'
+     AND indexname='BillingAccountTransition_billingAccountId_idempotencyKey_key' AND indexdef LIKE 'CREATE UNIQUE INDEX%';
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: BillingAccountTransition (billingAccountId, idempotencyKey) unique index missing'; END IF;
+
+  -- CHECKs: edge matrix + formats.
+  FOR v_txt IN SELECT unnest(ARRAY[
+      'BillingAccountTransition_reason_code_format_chk|^[A-Z][A-Z0-9_]{2,63}$',
+      'BillingAccountTransition_key_format_chk|^[A-Za-z0-9._:-]{16,128}$',
+      'BillingAccountTransition_fingerprint_format_chk|^v1:[0-9a-f]{64}$',
+      'BillingAccountTransition_edge_chk|CLOSING']) LOOP
+    SELECT count(*) INTO v FROM pg_constraint
+     WHERE conrelid='public."BillingAccountTransition"'::regclass AND contype='c'
+       AND conname=split_part(v_txt,'|',1)
+       AND strpos(pg_get_constraintdef(oid), split_part(v_txt,'|',2)) > 0;
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: CHECK % missing or changed', split_part(v_txt,'|',1); END IF;
+  END LOOP;
+
+  -- Append-only history: BEFORE UPDATE OR DELETE row trigger + BEFORE TRUNCATE statement trigger.
+  SELECT count(*) INTO v FROM pg_trigger
+   WHERE tgname='billing_account_transition_guard' AND tgrelid='public."BillingAccountTransition"'::regclass
+     AND tgenabled='O' AND (tgtype & 1)=1 AND (tgtype & 2)=2 AND (tgtype & 8)=8 AND (tgtype & 16)=16;
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: billing_account_transition_guard trigger missing, disabled or wrong timing'; END IF;
+  SELECT count(*) INTO v FROM pg_trigger
+   WHERE tgname='billing_account_transition_truncate_guard' AND tgrelid='public."BillingAccountTransition"'::regclass
+     AND tgenabled='O' AND (tgtype & 1)=0 AND (tgtype & 2)=2 AND (tgtype & 32)=32;
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: billing_account_transition_truncate_guard trigger missing or changed'; END IF;
+
+  -- Completeness: DEFERRABLE INITIALLY DEFERRED AFTER INSERT constraint trigger.
+  SELECT count(*) INTO v FROM pg_trigger t
+   WHERE t.tgname='billing_account_transition_complete' AND t.tgrelid='public."BillingAccountTransition"'::regclass
+     AND t.tgenabled='O' AND t.tgconstraint <> 0 AND t.tgdeferrable AND t.tginitdeferred
+     AND (t.tgtype & 1)=1 AND (t.tgtype & 2)=0 AND (t.tgtype & 4)=4;
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: billing_account_transition_complete deferred constraint trigger missing or changed'; END IF;
+
+  -- Ownership / security mode / hardened config.
+  SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+   WHERE n.nspname='billing' AND p.proname IN ('billing_account_transition','billing_account_transition_complete')
+     AND p.prosecdef AND pg_get_userbyid(p.proowner)='telvyn_ledger_fn'
+     AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+  IF v <> 2 THEN RAISE EXCEPTION 'DRIFT: transition functions must be SECURITY DEFINER, owned by telvyn_ledger_fn, hardened'; END IF;
+  SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+   WHERE n.nspname='billing'
+     AND p.proname IN ('billing_account_lock_ordered','billing_account_edge_permission','billing_account_actor_has_permission')
+     AND NOT p.prosecdef AND pg_get_userbyid(p.proowner)='telvyn_ledger_fn'
+     AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+  IF v <> 3 THEN RAISE EXCEPTION 'DRIFT: lifecycle helpers must be SECURITY INVOKER, owned by telvyn_ledger_fn, hardened'; END IF;
+  SELECT count(*) INTO v FROM pg_proc
+   WHERE oid IN (to_regprocedure(v_sig), to_regprocedure(v_lock)) AND 'lock_timeout=2s' = ANY(proconfig);
+  IF v <> 2 THEN RAISE EXCEPTION 'DRIFT: transition and lock_ordered must carry lock_timeout=2s (S6-D1)'; END IF;
+  SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+   WHERE n.nspname='billing' AND p.proname='billing_account_transition_guard'
+     AND NOT p.prosecdef AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: billing_account_transition_guard must be SECURITY INVOKER with hardened search_path'; END IF;
+
+  -- Body anchors: authority, step-up, ordered lock, matrix, zero balance; no dynamic SQL.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
+  IF v_txt NOT LIKE '%BL001%' OR v_txt NOT LIKE '%BL002%' OR v_txt NOT LIKE '%BL003%' OR v_txt NOT LIKE '%BL007%'
+     OR v_txt NOT LIKE '%BL008%' OR v_txt NOT LIKE '%consumedAt" = transaction_timestamp()%'
+     OR v_txt NOT LIKE '%billing_account_lock_ordered%' OR v_txt NOT LIKE '%billing_account_edge_permission%'
+     OR v_txt NOT LIKE '%''PLATFORM''%' OR v_txt ILIKE '%EXECUTE %' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_transition body lost an authority/lock/matrix check or gained dynamic SQL';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_lock);
+  IF v_txt NOT ILIKE '%ORDER BY%' OR v_txt NOT ILIKE '%FOR UPDATE%' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_lock_ordered lost its id ordering or FOR UPDATE';
+  END IF;
+
+  -- ACLs: transition = owner + telvyn_app; lock_ordered = owner + telvyn_migrator (E2E);
+  -- complete / helpers = owner only; no PUBLIC anywhere.
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type='EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_transition EXECUTE grantees changed: %', coalesce(v_txt,'<none>');
+  END IF;
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(v_lock) AND a.privilege_type='EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_ledger_fn,telvyn_migrator' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_lock_ordered EXECUTE grantees changed: %', coalesce(v_txt,'<none>');
+  END IF;
+  FOR v_txt IN SELECT unnest(ARRAY['billing_account_transition_complete','billing_account_edge_permission','billing_account_actor_has_permission']) LOOP
+    IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace, aclexplode(p.proacl) a
+                WHERE n.nspname='billing' AND p.proname=v_txt AND a.privilege_type='EXECUTE'
+                  AND pg_get_userbyid(a.grantee) <> 'telvyn_ledger_fn') THEN
+      RAISE EXCEPTION 'DRIFT: % must be EXECUTE-able by its owner only', v_txt;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname='billing' AND p.proname=v_txt AND p.proacl IS NULL) THEN
+      RAISE EXCEPTION 'DRIFT: % has a default (PUBLIC) ACL', v_txt;
+    END IF;
+  END LOOP;
+
+  -- Function-owner grants on the history table and the audit idempotency column.
+  SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) INTO v_txt
+    FROM information_schema.table_privileges
+   WHERE table_schema='public' AND table_name='BillingAccountTransition' AND grantee='telvyn_ledger_fn';
+  IF v_txt IS DISTINCT FROM 'INSERT,SELECT' THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn BillingAccountTransition privileges changed: %', coalesce(v_txt,'<none>');
+  END IF;
+  IF NOT has_column_privilege('telvyn_ledger_fn','public."FinancialAuditEvent"','idempotencyKey','SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn must read FinancialAuditEvent.idempotencyKey (BL010 completeness)';
+  END IF;
+
+  -- Amendment 6 (S6-D2): runtime holds NO privilege on BillingAccount or its history.
+  FOR v_txt IN SELECT unnest(ARRAY['BillingAccount','BillingAccountTransition']) LOOP
+    IF has_any_column_privilege('telvyn_app', format('public.%I', v_txt), 'SELECT')
+       OR has_any_column_privilege('telvyn_app', format('public.%I', v_txt), 'INSERT')
+       OR has_any_column_privilege('telvyn_app', format('public.%I', v_txt), 'UPDATE')
+       OR has_table_privilege('telvyn_app', format('public.%I', v_txt), 'DELETE')
+       OR has_table_privilege('telvyn_app', format('public.%I', v_txt), 'TRUNCATE') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_app must hold no privilege on % (Amendment 6: function only)', v_txt;
+    END IF;
+  END LOOP;
+  IF has_function_privilege('telvyn_app', v_lock, 'EXECUTE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app must NOT execute billing_account_lock_ordered';
+  END IF;
+END
+$$;
+
+\echo 'BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK: transition history, guards, deferred completeness, lifecycle functions, lock_timeout, ACLs and owner grants verified.'

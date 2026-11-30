@@ -49,6 +49,8 @@ model User {
   financialAuditEvents FinancialAuditEvent[]
   // Billing accounts this user provisioned (Phase 13-2B S5).
   provisionedBillingAccounts BillingAccount[] @relation("BillingAccountProvisionedBy")
+  // S6: lifecycle transitions this user performed (append-only history).
+  billingAccountTransitions BillingAccountTransition[] @relation("BillingAccountTransitionActor")
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -120,6 +122,8 @@ model Tenant {
   // only — no new column on Tenant. FKs are ON DELETE RESTRICT (audit is evidence).
   financialAuditEventsOwned FinancialAuditEvent[] @relation("FinancialAuditOwnerTenant")
   financialAuditEventsActed FinancialAuditEvent[] @relation("FinancialAuditActorTenant")
+  // S6: lifecycle transitions performed from this (platform) tenant.
+  billingAccountTransitionsActed BillingAccountTransition[] @relation("BillingAccountTransitionActorTenant")
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -1445,6 +1449,8 @@ model BillingAccount {
   financialAuditEvents FinancialAuditEvent[]
   // Linked ledger accounts (Phase 13-2B S4) — opened only via billing.ledger_account_open.
   ledgerAccounts LedgerAccount[]
+  // Lifecycle history (Phase 13-2B S6) — written only by billing.billing_account_transition.
+  transitions BillingAccountTransition[]
 
   @@unique([id, tenantId]) // composite-FK target for same-tenant lineage (and S2 audit attribution)
   @@unique([id, tenantId, currency]) // composite-FK target for LedgerAccount links (S4, BA-04)
@@ -1549,4 +1555,32 @@ model FinancialAuditEvent {
   @@index([stepUpGrantId])
   @@index([ledgerTransactionId])
   @@index([correlationId])
+}
+
+/// Append-only BillingAccount lifecycle history (Phase 13-2B S6; ADR-0022
+/// Amendment 6). Written ONLY by billing.billing_account_transition (SECURITY
+/// DEFINER); the runtime role holds no privilege on it. Raw-SQL CHECKs restrict
+/// rows to the approved edges and formats; a guard trigger refuses UPDATE /
+/// DELETE / TRUNCATE (BL011); a deferred constraint trigger requires the ALLOWED
+/// financial audit event in the same transaction (BL010).
+model BillingAccountTransition {
+  id               String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  billingAccountId String               @db.Uuid
+  tenantId         String               @db.Uuid // the account owner (composite FK pins it)
+  billingAccount   BillingAccount       @relation(fields: [billingAccountId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  fromStatus       BillingAccountStatus
+  toStatus         BillingAccountStatus
+  reasonCode       String
+  actorUserId      String               @db.Uuid
+  actorUser        User                 @relation("BillingAccountTransitionActor", fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actorTenantId    String               @db.Uuid
+  actorTenant      Tenant               @relation("BillingAccountTransitionActorTenant", fields: [actorTenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  idempotencyKey   String
+  fingerprint      String
+  createdAt        DateTime             @default(now()) @db.Timestamptz(6)
+
+  @@unique([billingAccountId, idempotencyKey])
+  @@index([billingAccountId, createdAt])
+  @@index([actorUserId])
+  @@index([actorTenantId])
 }

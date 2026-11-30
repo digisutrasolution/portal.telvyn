@@ -76,6 +76,18 @@ action. Those are later, owner-gated slices.
   separate, derived figure, never this sign read raw. Opening posts nothing. Not the complete commercial chart
   of accounts: postpaid receivables (before 13-4) and platform cash/clearing/revenue/settlement accounts
   (before 13-3/13-4 postings) are still to be designed and accepted. The runtime cannot open accounts until S5.
+- **13-2B S5 — MERGED (`main`, PR #34, merge `e6e06ef`); NOT deployed.** Platform provisioning of
+  zero-balance PREPAID accounts (see `API.md`, `DATABASE.md`).
+- **13-2B S6 — IMPLEMENTED + VERIFIED (`verify-clean`); S6 PR open, merge not authorized; NOT deployed.** Lifecycle
+  transitions under the ordered account lock (ADR-0022 Amendment 6, S6-D1..D4): ACTIVE↔SUSPENDED
+  (`billing.account.suspend`), ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE, CLOSING→CLOSED
+  (`billing.account.close`); CLOSED terminal. Each transition needs the platform tenant, the edge's
+  wildcard-excluded MFA-only permission, a fresh step-up grant and a reason code; it writes an append-only
+  history row and an ALLOWED financial audit event in one transaction. **Closure requires every linked
+  ledger account to net to zero** — S6 closes zero-balance accounts only; refund vs forfeit of remaining
+  prepaid funds is open (13-8 / Phase 15), and reservation/invoice checks join when those tables exist.
+  **Zero-balance closure is NOT commercial account-closure readiness.** Before commercial closure is activated, checks for active reservations, open invoices, unsettled usage and every other financial obligation remain mandatory (BA-06), as does the refund-vs-forfeit decision (13-8 / Phase 15).
+  Lock values: `lock_timeout` 2 s, transaction 10 s, up to 3 jittered retries (at most 4 attempts), then 503.
 
 **No money has moved and no balance exists** — a balanced ledger post never
 implies sufficient funds; that is 13-3+.

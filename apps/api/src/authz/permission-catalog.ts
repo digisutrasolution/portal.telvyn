@@ -15,7 +15,8 @@ export interface PermissionDef {
    * High-risk financial authority (ADR-0022 Amendment 5 BA-08): never covered
    * by `*` or `x.*`, effective only with MFA enabled, and not assignable until
    * the governed assignment path exists (S1 fails closed). First key:
-   * `billing.account.provision` (S5).
+   * `billing.account.provision` (S5); then `billing.account.suspend` /
+   * `billing.account.close` (S6).
    */
   wildcardExcluded?: true;
 }
@@ -75,6 +76,24 @@ export const PERMISSIONS: PermissionDef[] = [
     resource: "billing.account",
     action: "provision",
     description: "Provision PREPAID billing accounts for customer tenants (platform only)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  // S6 lifecycle (ADR-0022 Amendment 6, S6-D3): platform only, MFA-only, explicit
+  // assignment only; a fresh step-up grant on every transition.
+  {
+    key: "billing.account.suspend",
+    resource: "billing.account",
+    action: "suspend",
+    description: "Suspend or unsuspend billing accounts (platform only)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.account.close",
+    resource: "billing.account",
+    action: "close",
+    description: "Start, cancel or complete billing-account closure (platform only)",
     group: "billing",
     wildcardExcluded: true,
   },

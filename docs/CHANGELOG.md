@@ -6,6 +6,24 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-11-28 — **Phase 13-2B S6 — BillingAccount lifecycle transitions + ordered account locking** (owner
+  decisions S6-D1..D4, ADR-0022 Amendment 6; NOT deployed; commercial billing not activated; no money
+  movement):
+  - `POST /v1/platform/billing-accounts/{id}/transitions` — platform-only; ACTIVE↔SUSPENDED
+    (`billing.account.suspend`), ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE, CLOSING→CLOSED
+    (`billing.account.close`); CLOSED terminal; fresh step-up (purpose `billing_account.transition`) and a
+    owner-approved reason code every time (not edge-scoped, no authority); mandatory Idempotency-Key
+    (replay 200 / conflict 409); 503 after at most 4 attempts (1 + 3 retries, each rolled back).
+  - Closure requires a zero ledger balance only — NOT commercial closure readiness (reservation, invoice,
+    unsettled-usage and obligation checks remain mandatory before activation).
+  - Migration `20261128180000_billing_account_lifecycle`: append-only `BillingAccountTransition` (BL011),
+    deferred completeness BL010, `billing.billing_account_lock_ordered` (ascending id, `lock_timeout` 2 s),
+    SECURITY DEFINER `billing.billing_account_transition` (BL001–BL009; zero-balance closure).
+  - Permission catalog: `billing.account.suspend`, `billing.account.close` (wildcard-excluded, MFA-only).
+    Financial audit catalog: `billing_account.transition` (an operation may now name several permissions).
+  - Tests: `test/billing-account-lifecycle.e2e.test.ts` (23), lifecycle contract unit tests (10), writer and
+    permission-catalog tests extended; drift block `BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK`, privilege negatives.
+  - Evidence (EXECUTED on `verify-clean`, 2026-11-28): 23/23 migration checksums match; every drift block incl. `BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK` and `PRIV_CHECK_OK`; S6 E2E 23/23; full E2E lane 35 files passed / 3 skipped, 392 tests passed / 3 skipped; API unit 50 files / 606 passed; web 39 / 257 passed; typecheck, lint and production build green.
 - 2026-11-28 — **Phase 13-2B S5 — platform BillingAccount provisioning** (owner decisions O1–O7; NOT
   deployed; commercial billing not activated; no money movement):
   - `POST /v1/auth/step-up` — TOTP-only, single-use, 300 s step-up grant bound to user, session, tenant
@@ -30,6 +48,10 @@ Format: Keep a Changelog; SemVer once releases begin.
     typecheck, lint and production build green. CI evidence is recorded on the PR.
 
 ### Security
+- 2026-11-28 — **S6 privilege decision (ADR-0022 Amendment 6, S6-D2):** the planned runtime column-level
+  UPDATE on `BillingAccount` was **not granted**; `telvyn_app` still holds no BillingAccount privilege and no
+  access to the transition history. Lifecycle changes run only through the SECURITY DEFINER
+  `billing.billing_account_transition`; the function owner gains `UPDATE ("status","updatedAt")`.
 - 2026-11-28 — **S5 privilege changes:** runtime `SELECT` on `FinancialAuditEvent` revoked (INSERT only,
   O7); the planned direct `BillingAccount` INSERT/SELECT grant for `telvyn_app` was **rejected** as a
   material authorization weakness — the runtime still holds no BillingAccount privilege and provisions only

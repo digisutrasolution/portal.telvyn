@@ -49,9 +49,13 @@ function reason(fn: () => unknown): string {
 }
 
 describe("operation catalog (F1, S5)", () => {
-  it("the production catalog names exactly the S5 provisioning operation", () => {
-    expect([...FINANCIAL_AUDIT_OPERATIONS.keys()]).toEqual(["billing_account.provision"]);
+  it("the production catalog names exactly the S5 provisioning and S6 lifecycle operations", () => {
+    expect([...FINANCIAL_AUDIT_OPERATIONS.keys()]).toEqual(["billing_account.provision", "billing_account.transition"]);
     expect(FINANCIAL_AUDIT_OPERATIONS.get("billing_account.provision")?.permission).toBe("billing.account.provision");
+    expect(FINANCIAL_AUDIT_OPERATIONS.get("billing_account.transition")?.permission).toEqual([
+      "billing.account.suspend",
+      "billing.account.close",
+    ]);
   });
 
   it("refuses an operation outside the production catalog", () => {
@@ -172,7 +176,7 @@ describe("metadata (F5)", () => {
 });
 
 describe("caller boundary (S2 → S5)", () => {
-  it("only BillingModule and the S5 provisioning service import the writer", () => {
+  it("only BillingModule and the S5 provisioning / S6 lifecycle services import the writer", () => {
     const root = join(__dirname, "..");
     const files: string[] = [];
     const walk = (d: string) => {
@@ -187,7 +191,11 @@ describe("caller boundary (S2 → S5)", () => {
       .filter((f) => /financial-audit\.writer/.test(readFileSync(f, "utf8")))
       .map((f) => relative(root, f).replace(/\\/g, "/"))
       .filter((f) => f !== "billing/financial-audit.writer.ts");
-    expect(importers.sort()).toEqual(["billing/billing-account-provisioning.service.ts", "billing/billing.module.ts"]);
+    expect(importers.sort()).toEqual([
+      "billing/billing-account-lifecycle.service.ts",
+      "billing/billing-account-provisioning.service.ts",
+      "billing/billing.module.ts",
+    ]);
   });
 });
 
