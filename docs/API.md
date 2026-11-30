@@ -591,3 +591,24 @@ Contract: `packages/contracts/openapi/telvyn.v1.yaml` (`stepUpIssue`, `provision
 | POST | `/v1/platform/billing-accounts` | Bearer + PLATFORM tenant + `billing.account.provision` + MFA + step-up grant | Headers `Idempotency-Key` (required, 16–128 of `[A-Za-z0-9-_.:]`), `X-Correlation-Id` (optional). Body `{targetTenantId, currency, label, isDefault?, mode?: "PREPAID", stepUpGrantId}` (strict). 201 new / 200 replay; 400 invalid; 401; 403 platform / permission / step-up; 409 idempotency or label/default conflict; 422 ineligible target; 500 number allocation exhausted or audit failure |
 
 No read, list, update or close endpoint exists yet (S6/S8).
+
+## Platform BillingAccount lifecycle transitions — IMPLEMENTED (Phase 13-2B S6, 2026-11-28; not deployed)
+
+`POST /v1/platform/billing-accounts/{id}/transitions` (contract: `transitionBillingAccount` in
+`packages/contracts/openapi/telvyn.v1.yaml`).
+
+- **Auth:** bearer JWT of an active PLATFORM member holding the edge's permission (`billing.account.suspend`
+  for ACTIVE↔SUSPENDED; `billing.account.close` for ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE,
+  CLOSING→CLOSED), MFA enabled.
+- **Headers:** `Idempotency-Key` (required, `^[A-Za-z0-9\-_.:]{16,128}$`); `X-Correlation-Id` (optional).
+- **Body (strict):** `{ "toStatus": "ACTIVE|SUSPENDED|CLOSING|CLOSED", "reasonCode": "<approved code>",
+  "stepUpGrantId": "<uuid>" }`. Obtain the grant from `POST /v1/auth/step-up` with
+  `purpose: "billing_account.transition"`; it is single-use (300 s).
+- **Responses:** `201` new transition; `200` replay (same key, same request, fresh grant) with
+  `replayed: true`; `400` invalid request or key; `403` platform / permission / step-up refusal; `404`
+  unknown account; `409` key reused for a different request, edge not allowed (incl. anything from CLOSED),
+  closure blocked by a non-zero ledger balance, or a default-account conflict on reactivation; `503`
+  account busy after 3 retries (retry with the same key). Body: `transitionId`, `billingAccountId`,
+  `tenantId`, `accountNumber`, `fromStatus`, `toStatus`, `reasonCode`, `transitionedAt`, `replayed`.
+- Every refusal by an authenticated member is recorded as a DENIED financial audit event; no IP or user
+  agent is stored there (security telemetry goes to `AuditLog`).

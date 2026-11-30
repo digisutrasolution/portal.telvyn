@@ -19,7 +19,7 @@ export const STEP_UP_PURPOSE_PATTERN = /^[a-z][a-z0-9_.]{2,63}$/;
  * A grant is bound to exactly one of these and is consumed only by that
  * operation; anything else is refused before the TOTP code is checked.
  */
-export const STEP_UP_PURPOSES: ReadonlySet<string> = new Set(["billing_account.provision"]);
+export const STEP_UP_PURPOSES: ReadonlySet<string> = new Set(["billing_account.provision", "billing_account.transition"]);
 
 export type StepUpFailure = "invalid_purpose" | "not_eligible" | "invalid_code" | "step_up_required";
 

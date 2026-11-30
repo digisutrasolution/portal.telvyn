@@ -1330,13 +1330,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/platform/billing-accounts/{id}/transitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change a billing account's lifecycle status (platform)
+         * @description Phase 13-2B S6 (ADR-0022 Amendment 5 BA-06/07, Amendment 6; owner decisions S6-D1..D4). Allowed edges: ACTIVE<->SUSPENDED (permission `billing.account.suspend`); ACTIVE->CLOSING, SUSPENDED->CLOSING, CLOSING->ACTIVE and CLOSING->CLOSED (permission `billing.account.close`). CLOSED is terminal. Both permissions are wildcard-excluded and need MFA; the caller must be an active PLATFORM member and present a fresh single-use step-up grant for purpose `billing_account.transition` and an approved reason code on every request. Closing (CLOSING->CLOSED) is refused while any linked ledger account has a non-zero balance. The status change, its append-only history row and an ALLOWED financial audit event commit together; every refused attempt by an authenticated member is recorded as a DENIED financial audit event. The account row is locked (lock_timeout 2 s); contention is retried server-side up to 3 times, then refused with 503 — retry with the same Idempotency-Key. Idempotency-Key is mandatory: the same key with the same request (and a fresh grant) replays the original result with 200; the same key with a different request is refused with 409.
+         */
+        post: operations["transitionBillingAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         StepUpIssueRequest: {
             /** @enum {string} */
-            purpose: "billing_account.provision";
+            purpose: "billing_account.provision" | "billing_account.transition";
             /** @description Current TOTP code (recovery codes are not accepted) */
             code: string;
         };
@@ -1385,6 +1405,31 @@ export interface components {
             ledgerAccountId: string;
             /** Format: date-time */
             createdAt: string;
+            replayed: boolean;
+        };
+        TransitionBillingAccountRequest: {
+            /** @enum {string} */
+            toStatus: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+            /** @enum {string} */
+            reasonCode: "CUSTOMER_REQUEST" | "NON_PAYMENT" | "FRAUD_SUSPECTED" | "COMPLIANCE_HOLD" | "OPERATIONAL_HOLD" | "CONTRACT_ENDED" | "ISSUE_RESOLVED" | "ERROR_CORRECTION";
+            /** Format: uuid */
+            stepUpGrantId: string;
+        };
+        BillingAccountTransition: {
+            /** Format: uuid */
+            transitionId: string;
+            /** Format: uuid */
+            billingAccountId: string;
+            /** Format: uuid */
+            tenantId: string;
+            accountNumber: string;
+            /** @enum {string} */
+            fromStatus: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+            /** @enum {string} */
+            toStatus: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+            reasonCode: string;
+            /** Format: date-time */
+            transitionedAt: string;
             replayed: boolean;
         };
         Problem: {
@@ -4965,6 +5010,51 @@ export interface operations {
             409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
             500: components["responses"]["Problem"];
+        };
+    };
+    transitionBillingAccount: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransitionBillingAccountRequest"];
+            };
+        };
+        responses: {
+            /** @description Replay of an earlier completed request with the same Idempotency-Key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountTransition"];
+                };
+            };
+            /** @description Status changed */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountTransition"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
 }

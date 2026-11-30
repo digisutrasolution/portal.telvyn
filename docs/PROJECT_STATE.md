@@ -127,7 +127,7 @@ their S5/S7/S8 gates).
 passes and 2 lease aborts ("lock not held by this run"); read-only sampling saw no missing lock on the
 single lease session. Evidence points to a false detection, root cause unconfirmed — see `SECURITY.md`.
 **S5 — atomic idempotent platform BillingAccount provisioning — IMPLEMENTED + VERIFIED (clean isolated
-`verify-clean` env), released through the S5 PR (branch `feat/phase-13-2b-s5-billing-account-provisioning`);
+`verify-clean` env), MERGED (`main`, PR #34, merge `e6e06ef`; PR and post-merge CI green);
 NOT deployed; commercial billing NOT activated.** Owner decisions O1–O7 (2026-11-28). Migration
 `20261128150000_billing_account_provisioning`. New endpoints `POST /v1/auth/step-up` (TOTP-only, 300 s,
 single-use grant bound to user/session/tenant/purpose) and `POST /v1/platform/billing-accounts`
@@ -144,8 +144,23 @@ movement, no opening balance, no wallet, no UI. **Open owner decision before any
 mechanism (and who holds delegation authority) for assigning `billing.account.provision` — S5 has no runtime
 assignment path; G4 keeps every API path fail-closed. Details: `BILLING.md`, `DATABASE.md`, `SECURITY.md`,
 `API.md`.
-**NEXT (owner-gated, not started):** S6 ordered account locking + lifecycle transitions (separate
-authorization; needs the lock timeout / retry values).
+**S6 — ordered account locking + BillingAccount lifecycle transitions — IMPLEMENTED + VERIFIED locally
+(`verify-clean`), branch `feat/phase-13-2b-s6-billing-account-lifecycle` (worktree from `main` `e6e06ef`);
+NOT committed, NOT deployed; commercial billing NOT activated.** Owner decisions S6-D1..D4 recorded as
+**ADR-0022 Amendment 6** (supersedes the BA-13 runtime column-UPDATE clause). Migration
+`20261128180000_billing_account_lifecycle`: append-only `BillingAccountTransition` history (BL011 guard,
+deferred BL010 completeness against the ALLOWED audit event), ordered lock primitive
+`billing.billing_account_lock_ordered` (ascending id, `lock_timeout` 2 s) and SECURITY DEFINER
+`billing.billing_account_transition` (platform + per-edge permission + same-transaction step-up re-checked;
+matrix BL007; zero-balance closure BL008; default conflict BL009). New endpoint
+`POST /v1/platform/billing-accounts/{id}/transitions` (idempotent; 201/200 replay/409 conflict; 503 after
+3 retries). New wildcard-excluded keys `billing.account.suspend` / `billing.account.close`; step-up purpose
+`billing_account.transition`. `telvyn_app` still holds no BillingAccount privilege. Evidence (EXECUTED
+2026-11-28): 23/23 migration checksums match; every drift block incl. `BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK` and `PRIV_CHECK_OK`; S6 E2E 23/23; full E2E lane 35 files passed / 3 skipped, 392 tests passed / 3 skipped; API unit 50 files / 606 passed; web 39 / 257 passed; typecheck, lint and production build green. Reason-code list is an implementation proposal awaiting owner ratification; refund vs
+forfeit at closure stays open (13-8 / Phase 15); assignment/delegation of the financial permissions stays an
+open owner decision.
+**NEXT (owner-gated):** commit / push / PR / merge of S6 (each needs explicit approval); then S8
+restricted metadata reads (separate authorization).
 **SEC-DEP-001 (mandatory before commercial Beta):** CI dependency audit reports 44 advisories (4 critical,
 18 high); unresolved exploitable critical/high production vulnerabilities block commercial deployment.
 **CI maintenance (separate, not S1):** CI #58 shows a GitHub Actions Node.js 20 deprecation warning
@@ -1129,3 +1144,4 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-11-27 | **Phase 13-2B S2 reconciled onto `main` (`ac7d361`) and released through PR.** The original S2 working tree (branch `feat/phase-13-2b-s2-financial-audit`, HEAD `032ee95`) was preserved unmodified and checkpointed as `refs/checkpoints/s2-pre-reconcile-20261127`; the S2-only files and documentation hunks were carried into a clean worktree on `feat/phase-13-2b-s2-financial-audit-release`, taking the merged INC-DB-001B (#29) and AUTO-001 (#30) versions of every shared file. Owner decisions F1–F7; open items recorded in `SECURITY.md` / `BILLING.md`. Local evidence (EXECUTED, `local-verify` 127.0.0.1:5435 / `telvyn_safety_verify`): additive migration applied (20 migrations), LEDGER / BILLING_ACCOUNT / FINANCIAL_AUTHZ / FINANCIAL_AUDIT drift OK, PRIV_CHECK_OK, DB→schema `migrate diff` empty (no shadow database); API unit 48 files / 572; web 39 / 257; guarded e2e 31 files passed / 3 skipped, 299 tests passed / 3 skipped (S2 suite 19/19); typecheck, lint, build clean. **Harness finding (follow-up, not S2):** the first full e2e run aborted with `run lease LOST (lock not held by this run)` after 30 of 34 files, with no server-side termination logged; the guard failed closed as designed and an immediate re-run passed. Root cause unconfirmed (suspected client-side reconnect of the pinned lease session). |
 | 2026-11-28 | **Phase 13-2B S4 — chart of accounts foundation** implemented on `feat/phase-13-2b-s4-chart-of-accounts` (worktree from `main` `fd0c3d1`) under owner decisions D1–D6 and AUTO-001; verified on the disposable `local-verify` environment and in CI; inert (no runtime EXECUTE). QA-LEASE-001 investigation recorded (false detection suspected, unconfirmed); S2 review registers reconciled. |
 | 2026-11-28 | **Phase 13-2B S5 — platform BillingAccount provisioning IMPLEMENTED + VERIFIED** (owner decisions O1–O7). P1 merged first (PR #33). New clean isolated verification profile `verify-clean` (PG 127.0.0.1:5436 / Redis 6383; the retained `local-verify` env with its S4 checksum mismatch left untouched). Migration `20261128150000_billing_account_provisioning`; SECURITY DEFINER `billing.billing_account_provision` with DB-side authority checks + deferred completeness BP010; direct BillingAccount INSERT grant rejected; runtime audit SELECT revoked. EXECUTED on verify-clean: 22/22 migration checksums, all drift blocks + PRIV_CHECK_OK, new S5 E2E 31/31, full E2E lane 34 files passed / 3 skipped, 369 tests passed / 3 skipped, API unit 49 files / 593, web 39 / 257, typecheck, lint, build. Not deployed. |
+| 2026-11-28 | **Phase 13-2B S6 — BillingAccount lifecycle + ordered locking IMPLEMENTED + VERIFIED locally** (owner decisions S6-D1..D4 → ADR-0022 Amendment 6). Branch `feat/phase-13-2b-s6-billing-account-lifecycle` from `main` `e6e06ef` (S5 merged, PR #34). Migration `20261128180000_billing_account_lifecycle`; endpoint `POST /v1/platform/billing-accounts/{id}/transitions`; permissions `billing.account.suspend` / `billing.account.close`. EXECUTED on `verify-clean`: 23/23 migration checksums match; every drift block incl. `BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK` and `PRIV_CHECK_OK`; S6 E2E 23/23; full E2E lane 35 files passed / 3 skipped, 392 tests passed / 3 skipped; API unit 50 files / 606 passed; web 39 / 257 passed; typecheck, lint and production build green. One full E2E attempt aborted fail-closed on a run-lease loss (QA-LEASE-001) while a production build ran alongside; the guard was not bypassed and the re-run is the recorded result. Not committed; **next: owner approval to commit / push / PR / merge.** |

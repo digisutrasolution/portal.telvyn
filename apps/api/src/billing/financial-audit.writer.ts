@@ -14,6 +14,16 @@ import {
   ProvisionAuditDetailsSchema,
   ProvisionDeniedDetailsSchema,
 } from "./billing-account-provisioning.contract";
+import {
+  BILLING_ACCOUNT_LIFECYCLE_PERMISSIONS,
+  BILLING_ACCOUNT_TRANSITION_OPERATION,
+  TRANSITION_ALLOWED_REASON_CODES,
+  TRANSITION_DENIED_REASON_CODES,
+  TransitionAuditAfterSchema,
+  TransitionAuditBeforeSchema,
+  TransitionAuditDetailsSchema,
+  TransitionDeniedDetailsSchema,
+} from "./billing-account-lifecycle.contract";
 
 /**
  * Financial audit writer — ADR-0022 Amendment 5 BA-14, Phase 13-2B S2 (owner
@@ -49,13 +59,13 @@ import {
 
 /** Strict typed metadata for one operation (O6). `null` means "must be absent". */
 export interface FinancialAuditOperationSpec {
-  /** The permission an ALLOWED event must record. */
-  permission: string;
+  /** The permission an ALLOWED event must record (one of, when several — S6 per-edge keys). */
+  permission: string | readonly string[];
   allowed: { before: ZodTypeAny | null; after: ZodTypeAny | null; details: ZodTypeAny | null; reasonCodes: readonly string[] };
   denied: { details: ZodTypeAny | null; reasonCodes: readonly string[] };
 }
 
-/** The approved financial operation catalog (F1; first operation named in S5). */
+/** The approved financial operation catalog (F1; provisioning named in S5, lifecycle transitions in S6). */
 export const FINANCIAL_AUDIT_OPERATIONS: ReadonlyMap<string, FinancialAuditOperationSpec> = new Map([
   [
     BILLING_ACCOUNT_PROVISION_OPERATION,
@@ -68,6 +78,19 @@ export const FINANCIAL_AUDIT_OPERATIONS: ReadonlyMap<string, FinancialAuditOpera
         reasonCodes: PROVISION_ALLOWED_REASON_CODES,
       },
       denied: { details: ProvisionDeniedDetailsSchema, reasonCodes: PROVISION_DENIED_REASON_CODES },
+    },
+  ],
+  [
+    BILLING_ACCOUNT_TRANSITION_OPERATION,
+    {
+      permission: BILLING_ACCOUNT_LIFECYCLE_PERMISSIONS,
+      allowed: {
+        before: TransitionAuditBeforeSchema,
+        after: TransitionAuditAfterSchema,
+        details: TransitionAuditDetailsSchema,
+        reasonCodes: TRANSITION_ALLOWED_REASON_CODES,
+      },
+      denied: { details: TransitionDeniedDetailsSchema, reasonCodes: TRANSITION_DENIED_REASON_CODES },
     },
   ],
 ]);
@@ -312,7 +335,7 @@ export function buildFinancialAuditRow(
   if (spec !== "untyped") {
     // O6: strict operation-specific schemas and approved reason codes.
     if (decision === "ALLOWED") {
-      if (permission !== spec.permission) throw new FinancialAuditError("invalid_event", "permission does not match the operation");
+      if (permission === null || !permits(spec.permission, permission)) throw new FinancialAuditError("invalid_event", "permission does not match the operation");
       if (!spec.allowed.reasonCodes.includes(event.reasonCode)) {
         throw new FinancialAuditError("invalid_event", "reasonCode is not approved for the operation");
       }
@@ -320,7 +343,7 @@ export function buildFinancialAuditRow(
       checkSchema(spec.allowed.after, after, "after");
       checkSchema(spec.allowed.details, details, "details");
     } else {
-      if (permission !== null && permission !== spec.permission) {
+      if (permission !== null && !permits(spec.permission, permission)) {
         throw new FinancialAuditError("invalid_event", "permission does not match the operation");
       }
       if (!spec.denied.reasonCodes.includes(event.reasonCode)) {
@@ -350,6 +373,10 @@ export function buildFinancialAuditRow(
     ledgerTransactionId,
     correlationId,
   };
+}
+
+function permits(allowed: string | readonly string[], permission: string): boolean {
+  return typeof allowed === "string" ? allowed === permission : allowed.includes(permission);
 }
 
 function isNormalizedCatalog(v: unknown): v is ReadonlyMap<string, CatalogEntry> {

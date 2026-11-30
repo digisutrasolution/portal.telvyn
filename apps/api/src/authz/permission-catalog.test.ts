@@ -62,6 +62,14 @@ describe("financial authorization catalog rules (Phase 13-2B S1, BA-08)", () => 
     expect(expandGrants(["*"])).not.toContain("billing.account.provision");
     expect(expandGrants(["billing.*"])).not.toContain("billing.account.provision");
   });
+  it("billing.account.suspend / billing.account.close (S6) are wildcard-excluded and covered by no wildcard", () => {
+    for (const k of ["billing.account.suspend", "billing.account.close"]) {
+      expect(WILDCARD_EXCLUDED_KEYS.has(k)).toBe(true);
+      expect(expandGrants(["*"])).not.toContain(k);
+      expect(expandGrants(["billing.*"])).not.toContain(k);
+      expect(expandGrants(["billing.account.*"])).not.toContain(k);
+    }
+  });
   it("the excluded set is exactly the catalog flag (single source of truth)", () => {
     expect([...WILDCARD_EXCLUDED_KEYS].sort()).toEqual(PERMISSIONS.filter((p) => p.wildcardExcluded).map((p) => p.key).sort());
   });

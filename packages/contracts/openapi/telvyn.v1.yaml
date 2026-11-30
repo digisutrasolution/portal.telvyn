@@ -1930,6 +1930,65 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
         "500": { $ref: "#/components/responses/Problem" }
+  /v1/platform/billing-accounts/{id}/transitions:
+    post:
+      tags: [billing]
+      summary: Change a billing account's lifecycle status (platform)
+      description: >-
+        Phase 13-2B S6 (ADR-0022 Amendment 5 BA-06/07, Amendment 6; owner
+        decisions S6-D1..D4). Allowed edges: ACTIVE<->SUSPENDED (permission
+        `billing.account.suspend`); ACTIVE->CLOSING, SUSPENDED->CLOSING,
+        CLOSING->ACTIVE and CLOSING->CLOSED (permission `billing.account.close`).
+        CLOSED is terminal. Both permissions are wildcard-excluded and need MFA;
+        the caller must be an active PLATFORM member and present a fresh
+        single-use step-up grant for purpose `billing_account.transition` and an
+        approved reason code on every request. Closing (CLOSING->CLOSED) is
+        refused while any linked ledger account has a non-zero balance. The
+        status change, its append-only history row and an ALLOWED financial
+        audit event commit together; every refused attempt by an authenticated
+        member is recorded as a DENIED financial audit event. The account row is
+        locked (lock_timeout 2 s); contention is retried server-side up to 3
+        times, then refused with 503 — retry with the same Idempotency-Key.
+        Idempotency-Key is mandatory: the same key with the same request (and a
+        fresh grant) replays the original result with 200; the same key with a
+        different request is refused with 409.
+      operationId: transitionBillingAccount
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{16,128}$" }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TransitionBillingAccountRequest" }
+      responses:
+        "201":
+          description: Status changed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountTransition" }
+        "200":
+          description: Replay of an earlier completed request with the same Idempotency-Key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountTransition" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -1952,7 +2011,7 @@ components:
       additionalProperties: false
       required: [purpose, code]
       properties:
-        purpose: { type: string, enum: [billing_account.provision] }
+        purpose: { type: string, enum: [billing_account.provision, billing_account.transition] }
         code: { type: string, pattern: "^[0-9]{6}$", description: "Current TOTP code (recovery codes are not accepted)" }
     StepUpGrant:
       type: object
@@ -1986,6 +2045,29 @@ components:
         isDefault: { type: boolean }
         ledgerAccountId: { type: string, format: uuid }
         createdAt: { type: string, format: date-time }
+        replayed: { type: boolean }
+    TransitionBillingAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [toStatus, reasonCode, stepUpGrantId]
+      properties:
+        toStatus: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] }
+        reasonCode:
+          type: string
+          enum: [CUSTOMER_REQUEST, NON_PAYMENT, FRAUD_SUSPECTED, COMPLIANCE_HOLD, OPERATIONAL_HOLD, CONTRACT_ENDED, ISSUE_RESOLVED, ERROR_CORRECTION]
+        stepUpGrantId: { type: string, format: uuid }
+    BillingAccountTransition:
+      type: object
+      required: [transitionId, billingAccountId, tenantId, accountNumber, fromStatus, toStatus, reasonCode, transitionedAt, replayed]
+      properties:
+        transitionId: { type: string, format: uuid }
+        billingAccountId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        accountNumber: { type: string }
+        fromStatus: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] }
+        toStatus: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] }
+        reasonCode: { type: string }
+        transitionedAt: { type: string, format: date-time }
         replayed: { type: boolean }
     Problem:
       type: object

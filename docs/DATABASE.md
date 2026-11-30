@@ -512,3 +512,41 @@ Migration `20261128150000_billing_account_provisioning` (additive; owner decisio
   cannot execute `ledger_account_open`, the guard or the completeness function.
 - Drift authority: `BILLING_ACCOUNT_PROVISIONING_DRIFT_OK` in `scripts/db/ledger-drift-check.sql`; runtime
   negatives in `scripts/db/ci-privilege-check.sql`.
+
+## BillingAccount lifecycle + ordered locking — IMPLEMENTED (Phase 13-2B S6, 2026-11-28, ADR-0022 Amendment 6)
+
+Migration `20261128180000_billing_account_lifecycle` (additive; owner decisions S6-D1..D4). This supersedes
+the "column UPDATE (S6)" runtime grant planned above: **the runtime role gets no `BillingAccount`
+privilege**.
+
+- **`BillingAccountTransition`** (append-only history): `id` uuidv7, `billingAccountId` + `tenantId`
+  (composite FK → `BillingAccount(id, tenantId)`, same tenant), `fromStatus` / `toStatus`
+  (`BillingAccountStatus`), `reasonCode`, `actorUserId` (FK `User`), `actorTenantId` (FK `Tenant`),
+  `idempotencyKey`, `fingerprint`, `createdAt`. Every FK is RESTRICT/RESTRICT. Unique
+  `(billingAccountId, idempotencyKey)`; indexes `(billingAccountId, createdAt)`, `actorUserId`,
+  `actorTenantId`. CHECKs: the six approved edges (`_edge_chk`), reason-code / key / fingerprint formats.
+  No `updatedAt` / `deletedAt` (immutable evidence).
+- **Guards:** `billing_account_transition_guard` (BEFORE UPDATE OR DELETE, row) and
+  `billing_account_transition_truncate_guard` (BEFORE TRUNCATE) raise **BL011** for every role, the owner
+  included. `billing_account_transition_complete` — `CONSTRAINT TRIGGER … AFTER INSERT DEFERRABLE
+  INITIALLY DEFERRED` (SECURITY DEFINER): at COMMIT, a history row without the actor's ALLOWED
+  `billing_account.transition` audit event for the same account and key raises **BL010**.
+- **`billing.billing_account_lock_ordered(uuid[])`** — the single account-locking primitive (BA-07):
+  `SELECT … ORDER BY id FOR UPDATE`, `lock_timeout` 2 s (`55P03` on expiry), SECURITY INVOKER (grants
+  nothing itself), EXECUTE for its owner and `telvyn_migrator` (E2E) only.
+- **`billing.billing_account_transition(...)`** — SECURITY DEFINER, owner `telvyn_ledger_fn`, hardened
+  `search_path`, `lock_timeout` 2 s, EXECUTE for `telvyn_app` only. Order: formats (BL005) → active MFA
+  member of an active PLATFORM tenant (BL001) → holds a lifecycle permission (BL002) → step-up grant for
+  purpose `billing_account.transition` consumed in **this** transaction (BL003) → lock (BL004 if missing) →
+  replay of an identical request by the same actor that still holds the edge's permission, or a mismatch
+  (BL006) → matrix (BL007) → exact edge permission (BL002) → for CLOSED, every linked ledger account nets
+  to zero (BL008) → status update (unique conflict on reactivation → BL009) → history row.
+- Helpers `billing.billing_account_edge_permission` / `billing.billing_account_actor_has_permission`:
+  SECURITY INVOKER, owner-only EXECUTE.
+- Function-owner grants: `UPDATE ("status","updatedAt")` and `SELECT ("statusChangedAt")` on
+  `BillingAccount`; `SELECT, INSERT` on `BillingAccountTransition`; `SELECT ("idempotencyKey")` on
+  `FinancialAuditEvent`. The S3 guard still stamps `statusChangedAt` and keeps CLOSED terminal.
+- `telvyn_app`: no privilege on `BillingAccount` or `BillingAccountTransition` (`no_runtime_tables` in both
+  grant scripts), no EXECUTE on the lock primitive or helpers.
+- Drift authority: `BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK` in `scripts/db/ledger-drift-check.sql` (the S4
+  function-owner column list is extended accordingly); runtime negatives in `scripts/db/ci-privilege-check.sql`.

@@ -6,6 +6,8 @@ import { LedgerPostingService } from "./ledger-posting.service";
 import { FinancialAuditDenialRecorder, FinancialAuditWriter } from "./financial-audit.writer";
 import { BillingAccountProvisioningService } from "./billing-account-provisioning.service";
 import { BillingAccountController } from "./billing-account.controller";
+import { BillingAccountLifecycleService } from "./billing-account-lifecycle.service";
+import { BillingAccountLifecycleController } from "./billing-account-lifecycle.controller";
 
 /**
  * Billing module — internal financial infrastructure plus the first governed
@@ -19,16 +21,20 @@ import { BillingAccountController } from "./billing-account.controller";
  *   platform-only, step-up-protected, idempotent opening of zero-balance PREPAID
  *   BillingAccounts. No money movement, no opening balance, no wallet, invoice
  *   or payment — those are later, owner-gated slices.
+ * - `BillingAccountLifecycleService` + `BillingAccountLifecycleController` (S6):
+ *   platform-only, step-up-protected, idempotent lifecycle transitions under the
+ *   ordered account lock (ADR-0022 Amendment 6).
  */
 @Module({
   imports: [AuthModule, AuthzModule],
-  controllers: [BillingAccountController],
+  controllers: [BillingAccountController, BillingAccountLifecycleController],
   providers: [
     PrismaService,
     LedgerPostingService,
     FinancialAuditWriter,
     FinancialAuditDenialRecorder,
     BillingAccountProvisioningService,
+    BillingAccountLifecycleService,
   ],
   exports: [LedgerPostingService, FinancialAuditWriter],
 })

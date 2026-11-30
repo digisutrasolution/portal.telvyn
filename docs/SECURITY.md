@@ -865,6 +865,35 @@ Owner decisions O1–O7. Controls, each enforced in the application AND re-check
 - **Open owner decision:** the governed assignment mechanism and delegation authority for
   `billing.account.provision` (no runtime path exists in S5; fixture rows are used by tests only).
 
+## BillingAccount lifecycle transitions — IMPLEMENTED (Phase 13-2B S6, 2026-11-28; NOT committed, NOT deployed)
+
+Owner decisions S6-D1..D4 (ADR-0022 Amendment 6). Controls, each enforced in the application AND re-checked
+in the database:
+
+- **Authorization:** PLATFORM tenant + the edge's explicit permission — `billing.account.suspend` for
+  ACTIVE↔SUSPENDED, `billing.account.close` for every closure edge. Both are wildcard-excluded (never via
+  `*`, `billing.*`, `billing.account.*`) and MFA-only. The database re-checks platform membership, MFA, the
+  coarse permission before the lock and the exact edge permission after it (BL001/BL002), so a
+  suspend-only holder cannot close. A replay re-checks the original edge's permission.
+- **Step-up every time:** a fresh single-use grant for purpose `billing_account.transition`, consumed in
+  the same transaction (BL003); a grant for another purpose or session is refused. A mandatory reason code
+  from an approved list (proposal; owner ratification pending).
+- **No runtime write path (S6-D2):** the earlier plan's column-level runtime UPDATE on
+  `BillingAccount.status` would have let runtime-role code change a status without the matrix, the
+  permission, the step-up, the closure checks, the history or the audit. It was **not granted**:
+  `telvyn_app` holds no BillingAccount or history privilege and may execute only the definer function.
+- **Atomic evidence:** status, append-only history row (BL011, owner included) and ALLOWED financial audit
+  event commit together (deferred BL010). Every refusal by an authenticated member, including lock
+  exhaustion (ACCOUNT_BUSY), is a DENIED financial audit event in its own transaction.
+- **Locking (S6-D1):** ascending-id `FOR UPDATE` via one primitive, `lock_timeout` 2 s, 10 s transaction,
+  3 jittered retries on 40001/40P01/55P03, then 503 (fail closed). No deadlock-free claim.
+- **Honest limits:** as in S5, a party already holding the runtime database role can insert a
+  `StepUpGrant`; the database still demands a real MFA-enabled platform member with the explicit
+  permission. RLS (ADR-0005) remains deferred and a production prerequisite.
+- **Open owner decisions:** governed assignment / delegation of `billing.account.provision`,
+  `billing.account.suspend` and `billing.account.close` (fixture rows in tests only); the reason-code list;
+  refund vs forfeit at closure (13-8 / Phase 15).
+
 ## QA-LEASE-001 — E2E run-lease false detection (OPEN, reliability)
 
 - **Evidence (EXECUTED/OBSERVED, `local-verify`, 2026-11-27/28):** 5 full E2E attempts — 3 passed, 2 aborted
