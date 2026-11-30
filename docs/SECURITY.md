@@ -898,6 +898,50 @@ in the database:
   `billing.account.suspend` and `billing.account.close` (fixture rows in tests only; never assigned to real
   users); refund vs forfeit at closure (13-8 / Phase 15); commercial closure obligations above.
 
+## Restricted financial metadata reads — IMPLEMENTED (Phase 13-2B S8, 2026-11-30; NOT deployed)
+
+ADR-0022 BA-01 / BA-12, Amendment 7. Controls, each enforced in the application AND re-checked in the
+database:
+
+- **Permission model:** `billing.account.read`, `billing.lifecycle.read`, `billing.audit.read` — separate
+  keys so account visibility never implies lifecycle or audit visibility. All wildcard-excluded (never via
+  `*` or any `billing.*` pattern) and MFA-only (effective permissions drop them without MFA). Assigned to
+  no system role; fixture custom roles in tests only; never assigned to real users.
+- **Tenant visibility matrix:**
+
+  | Caller | Own tenant accounts / lifecycle | Other tenant | Cross-tenant list | Financial audit |
+  |---|---|---|---|---|
+  | CUSTOMER member + key | yes (no actor ids) | 404 | 403 | 403 |
+  | RESELLER member + key | yes, own accounts only | 404 | 403 | 403 |
+  | PLATFORM member + key (platform path) | yes | yes, audited | yes, audited | `billing.audit.read` only, audited |
+  | Any role without the explicit key (incl. owner `*`) | 403 | 403 | 403 | 403 |
+
+- **Database boundary:** five SECURITY DEFINER read functions (owner `telvyn_ledger_fn`, hardened
+  `search_path`, qualified names, no dynamic SQL, PUBLIC revoked; drift-checked) are the runtime's only
+  read path; the two INVOKER helpers are owner-only. `telvyn_app` holds no SELECT on any financial table
+  (drift + privilege checks + E2E prove 42501). The function owner's audit read is column-level and excludes
+  `ipAddress`, `userAgent` and `stepUpGrantId`. **X-R03 closed.**
+- **Input / output:** strict DTOs (unknown keys → 400), allowlisted enum / uuid filters, no client sort,
+  page size ≤ 100, audit window ≤ 92 days; the database re-validates scope, limit and filters (RD002 /
+  RD003). Masked projections (ADR-0022 S8-R5). Cursors carry no authority. Unknown and foreign ids are the
+  same 404.
+- **Audit privacy:** financial audit reads never return tokens, sessions, TOTP or recovery material, SIP
+  credentials, IP addresses, user agents, step-up grant ids, idempotency keys or internal errors. Audit
+  history is never modified. Platform reads write an `AuditLog` entry with filter metadata only.
+- **No write side effects:** READ ONLY transaction + 5 s statement timeout; E2E proves no financial row
+  changes and consistent reads during concurrent S6 transitions.
+- **Honest limits:** the database re-verifies the *claimed* actor's authority but cannot authenticate the
+  caller; code already running as the runtime role could name a real reader (same runtime-trust class as
+  the open `StepUpGrant` insertion weakness — S8 does not rely on step-up and adds no grant path). Not a
+  new material weakness while no real user holds a read key. RLS (ADR-0005) remains a production
+  prerequisite.
+- **Register (carried + new):** financial-permission assignment governance (now also the three read
+  keys); runtime `StepUpGrant` insertion weakness (OPEN); S8 runtime-trust limit (OPEN, above);
+  QA-LEASE-001 (OPEN); SEC-DEP-001 (OPEN, before commercial Beta); production RLS (OPEN); commercial
+  closure obligations (OPEN); **LIFECYCLE-POLICY-001** transition-specific reason codes (PROPOSED commercial
+  activation gate); Node 20 CI maintenance (OPEN); S2 review register (`BILLING.md`; X-R03 now resolved,
+  X-R06 open for S7, M-R02 owner decision).
+
 ## QA-LEASE-001 — E2E run-lease false detection (OPEN, reliability)
 
 - **Evidence (EXECUTED/OBSERVED, `local-verify`, 2026-11-27/28):** 5 full E2E attempts — 3 passed, 2 aborted
