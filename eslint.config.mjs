@@ -38,4 +38,37 @@ export default tseslint.config(
       "@typescript-eslint/no-explicit-any": "warn",
     },
   },
+  // ADR-0022 BA-09 (Phase 13-2B S7): trusted ledger contexts are minted ONLY by
+  // FinancialAuthorizationService. Production code may not import the low-level
+  // constructor; tests and the service itself are exempt (the architecture test
+  // apps/api/src/billing/ledger-context-boundary.test.ts enforces the same rule).
+  {
+    files: ["apps/api/src/**/*.ts"],
+    ignores: [
+      "apps/api/src/**/*.test.ts",
+      "apps/api/src/billing/ledger-contract.ts",
+      "apps/api/src/billing/financial-authorization.service.ts",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@/billing/ledger-contract",
+              importNames: ["createTrustedLedgerContext"],
+              message: "Trusted ledger contexts are minted only by FinancialAuthorizationService (ADR-0022 BA-09).",
+            },
+          ],
+          patterns: [
+            {
+              group: ["**/ledger-contract"],
+              importNames: ["createTrustedLedgerContext"],
+              message: "Trusted ledger contexts are minted only by FinancialAuthorizationService (ADR-0022 BA-09).",
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

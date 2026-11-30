@@ -411,4 +411,40 @@ BEGIN
 END
 $$;
 
+-- ---- Ledger-context authorization runtime negatives (Phase 13-2B S7) ------
+-- BA-09: the runtime may EXECUTE billing.ledger_context_authorize, which refuses
+-- a forged actor itself (LC001); the lock primitive and direct table access stay
+-- denied, and the runtime cannot redefine or drop the function.
+DO $$
+DECLARE
+  stmt text;
+  forbidden text[] := ARRAY[
+    'SELECT * FROM billing.billing_account_lock_ordered(ARRAY[uuidv7()])',
+    'DROP FUNCTION billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[])',
+    'ALTER FUNCTION billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[]) SECURITY INVOKER'
+  ];
+BEGIN
+  IF NOT has_function_privilege(current_user,
+       'billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[])', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: runtime role must EXECUTE billing.ledger_context_authorize';
+  END IF;
+  BEGIN
+    PERFORM * FROM billing.ledger_context_authorize(uuidv7(), uuidv7(), 'PLATFORM', 'billing.account.close',
+      'ledger_context.probe', uuidv7(), uuidv7(), ARRAY['ACTIVE']::"BillingAccountStatus"[]);
+    RAISE EXCEPTION 'PRIV_FAIL: ledger_context_authorize accepted a non-existent actor';
+  EXCEPTION WHEN SQLSTATE 'LC001' THEN NULL;
+  END;
+  FOREACH stmt IN ARRAY forbidden LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on the ledger-context surface: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: ledger-context op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+END
+$$;
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

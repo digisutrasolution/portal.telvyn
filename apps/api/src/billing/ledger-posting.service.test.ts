@@ -3,7 +3,8 @@ import { Currency } from "@prisma/client";
 import type { PrismaService } from "@/infra/prisma.service";
 import { microsFromBigInt } from "./money";
 import { LedgerError } from "./ledger-errors";
-import { type LedgerPostInput, createTrustedLedgerContext } from "./ledger-contract";
+import { type LedgerPostInput, createTrustedLedgerContext, ledgerContextBinding } from "./ledger-contract";
+import { runInTrackedTransaction } from "@/infra/tracked-transaction";
 import { LedgerPostingService } from "./ledger-posting.service";
 
 const A1 = "01a21242-0000-7000-8000-00000000a001";
@@ -107,8 +108,10 @@ describe("LedgerPostingService — SQLSTATE → typed error mapping", () => {
     it(`maps ${sqlstate} → ${kind} and does not return a transaction id`, async () => {
       const { svc } = serviceWith(async () => { throw { code: "P2010", meta: { code: sqlstate, message: `x ${sqlstate}` } }; });
       const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
-      await expect(svc.post(ctx, input())).rejects.toBeInstanceOf(LedgerError);
-      await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind });
+      // A context is single-use (S7): one attempt, both assertions on its error.
+      const err = await svc.post(ctx, input()).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(LedgerError);
+      expect(err).toMatchObject({ kind });
     });
   }
   it("maps an unknown error to UNKNOWN without leaking it", async () => {
@@ -127,5 +130,105 @@ describe("LedgerPostingService — SQLSTATE → typed error mapping", () => {
     });
     const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
     await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "DEFERRED_INVARIANT" });
+  });
+});
+
+describe("LedgerPostingService — single-use and bound contexts (S7, ADR-0022 BA-09)", () => {
+  const BA = "01a21242-0000-7000-8000-0000000ba001";
+  const A3 = "01a21242-0000-7000-8000-00000000a003";
+
+  function trackedHarness() {
+    const { tx, calls } = fakeTx(async () => [{ id: TXID }]);
+    const prisma = { $transaction: (cb: (t: unknown) => unknown) => cb(tx) } as unknown as PrismaService;
+    return { svc: new LedgerPostingService(prisma), prisma, tx, calls };
+  }
+  const bound = (tx: object, ids: string[] = [A1, A2], currency: Currency = Currency.USD) =>
+    createTrustedLedgerContext({
+      owner: { kind: "tenant", tenantId: TENANT },
+      actorId: ACTOR,
+      operation: "test.op",
+      binding: { tx, billingAccountId: BA, currency, ledgerAccountIds: ids },
+    });
+
+  it("a context posts once; the second use is refused before any database call", async () => {
+    const { svc, calls } = serviceWith(async () => [{ id: TXID }]);
+    const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+    await svc.post(ctx, input());
+    const before = calls.length;
+    await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
+    expect(calls.length).toBe(before);
+  });
+
+  it("a failed attempt still consumes the context (no retry with the same capability)", async () => {
+    const { svc } = serviceWith(async () => { throw { code: "P2010", meta: { code: "40001" } }; });
+    const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+    await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "CONCURRENCY" });
+    await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
+  });
+
+  it("a bound context posts on its own tracked transaction, to its accounts, in its currency", async () => {
+    const { svc, prisma } = trackedHarness();
+    const r = await runInTrackedTransaction(prisma, async (tx) => svc.postInTransaction(tx, bound(tx), input()));
+    expect(r).toEqual({ transactionId: TXID, committed: false });
+  });
+
+  it("a bound context is refused on another transaction, before any database call", async () => {
+    const { svc, prisma, calls } = trackedHarness();
+    const ctx = bound({});
+    await expect(runInTrackedTransaction(prisma, async (tx) => svc.postInTransaction(tx, ctx, input()))).rejects.toMatchObject({
+      kind: "MISSING_AUTHORIZATION_CONTEXT",
+    });
+    expect(calls.length).toBe(0);
+  });
+
+  it("a bound context cannot be used through the self-contained post() path", async () => {
+    const { svc, tx } = trackedHarness();
+    await expect(svc.post(bound(tx), input())).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
+  });
+
+  it("a bound context is refused once its transaction has finished", async () => {
+    const { svc, prisma } = trackedHarness();
+    let ctx: ReturnType<typeof bound> | undefined;
+    let held: unknown;
+    await runInTrackedTransaction(prisma, async (tx) => {
+      ctx = bound(tx);
+      held = tx;
+    });
+    await expect(svc.postInTransaction(held as never, ctx as never, input())).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
+  });
+
+  it("a different currency is refused", async () => {
+    const { svc, prisma } = trackedHarness();
+    await expect(
+      runInTrackedTransaction(prisma, async (tx) => svc.postInTransaction(tx, bound(tx, [A1, A2], Currency.EUR), input())),
+    ).rejects.toMatchObject({ kind: "CURRENCY_MISMATCH" });
+  });
+
+  it("a leg outside the authorized ledger accounts is refused", async () => {
+    const { svc, prisma, calls } = trackedHarness();
+    await expect(runInTrackedTransaction(prisma, async (tx) => svc.postInTransaction(tx, bound(tx, [A1, A3]), input()))).rejects.toMatchObject({
+      kind: "OWNERSHIP_MISMATCH",
+    });
+    expect(calls.length).toBe(0);
+  });
+
+  it("the binding is frozen, sorted and not reachable from the context object", () => {
+    const tx = {};
+    const ctx = bound(tx, [A2, A1]);
+    const b = ledgerContextBinding(ctx);
+    expect(b?.ledgerAccountIds).toEqual([A1, A2]);
+    expect(Object.isFrozen(b)).toBe(true);
+    expect(Object.isFrozen(b?.ledgerAccountIds)).toBe(true);
+    expect(Reflect.ownKeys(ctx).some((k) => (ctx as unknown as Record<PropertyKey, unknown>)[k] === tx)).toBe(false);
+    expect(ledgerContextBinding({ ...ctx } as never)).toBeUndefined();
+  });
+
+  it("an incomplete binding is rejected at construction", () => {
+    expect(() =>
+      createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "x.op", binding: { tx: {}, billingAccountId: BA, currency: Currency.USD, ledgerAccountIds: [] } }),
+    ).toThrow(LedgerError);
+    expect(() =>
+      createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "x.op", binding: { tx: {}, billingAccountId: "nope", currency: Currency.USD, ledgerAccountIds: [A1] } }),
+    ).toThrow(LedgerError);
   });
 });

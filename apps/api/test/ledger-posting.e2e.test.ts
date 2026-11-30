@@ -112,16 +112,15 @@ describe("13-1D adapter — authorization + ownership", () => {
 });
 
 describe("13-1D adapter — idempotency", () => {
+  // Contexts are single-use (S7): each request gets its own, identically-valued context.
   it("replays an identical request to the same transaction", async () => {
-    const ctx = ctxFor({ kind: "platform" }, null);
-    const a = await svc.post(ctx, platformInput(`${RUN}-idem`));
-    const b = await svc.post(ctx, platformInput(`${RUN}-idem`));
+    const a = await svc.post(ctxFor({ kind: "platform" }, null), platformInput(`${RUN}-idem`));
+    const b = await svc.post(ctxFor({ kind: "platform" }, null), platformInput(`${RUN}-idem`));
     expect(b.transactionId).toBe(a.transactionId);
   });
   it("rejects the same key with a changed payload (conflict)", async () => {
-    const ctx = ctxFor({ kind: "platform" }, null);
-    await svc.post(ctx, platformInput(`${RUN}-conf`, "1"));
-    await expect(svc.post(ctx, platformInput(`${RUN}-conf`, "2"))).rejects.toMatchObject({ kind: "IDEMPOTENCY_CONFLICT" });
+    await svc.post(ctxFor({ kind: "platform" }, null), platformInput(`${RUN}-conf`, "1"));
+    await expect(svc.post(ctxFor({ kind: "platform" }, null), platformInput(`${RUN}-conf`, "2"))).rejects.toMatchObject({ kind: "IDEMPOTENCY_CONFLICT" });
   });
 });
 

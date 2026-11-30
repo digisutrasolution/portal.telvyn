@@ -117,7 +117,7 @@ work merged with 13-2A (PR #26).
 | S5 | Atomic idempotent platform provisioning (via SECURITY DEFINER `billing.billing_account_provision`; the proposed direct BillingAccount grant was rejected) | S1, S2, S3, S4; account-number format + step-up TTLs (O1–O7) | Implemented + verified (S5 PR); not deployed |
 | S6 | Ordered account locking + full lifecycle transition matrix (via SECURITY DEFINER `billing.billing_account_transition`; the column-level runtime UPDATE grant was superseded by ADR-0022 Amendment 6) | S5; lock timeout/retry values (S6-D1..D4) | Merged (PR #35, `cd06bb3`); not deployed |
 | S8 | Restricted metadata reads (SECURITY DEFINER read functions, masked projections; ADR-0022 Amendment 7) | S5 | Implemented + verified (`verify-clean` + CI); released through the S8 PR; balances / statements / exports deferred; NOT deployed |
-| S7 | Private ledger-context minting boundary (`FinancialAuthorizationService`) | S1, S6 | Not started |
+| S7 | Private ledger-context minting boundary (`FinancialAuthorizationService`; ADR-0022 Amendment 8) | S1, S6 | Implemented + verified (`verify-clean` + CI); inert — production operation catalog empty, no posting caller; NOT deployed |
 | S9 | 13-2 closure verification | all | Not started |
 
 **S3 database decisions (OWNER-APPROVED 2026-11-26):** S3-D1 label required, non-blank, unique per

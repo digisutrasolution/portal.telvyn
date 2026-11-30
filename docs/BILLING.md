@@ -105,7 +105,7 @@ overwritten; every item of each maps below. Nothing here closes an outstanding f
 | X-R03 runtime SELECT before S8 | M-R08 (no audit read API) | **RESOLVED** — runtime SELECT revoked in S5 (O7, INSERT only); S8 adds the only read path, the platform-only SECURITY DEFINER `billing.financial_audit_read` (`billing.audit.read`, masked projection, audited). RLS stays a production prerequisite | S8 (RLS: ADR-0005) |
 | X-R04 sensitive values / denylist bypass | M-R09 (key names only, not values) | RESOLVED in S5 — strict typed per-operation schemas (O6); every value is server-derived | S5 |
 | X-R05 transaction-client provenance | — (new) | RESOLVED in S5 — `runInTrackedTransaction` (in-process WeakSet provenance) + a database probe proving an open transaction block (`assertLiveTransaction`) | S5 |
-| X-R06 linked ledger transaction ownership | M-R07 | OPEN — needs ledger read access the runtime lacks | S7 |
+| X-R06 linked ledger transaction ownership | M-R07 | OPEN — S7 bound contexts restrict a posting to the authorized account's ledger accounts, but the audit writer still cannot verify a supplied `ledgerTransactionId` (Amendment 8 S7-R9) | first posting caller (13-3) |
 | X-R07 fresh migration replay | M-R10 | **CLOSED** — CI replays every migration into an empty database (S2: 20; S4: 21) | — |
 | X-R08 actual skipped-test reasons | — (reported "not confirmed" in S2) | **CLOSED** (SOURCE-INSPECTED 2026-11-28): `e2e-lease-drill` runs only with `TELVYN_E2E_LEASE_DRILL=loss\|setup-fail` on `local-verify`; `telecom-engine-live` and `telecom-engine-apply-live` run only with `ENGINE_LIVE_MTLS_DIR` (live Kamailio + mTLS). 3 files / 3 tests skipped by design | — |
 | X-R09 recovery-code policy | (S1 carried gate) | RESOLVED — ratified by the owner (O1, 2026-11-28): recovery codes never serve as financial step-up; account recovery unchanged | before S5 |
@@ -177,6 +177,23 @@ wallets, payments or UI.**
 - **LIFECYCLE-POLICY-001 (PROPOSED commercial activation gate, owner 2026-11-30):** the eight approved
   reason codes are accepted on any allowed edge; whether codes must be transition-specific (a per-edge
   mapping) is to be decided before commercial lifecycle activation. Codes confer no authority either way.
+
+## Trusted ledger-context minting — IMPLEMENTED, INERT (Phase 13-2B S7, 2026-11-30; NOT deployed)
+
+ADR-0022 BA-09, Amendment 8 (S7-R1..R9). The authorization boundary future ledger postings must pass. It
+moves no money: the production operation catalog is empty (no BA-11 posting-matrix entry is approved), nothing
+calls the service, and no endpoint exists.
+
+- **Who mints:** only `FinancialAuthorizationService.mintLedgerContext` (architecture test + ESLint rule).
+- **What it checks**, inside the caller's transaction: a catalogued operation; server-derived scope; the
+  operation's explicit, wildcard-excluded permission with MFA; a fresh step-up grant (purpose = operation)
+  consumed in the same transaction; then `billing.ledger_context_authorize` re-verifies all of it in the
+  database, locks the account (BA-07) and checks scope, lifecycle (never CLOSED) and the linked ledger accounts.
+- **What it returns:** a single-use context bound to that transaction, the BillingAccount, its currency and
+  its ledger accounts. The posting adapter refuses any other transaction, currency or ledger account.
+- **Audit:** `ledger_context.mint` ALLOWED in the same transaction (rolls back with it); DENIED in its own.
+- **Not here:** posting-matrix entries, posting permissions, platform counterparty accounts, wallet funding,
+  refunds, payments, credit or charging (13-3 onward, each separately authorized).
 
 ## Principles — PLANNED (locked by constitution)
 

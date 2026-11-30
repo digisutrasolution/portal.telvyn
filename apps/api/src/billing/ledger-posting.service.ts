@@ -8,6 +8,11 @@
  * Security model (§14–§19):
  *   - Requires a Symbol-branded TrustedLedgerContext (unforgeable from request
  *     data) — fail-closed; a forged/plain object is rejected.
+ *   - S7 (ADR-0022 BA-09, Amendment 8): a context is SINGLE-USE (consumed before
+ *     the database is touched), and a context minted by
+ *     FinancialAuthorizationService is BOUND: it posts only on the transaction it
+ *     was minted in, only in the BillingAccount's currency and only to the ledger
+ *     accounts linked to that BillingAccount.
  *   - Establishes app.tenant_id / app.is_platform / app.actor_id from the trusted
  *     context ONLY, ALL THREE explicitly set (no inheritance across pooled
  *     connections), TRANSACTION-LOCAL (set_config(..., true)), on the SAME tx
@@ -22,11 +27,14 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "@/infra/prisma.service";
 import { LedgerError, mapLedgerError } from "./ledger-errors";
+import { isTrackedTransaction } from "@/infra/tracked-transaction";
 import {
   type LedgerPostInput,
   type TrustedLedgerContext,
   buildLedgerPostPayload,
+  consumeTrustedLedgerContext,
   isTrustedLedgerContext,
+  ledgerContextBinding,
 } from "./ledger-contract";
 
 /** A posting result that has COMMITTED (deferred invariants passed at commit). */
@@ -58,8 +66,21 @@ export class LedgerPostingService {
    * invariants) — do not treat a pending result as success.
    */
   async postInTransaction(tx: Tx, ctx: TrustedLedgerContext, input: LedgerPostInput): Promise<PendingLedgerPost> {
-    if (!isTrustedLedgerContext(ctx)) {
-      throw new LedgerError("MISSING_AUTHORIZATION_CONTEXT", "a trusted ledger context is required");
+    if (!consumeTrustedLedgerContext(ctx)) {
+      throw new LedgerError("MISSING_AUTHORIZATION_CONTEXT", "a trusted, unused ledger context is required");
+    }
+    const binding = ledgerContextBinding(ctx);
+    if (binding) {
+      if (binding.tx !== tx || !isTrackedTransaction(tx)) {
+        throw new LedgerError("MISSING_AUTHORIZATION_CONTEXT", "the ledger context is bound to another transaction");
+      }
+      if (input?.currency !== binding.currency) {
+        throw new LedgerError("CURRENCY_MISMATCH", "the posting currency differs from the authorized account currency");
+      }
+      const allowed = new Set(binding.ledgerAccountIds);
+      if (!Array.isArray(input.legs) || input.legs.some((l) => !allowed.has(l?.accountId))) {
+        throw new LedgerError("OWNERSHIP_MISMATCH", "a leg targets a ledger account outside the authorized account");
+      }
     }
     try {
       // Validate + assemble the payload (typed values only) and establish ALL

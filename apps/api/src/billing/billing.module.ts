@@ -9,6 +9,7 @@ import { BillingAccountController } from "./billing-account.controller";
 import { BillingAccountLifecycleService } from "./billing-account-lifecycle.service";
 import { BillingAccountLifecycleController } from "./billing-account-lifecycle.controller";
 import { FinancialReadService } from "./financial-read.service";
+import { FinancialAuthorizationService } from "./financial-authorization.service";
 import { PlatformFinancialReadController, TenantFinancialReadController } from "./financial-read.controller";
 
 /**
@@ -29,6 +30,9 @@ import { PlatformFinancialReadController, TenantFinancialReadController } from "
  * - `FinancialReadService` + the tenant / platform read controllers (S8):
  *   restricted metadata reads through SECURITY DEFINER read functions
  *   (ADR-0022 BA-12, Amendment 7).
+ * - `FinancialAuthorizationService` (S7): the only producer of trusted ledger
+ *   contexts (ADR-0022 BA-09, Amendment 8). Inert: its production operation
+ *   catalog is empty and nothing calls it; not exported.
  */
 @Module({
   imports: [AuthModule, AuthzModule],
@@ -46,6 +50,7 @@ import { PlatformFinancialReadController, TenantFinancialReadController } from "
     BillingAccountProvisioningService,
     BillingAccountLifecycleService,
     FinancialReadService,
+    FinancialAuthorizationService,
   ],
   exports: [LedgerPostingService, FinancialAuditWriter],
 })
