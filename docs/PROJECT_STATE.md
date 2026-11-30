@@ -186,7 +186,23 @@ no endpoint); NOT deployed. See `BILLING.md` / `SECURITY.md` / `DATABASE.md`. Th
 insertion weakness was assessed (S7-R8: does not widen S7; stays OPEN). X-R06 moves to the first posting
 caller (13-3).
 Evidence: EXECUTED 2026-11-30 on `verify-clean`: migration `20261130150000` applied (checksum equals the committed file); every drift block incl. `LEDGER_CONTEXT_DRIFT_OK` and `PRIV_CHECK_OK`; S7 E2E 20/20 through the restricted runtime role; full E2E lane 37 files passed / 3 skipped, 443 tests passed / 3 skipped (no lease abort); API unit 54 files / 686 passed; web 39 / 257 passed; typecheck, lint (incl. the new import rule, probe-verified), production build and `prisma validate` green.
-**NEXT (owner-gated, not started):** S9 closure verification (separate authorization).
+**Phase 13-2B S9 — financial foundation closure (2026-11-30, ADR-0022 Amendment 9):** integrated verification
+recorded in `FINANCIAL_FOUNDATION_ACCEPTANCE.md` (requirements matrix, S7 reconciliation, trust-boundary
+assessments, activation register, 13-3 plan). **Foundation: ACCEPTED WITH CONDITIONS. Commercial activation:
+NOT READY** — FIN-TRUST-001/002/003 (runtime-role `ledger_post`, step-up manufacture, writable authority tables;
+proven with rolled-back probes in `test/financial-trust-boundary.e2e.test.ts`), financial-key governance,
+RLS and SEC-DEP-001 block it. S9 adds tests and docs only (no migration, no product-code change).
+S9 evidence (EXECUTED 2026-11-30, `verify-clean`, exit codes 0 unless stated): `prisma validate` (with a
+placeholder `DATABASE_URL`; validate does not connect) + `prisma generate`; migration checksums 25/25 equal the
+committed content (4 byte-identical LF, 21 CRLF renderings applied from Windows checkouts); migrate deploy: no
+pending migration; all 9 drift blocks incl. `LEDGER_CONTEXT_DRIFT_OK`; `PRIV_CHECK_OK`; trust-boundary probes 4/4;
+S7 suite 21/21; full guarded E2E **attempt 1 aborted by the run lease ("lease LOST", QA-LEASE-001 recurrence,
+216 tests passed before the abort, no test failure)**, attempt 2: 38 files passed / 3 skipped, 448 tests passed /
+3 skipped (skips by design, X-R08); API unit 54 files / 690; web 39 / 257; workspace typecheck, lint and
+production build. Correction: the S7 unit count (686) was taken before the S7 E2E file existed;
+`e2e-safety-static.unit.test.ts` adds a guard test per E2E file, so the S7 commit has 688.
+**NEXT (owner-gated, not started):** owner review of the FIN-TRUST remediation architecture and the Phase 13-3
+plan (`FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4 / §7); no 13-3 work without separate authorization.
 **SEC-DEP-001 (mandatory before commercial Beta):** CI dependency audit reports 44 advisories (4 critical,
 18 high); unresolved exploitable critical/high production vulnerabilities block commercial deployment.
 **CI maintenance (separate, not S1):** CI #58 shows a GitHub Actions Node.js 20 deprecation warning

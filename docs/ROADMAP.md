@@ -118,7 +118,7 @@ work merged with 13-2A (PR #26).
 | S6 | Ordered account locking + full lifecycle transition matrix (via SECURITY DEFINER `billing.billing_account_transition`; the column-level runtime UPDATE grant was superseded by ADR-0022 Amendment 6) | S5; lock timeout/retry values (S6-D1..D4) | Merged (PR #35, `cd06bb3`); not deployed |
 | S8 | Restricted metadata reads (SECURITY DEFINER read functions, masked projections; ADR-0022 Amendment 7) | S5 | Implemented + verified (`verify-clean` + CI); released through the S8 PR; balances / statements / exports deferred; NOT deployed |
 | S7 | Private ledger-context minting boundary (`FinancialAuthorizationService`; ADR-0022 Amendment 8) | S1, S6 | Implemented + verified (`verify-clean` + CI); inert — production operation catalog empty, no posting caller; NOT deployed |
-| S9 | 13-2 closure verification | all | Not started |
+| S9 | 13-2 closure verification (`FINANCIAL_FOUNDATION_ACCEPTANCE.md`; ADR-0022 Amendment 9) | all | Done — foundation ACCEPTED WITH CONDITIONS; commercial activation NOT READY (FIN-TRUST-001/002/003, governance, RLS, SEC-DEP-001); NOT deployed |
 
 **S3 database decisions (OWNER-APPROVED 2026-11-26):** S3-D1 label required, non-blank, unique per
 tenant on `lower(btrim(label))` among non-CLOSED accounts (max length → S5); S3-D2 successor lineage

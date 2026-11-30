@@ -878,6 +878,21 @@ unchanged.
 it does not defend against a compromised runtime. Only database privileges, structural constraints and future
 RLS (ADR-0005) do.
 
+## Phase 13-2B S9 closure record (Amendment 9, 2026-11-30)
+
+Closure verification only — **no decision above changes**. Full record: `docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md`.
+
+- **Foundation (13-2):** ACCEPTED WITH CONDITIONS. Every control required before 13-3 exists and is verified
+  on the normal application path; the production operation catalog is empty; nothing posts.
+- **Commercial activation:** NOT READY. New mandatory gates, proven with rolled-back runtime-role probes:
+  **FIN-TRUST-001** (runtime can execute `billing.ledger_post` directly), **FIN-TRUST-002** (runtime can
+  manufacture step-up grants), **FIN-TRUST-003** (runtime can write the authority tables every SECURITY DEFINER
+  re-verification reads). The BA-09 "honest limit" is therefore a concrete activation blocker, not a residual
+  note. A remediation architecture (separate financial database identity, step-up issuance outside the runtime
+  role, governed financial-key assignment, then RLS) is **PROPOSED** and needs owner approval as its own ADR
+  amendment before 13-3 posting.
+- The full positive end-to-end posting test is a mandatory gate for the first approved 13-3 posting operation.
+
 ## Status rationale (now Accepted)
 
 This ADR records an **owner-approved product decision** (hybrid + the five
