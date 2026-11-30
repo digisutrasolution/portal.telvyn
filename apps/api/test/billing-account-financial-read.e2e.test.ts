@@ -196,6 +196,10 @@ let platformReader: Actor, platformAccountOnly: Actor, operator: Actor;
 beforeAll(async () => {
   app = await createApp();
   await app.init();
+  // Listen ONCE on an ephemeral loopback port: the concurrency test below fires many
+  // requests at once, and supertest against a non-listening server opens and closes
+  // a listener per request, which can reset in-flight connections (ECONNRESET).
+  await app.listen(0, "127.0.0.1");
   http = app.getHttpServer();
   tokens = app.get(TokenService);
   await runtime.$connect();
