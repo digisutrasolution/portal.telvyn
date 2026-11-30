@@ -66,6 +66,8 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const { default: Redis } = await import("ioredis");
   const appDb = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL as string } } });
   const fixDb = new PrismaClient({ datasources: { db: { url: process.env.E2E_FIXTURE_DATABASE_URL as string } } });
+  const authnDb = new PrismaClient({ datasources: { db: { url: process.env.AUTHN_DATABASE_URL as string } } });
+  const financeDb = new PrismaClient({ datasources: { db: { url: process.env.FINANCE_DATABASE_URL as string } } });
   const redis = new Redis(process.env.REDIS_URL as string, {
     lazyConnect: true,
     enableOfflineQueue: false,
@@ -81,6 +83,8 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const probes: GateBProbes = {
     appIdentity: () => identity(appDb),
     fixtureIdentity: () => identity(fixDb),
+    authnIdentity: () => identity(authnDb),
+    financeIdentity: () => identity(financeDb),
     migrationState: async () => {
       const rows = await fixDb.$queryRawUnsafe<{ name: string; ok: boolean }[]>(MIGRATION_STATE_SQL);
       return { applied: rows.filter((r) => r.ok).map((r) => r.name), unfinished: rows.filter((r) => !r.ok).length };
@@ -101,7 +105,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
         `published-port=${gateA.app.port} server-port=${result.serverPort ?? "n/a"} migrations=${result.migrations}`,
     );
   } finally {
-    await Promise.allSettled([appDb.$disconnect(), fixDb.$disconnect()]);
+    await Promise.allSettled([appDb.$disconnect(), fixDb.$disconnect(), authnDb.$disconnect(), financeDb.$disconnect()]);
     redis.disconnect();
   }
 

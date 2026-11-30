@@ -120,6 +120,15 @@ work merged with 13-2A (PR #26).
 | S7 | Private ledger-context minting boundary (`FinancialAuthorizationService`; ADR-0022 Amendment 8) | S1, S6 | Implemented + verified (`verify-clean` + CI); inert — production operation catalog empty, no posting caller; NOT deployed |
 | S9 | 13-2 closure verification (`FINANCIAL_FOUNDATION_ACCEPTANCE.md`; ADR-0022 Amendment 9) | all | Done — foundation ACCEPTED WITH CONDITIONS; commercial activation NOT READY (FIN-TRUST-001/002/003, governance, RLS, SEC-DEP-001); NOT deployed |
 
+**Phase 13-3 slices (re-sequenced by the owner's 13-3A authorization, 2026-11-30):**
+
+| Slice | Scope | Status |
+|---|---|---|
+| 13-3A | Financial trust-boundary remediation (ADR-0023): three runtime identities, owner-only protected authority, catalogue-keyed single-use posting authorization, mandatory posting audit | Implemented + verified (this slice's PR); FIN-TRUST-001/002/003 remediated for credential compromise; residual TB-RR-1 (process isolation) needs an owner decision; NOT deployed |
+| 13-3B | Maker-checker governance for financial-key assignment (OSF-GOV-001) — the first runtime assignment path, recognised by the 13-3A guards | Not started (owner-gated) |
+| 13-3C | Counterparty treatment + first catalogued operation (proposed `prepaid.funding.manual`), mandatory positive end-to-end posting test | Not started (owner decisions open) |
+| 13-3D.. | Balance read function, wallet projection, closure obligations | Not started |
+
 **S3 database decisions (OWNER-APPROVED 2026-11-26):** S3-D1 label required, non-blank, unique per
 tenant on `lower(btrim(label))` among non-CLOSED accounts (max length → S5); S3-D2 successor lineage
 by composite FK `(successorOfId, tenantId)` → `(id, tenantId)` RESTRICT, at most one successor, no

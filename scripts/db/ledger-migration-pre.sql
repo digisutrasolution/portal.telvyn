@@ -55,6 +55,14 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_app') THEN
     RAISE EXCEPTION 'ABORT: ledger roles are not bootstrapped.';
   END IF;
+  -- Phase 13-3A (ADR-0023 TB-R1): the authentication-trust and financial runtime
+  -- identities must exist, restricted, before 20261130190000 runs
+  -- (scripts/db/trust-roles-bootstrap.sql).
+  IF (SELECT count(*) FROM pg_roles
+       WHERE rolname IN ('telvyn_authn', 'telvyn_finance')
+         AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)) <> 2 THEN
+    RAISE EXCEPTION 'ABORT: telvyn_authn / telvyn_finance missing or elevated - run scripts/db/trust-roles-bootstrap.sql first.';
+  END IF;
   -- telvyn_ledger_fn must be NOLOGIN / non-super before we grant SET membership.
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_ledger_fn' AND (rolcanlogin OR rolsuper OR rolbypassrls)) THEN
     RAISE EXCEPTION 'ABORT: telvyn_ledger_fn has unexpected elevated attributes.';

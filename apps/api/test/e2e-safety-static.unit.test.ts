@@ -38,6 +38,8 @@ describe("default Vitest lane is unit-only", () => {
 
   it("the unit setup pins unresolvable data-plane sentinels", () => {
     expect(process.env.DATABASE_URL).toMatch(/\.invalid:1\//);
+    expect(process.env.AUTHN_DATABASE_URL).toMatch(/\.invalid:1\//);
+    expect(process.env.FINANCE_DATABASE_URL).toMatch(/\.invalid:1\//);
     expect(process.env.REDIS_URL).toMatch(/\.invalid:1$/);
     expect(process.env.E2E_FIXTURE_DATABASE_URL).toBeUndefined();
     expect(process.env.TELVYN_E2E_PROFILE).toBeUndefined();
@@ -57,7 +59,7 @@ describe("E2E sources", () => {
     expect(guardAt).toBeGreaterThan(-1);
     const firstClient = src.search(/new (PrismaClient|PrismaService|Redis)\(|createApp\(/);
     if (firstClient > -1) expect(guardAt).toBeLessThan(firstClient);
-    expect(src).not.toMatch(/process\.env\.(DATABASE_URL|REDIS_URL|E2E_FIXTURE_DATABASE_URL)\s*\?\?=/);
+    expect(src).not.toMatch(/process\.env\.(DATABASE_URL|AUTHN_DATABASE_URL|FINANCE_DATABASE_URL|REDIS_URL|E2E_FIXTURE_DATABASE_URL)\s*\?\?=/);
     expect(src).not.toMatch(/localhost:543[23]|localhost:638[01]|127\.0\.0\.1:543[23]|127\.0\.0\.1:638[01]/);
     expect(src).not.toMatch(/TELVYN_E2E_ALLOW_TARGET/);
   });

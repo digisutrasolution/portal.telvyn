@@ -16,9 +16,12 @@ import {
   isTrustedLedgerContext,
 } from "./ledger-contract";
 
+/** 13-3A: a syntactically valid posting-authorization id (unit tests never reach the database). */
+const TEST_AUTHORIZATION_ID = "01930000-0000-7000-8000-00000000a001";
+
 const A1 = "01a21242-0000-7000-8000-00000000a001";
 const A2 = "01a21242-0000-7000-8000-00000000a002";
-const genuine = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+const genuine = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" });
 
 describe("F01 — trusted context provenance (unforgeable)", () => {
   it("accepts only a genuine module-minted context", () => {
@@ -53,7 +56,7 @@ describe("F01 — trusted context provenance (unforgeable)", () => {
     expect(Object.isFrozen(genuine)).toBe(true);
     expect(Object.isFrozen(genuine.owner)).toBe(true);
     expect(() => { (genuine as unknown as { operation: string }).operation = "x"; }).toThrow(TypeError);
-    const tctx = createTrustedLedgerContext({ owner: { kind: "tenant", tenantId: A1 }, actorId: null, operation: "fund" });
+    const tctx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "tenant", tenantId: A1 }, actorId: null, operation: "fund" });
     expect(() => { (tctx.owner as unknown as { tenantId: string }).tenantId = A2; }).toThrow(TypeError);
   });
 });
@@ -95,7 +98,7 @@ describe("F02 — canonical fingerprint (determinism + full-field sensitivity)",
     expect(computeFingerprint(genuine, input({ reversalOfId: A1 }))).not.toBe(base);
     expect(computeFingerprint(genuine, input({ sourceType: "cdr" }))).not.toBe(base);
     expect(computeFingerprint(genuine, input({ sourceRef: "r-1" }))).not.toBe(base);
-    const withActor = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: A1, operation: "fund" });
+    const withActor = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: A1, operation: "fund" });
     expect(computeFingerprint(withActor, input())).not.toBe(base);
   });
   it("equivalent optional nulls vs undefined hash identically (canonical)", () => {

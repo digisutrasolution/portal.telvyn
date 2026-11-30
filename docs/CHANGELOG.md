@@ -5,6 +5,24 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Security
+- 2026-11-30 — **Phase 13-3A: financial trust-boundary remediation (ADR-0023; ADR-0022 Amendment 10).**
+  FIN-TRUST-001/002/003 remediated for credential compromise. New runtime identities `telvyn_authn` (MFA
+  state, recovery codes, step-up issuance) and `telvyn_finance` (financial functions, grant consumption,
+  financial audit), created by `scripts/db/trust-roles-bootstrap.sql`; the API now requires
+  `AUTHN_DATABASE_URL` and `FINANCE_DATABASE_URL`. Migrations `20261130190000_financial_trust_boundary`
+  (operation catalogue `FinancialOperation` — empty; single-use same-transaction
+  `LedgerPostingAuthorization`; operation-keyed `ledger_context_authorize` v2 with `LC007`; `ledger_post`
+  requires the authorization (`LG040`); deferred posting-audit constraint (`LG041`); protected-authority,
+  MFA-state and trusted-writer guards `AZ001`–`AZ005`, `AZ010`, `AZ011`; `telvyn_app` loses every financial
+  EXECUTE and its `StepUpGrant` / `FinancialAuditEvent` privileges) and
+  `20261130190100_trust_boundary_audit_read_scope`. Drift (`TRUST_BOUNDARY_DRIFT_OK`), CI privilege checks,
+  E2E target guard (Gate A/B for the new identities), CI workflow and `e2e-local.ps1` updated. The S9 probes
+  were re-run against all three identities and now fail closed; ledger-invariant suites use owner fixtures in
+  the reserved `e2e_fixture.` namespace. Residual risks (process isolation TB-RR-1, RR-2..RR-5) and the
+  per-finding record: `docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4A. No posting operation, funding, payment,
+  refund or wallet activation; nothing deployed.
+
 ### Added
 - 2026-11-30 — **Phase 13-2B S9: financial foundation closure.** `docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md`
   (requirements-to-evidence matrix, S7 reconciliation, trust-boundary assessments, activation register, Phase

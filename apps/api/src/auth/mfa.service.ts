@@ -1,15 +1,21 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
 import { authenticator } from "otplib";
-import { PrismaService } from "@/infra/prisma.service";
+import { AuthnPrismaService } from "@/infra/trust-prisma.service";
 import { loadEnv } from "@/config/env";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "@/common/crypto.util";
 
-/** TOTP MFA + one-time recovery codes. Secrets encrypted at rest (AES-256-GCM). */
+/**
+ * TOTP MFA + one-time recovery codes. Secrets encrypted at rest (AES-256-GCM).
+ *
+ * Every read and write runs as the authentication-trust identity telvyn_authn
+ * (Phase 13-3A, ADR-0023 TB-R4): the general runtime role cannot change MFA
+ * state or recovery codes (database guard AZ010/AZ011).
+ */
 @Injectable()
 export class MfaService {
   private readonly env = loadEnv();
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(private readonly prisma: AuthnPrismaService) {
     authenticator.options = { window: 1 };
   }
 

@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import type { ZodTypeAny } from "zod";
 import type { RequestContext } from "@/common/request-context";
 import type { TenantContext } from "@/authz/tenant-context";
-import { PrismaService } from "@/infra/prisma.service";
+import { FinancePrismaService } from "@/infra/trust-prisma.service";
 import { assertLiveTransaction, isTrackedTransaction, runInTrackedTransaction } from "@/infra/tracked-transaction";
 import {
   BILLING_ACCOUNT_PROVISION_OPERATION,
@@ -257,7 +257,7 @@ export class FinancialAuditDenialRecorder {
   private readonly catalog: ReadonlyMap<string, CatalogEntry>;
 
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly prisma: FinancePrismaService,
     @Optional() @Inject(FINANCIAL_AUDIT_OPERATION_CATALOG) operations?: FinancialAuditCatalogInput,
   ) {
     this.catalog = financialAuditCatalog(operations);

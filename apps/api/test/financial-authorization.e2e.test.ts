@@ -3,10 +3,13 @@ import { fixturePrisma } from "./fixture-db";
 /**
  * Phase 13-2B, Slice S7 — trusted ledger-context minting: integration tests.
  *
- * ADR-0022 BA-09 + Amendment 8 (S7-R1..R9). Real PostgreSQL 18 through the
- * RESTRICTED runtime role (telvyn_app): FinancialAuthorizationService runs on the
- * runtime client, billing.ledger_context_authorize re-verifies in the database,
- * and the minted context is checked by LedgerPostingService. Proves:
+ * ADR-0022 BA-09 + Amendment 8 (S7-R1..R9), re-based on ADR-0023 (Phase 13-3A).
+ * Real PostgreSQL 18 through the RESTRICTED financial identity (telvyn_finance):
+ * FinancialAuthorizationService runs on the finance client, the operation-keyed
+ * billing.ledger_context_authorize (v2) re-verifies against the database
+ * catalogue (FinancialOperation) and records a same-transaction posting
+ * authorization, and the minted context is checked by LedgerPostingService.
+ * The general runtime role (telvyn_app) cannot execute the function at all. Proves:
  *   - minting only after scope, explicit permission (S1 effective set: wildcard
  *     excluded, MFA-only), step-up consumed in the same transaction, account
  *     scope, lifecycle, currency and linked ledger accounts — re-checked in the DB;
@@ -15,9 +18,11 @@ import { fixturePrisma } from "./fixture-db";
  *   - the account lock is held for the rest of the transaction (BA-07);
  *   - same-transaction ALLOWED audit (rolls back with the caller), DENIED audit;
  *   - bound + single-use contexts: no other transaction, currency or account.
- * No posting matrix entry exists (BA-11), so the test catalog reuses existing
- * wildcard-excluded keys and no ledger transaction is posted. Fixture rows are
- * inserted by the table owner; nothing is deleted (RESTRICT FKs).
+ * No posting matrix entry exists (BA-11) and the production catalogue is EMPTY,
+ * so the test operations are owner-inserted catalogue rows in the reserved
+ * `e2e_fixture.` namespace (refused by the drift check on any unmarked database)
+ * reusing existing wildcard-excluded keys; no ledger transaction is posted.
+ * Fixture rows are inserted by the table owner; nothing is deleted (RESTRICT FKs).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { authenticator } from "otplib";
@@ -32,7 +37,7 @@ import { effectivePermissions, expandGrants } from "../src/authz/authorization";
 import type { TenantContext } from "../src/authz/tenant-context";
 import { StepUpService } from "../src/auth/step-up.service";
 import { FinancialAuditDenialRecorder, FinancialAuditWriter } from "../src/billing/financial-audit.writer";
-import type { PrismaService } from "../src/infra/prisma.service";
+import type { AuthnPrismaService, FinancePrismaService } from "../src/infra/trust-prisma.service";
 import { runInTrackedTransaction } from "../src/infra/tracked-transaction";
 import { LedgerPostingService } from "../src/billing/ledger-posting.service";
 import { microsFromBigInt } from "../src/billing/money";
@@ -46,7 +51,9 @@ import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billi
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
-const db = runtime as unknown as PrismaService;
+// FINANCE_DATABASE_URL → telvyn_finance: the only runtime identity that may authorize (13-3A).
+const finance = new PrismaClient({ datasources: { db: { url: process.env.FINANCE_DATABASE_URL as string } } });
+const db = finance as unknown as FinancePrismaService;
 
 const RUN = `s7-${Date.now().toString(36)}`;
 let seq = 0;
@@ -57,16 +64,26 @@ const CLOSE = "billing.account.close";
 const READ = "billing.account.read";
 
 // Test-only descriptors: no posting permission or matrix entry exists, so they
-// reuse existing explicit, wildcard-excluded keys. Validated like production.
-const OP_P = "ledger_test.platform_op";
-const OP_T = "ledger_test.tenant_op";
+// reuse existing explicit, wildcard-excluded keys. Validated like production, and
+// mirrored by owner-inserted catalogue rows (the database is authoritative).
+const OP_P = "e2e_fixture.s7_platform_op";
+const OP_T = "e2e_fixture.s7_tenant_op";
+const OP_DB_ONLY_MISSING = "e2e_fixture.s7_not_in_database";
 const base = { requiresMfa: true, requiresStepUp: true, idempotency: "required", audit: "same_transaction" } as const;
 const CATALOG = new Map<string, FinancialOperationDescriptor>([
   [OP_P, { ...base, operation: OP_P, permission: CLOSE, actorScopes: ["PLATFORM"], allowedStatuses: ["ACTIVE", "SUSPENDED"] }],
   [OP_T, { ...base, operation: OP_T, permission: READ, actorScopes: ["TENANT"], allowedStatuses: ["ACTIVE"] }],
+  [OP_DB_ONLY_MISSING, { ...base, operation: OP_DB_ONLY_MISSING, permission: CLOSE, actorScopes: ["PLATFORM"], allowedStatuses: ["ACTIVE"] }],
 ]);
 
-const stepUp = new StepUpService(db, {} as never); // consume() only; issuance is S5-tested
+async function catalogue(key: string, permission: string, scopes: string[], statuses: string[]) {
+  await fix.$executeRawUnsafe(
+    `INSERT INTO "FinancialOperation" ("key","permission","actorScopes","allowedStatuses")
+     VALUES ($1,$2,$3::text[],$4::"BillingAccountStatus"[]) ON CONFLICT ("key") DO NOTHING`,
+    key, permission, scopes, statuses);
+}
+
+const stepUp = new StepUpService(finance as unknown as AuthnPrismaService, {} as never); // consume(…, tx) only; issuance is S5-tested
 const writer = new FinancialAuditWriter();
 const denials = new FinancialAuditDenialRecorder(db);
 const svc = new FinancialAuthorizationService(stepUp, writer, denials, CATALOG);
@@ -184,7 +201,7 @@ async function mint<T = MintedLedgerContext>(
   service = svc,
 ): Promise<T> {
   return runInTrackedTransaction(
-    runtime,
+    finance,
     async (tx) => {
       const m = await service.mintLedgerContext(tx, a.caller, { operation: OP_P, idempotencyKey: key(), ...req });
       return then ? then(m, tx) : (m as unknown as T);
@@ -201,7 +218,9 @@ async function refused(p: Promise<unknown>): Promise<string> {
 const fx = {} as { P: string; A: string; B: string; platform: Actor; tenantA: Actor };
 
 beforeAll(async () => {
-  await runtime.$connect();
+  await Promise.all([runtime.$connect(), finance.$connect()]);
+  await catalogue(OP_P, CLOSE, ["PLATFORM"], ["ACTIVE", "SUSPENDED"]);
+  await catalogue(OP_T, READ, ["TENANT"], ["ACTIVE"]);
   fx.P = await tenant("PLATFORM");
   fx.A = await tenant("CUSTOMER");
   fx.B = await tenant("RESELLER");
@@ -210,7 +229,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  await runtime.$disconnect();
+  await Promise.all([runtime.$disconnect(), finance.$disconnect()]);
 });
 
 describe("minting after full authorization (BA-09)", () => {
@@ -228,7 +247,13 @@ describe("minting after full authorization (BA-09)", () => {
     expect(await consumedAt(g)).not.toBeNull();
     const ev = (await mintEvents(fx.platform.userId, "ALLOWED")).find((e) => e.id === m.auditEventId);
     expect(ev).toMatchObject({ tenantId: fx.A, billingAccountId: acct.id, permission: CLOSE, stepUpGrantId: g, reasonCode: "LEDGER_CONTEXT_MINTED" });
-    expect(ev?.details).toEqual({ operation: OP_P, currency: "USD", accountStatus: "ACTIVE", ledgerAccountCount: 1 });
+    expect(ev?.details).toEqual({ operation: OP_P, currency: "USD", accountStatus: "ACTIVE", ledgerAccountCount: 1, authorizationId: m.authorizationId });
+    // The posting authorization is bound to the minting transaction and unconsumed (no posting).
+    const lpa = await fix.$queryRawUnsafe<Array<Record<string, unknown>>>(
+      `SELECT "operation","actorUserId","tenantId","billingAccountId","currency","ledgerAccountIds","stepUpGrantId","consumedAt"
+         FROM "LedgerPostingAuthorization" WHERE "id" = $1::uuid`, m.authorizationId);
+    expect(lpa[0]).toMatchObject({ operation: OP_P, actorUserId: fx.platform.userId, tenantId: fx.A, billingAccountId: acct.id, currency: "USD", stepUpGrantId: g, consumedAt: null });
+    expect(lpa[0].ledgerAccountIds).toEqual([acct.ledgerId]);
   });
 
   it("a tenant actor mints for its OWN account only; another tenant's account and an unknown id are the same 404-class refusal", async () => {
@@ -290,6 +315,26 @@ describe("authority is server-derived and re-verified in the database", () => {
     expect(await consumedAt(g)).toBeNull();
   });
 
+  it("an in-process descriptor without a database catalogue row is refused by the database (LC007)", async () => {
+    const acct = await account(fx.A);
+    const g = await grant(fx.platform, { purpose: OP_DB_ONLY_MISSING });
+    expect(await refused(mint(fx.platform, { operation: OP_DB_ONLY_MISSING, billingAccountId: acct.id, stepUpGrantId: g }))).toBe("UNKNOWN_OPERATION");
+    // The refusal rolled back the grant consumption and wrote no authorization.
+    expect(await consumedAt(g)).toBeNull();
+    const n = await fix.$queryRawUnsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM "LedgerPostingAuthorization" WHERE "stepUpGrantId" = $1::uuid`, g);
+    expect(n[0].n).toBe(0);
+  });
+
+  it("the general runtime role cannot execute the authorize function (42501, ADR-0023 TB-R2)", async () => {
+    const acct = await account(fx.A);
+    const g = await grant(fx.platform);
+    const code = await runtime
+      .$transaction(async (tx) =>
+        tx.$queryRaw`SELECT * FROM billing.ledger_context_authorize(${OP_P}, ${fx.platform.userId}::uuid, ${fx.P}::uuid, ${g}::uuid, ${acct.id}::uuid)`, TX)
+      .then(() => "NO_ERROR", (e: { meta?: { code?: string } }) => e.meta?.code);
+    expect(code).toBe("42501");
+  });
+
   it("a tenant actor cannot use a platform operation, and a platform actor cannot use a tenant operation", async () => {
     const acct = await account(fx.A);
     expect(await refused(mint(fx.tenantA, { billingAccountId: acct.id, stepUpGrantId: await grant(fx.tenantA) }))).toBe("SCOPE_DENIED");
@@ -320,14 +365,13 @@ describe("authority is server-derived and re-verified in the database", () => {
     const acct = await account(fx.A);
     // The step-up consume already requires an MFA-enabled user; either layer refuses.
     expect(["PERMISSION_DENIED", "STEP_UP_REQUIRED"]).toContain(await refused(mint(forged, { billingAccountId: acct.id, stepUpGrantId: await grant(forged) })));
-    // The database MFA check on its own: even with a grant the runtime marks consumed
-    // in this transaction (the runtime can — see the S7 step-up assessment), no MFA → LC001.
+    // The database MFA check on its own: even with an (owner-issued) grant consumed in
+    // this transaction by the financial identity, no MFA → LC001.
     const g = await grant(forged);
-    const code = await runtime
+    const code = await finance
       .$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
-        return tx.$queryRaw`SELECT * FROM billing.ledger_context_authorize(${forged.userId}::uuid, ${fx.P}::uuid, 'PLATFORM', ${CLOSE}, ${OP_P},
-          ${g}::uuid, ${acct.id}::uuid, ARRAY['ACTIVE']::"BillingAccountStatus"[])`;
+        return tx.$queryRaw`SELECT * FROM billing.ledger_context_authorize(${OP_P}, ${forged.userId}::uuid, ${fx.P}::uuid, ${g}::uuid, ${acct.id}::uuid)`;
       }, TX)
       .then(() => "NO_ERROR", (e: { meta?: { code?: string } }) => e.meta?.code);
     expect(code).toBe("LC001");
@@ -357,24 +401,30 @@ describe("authority is server-derived and re-verified in the database", () => {
   it("the database refuses a grant that was not consumed in the calling transaction (LC002)", async () => {
     const acct = await account(fx.A);
     const g = await grant(fx.platform);
-    const code = await runtime
+    const code = await finance
       .$transaction(async (tx) =>
-        tx.$queryRaw`SELECT * FROM billing.ledger_context_authorize(${fx.platform.userId}::uuid, ${fx.P}::uuid, 'PLATFORM', ${CLOSE}, ${OP_P},
-          ${g}::uuid, ${acct.id}::uuid, ARRAY['ACTIVE']::"BillingAccountStatus"[])`, TX)
+        tx.$queryRaw`SELECT * FROM billing.ledger_context_authorize(${OP_P}, ${fx.platform.userId}::uuid, ${fx.P}::uuid, ${g}::uuid, ${acct.id}::uuid)`, TX)
       .then(() => "NO_ERROR", (e: { meta?: { code?: string } }) => e.meta?.code);
     expect(code).toBe("LC002");
   });
 
-  it("the database refuses CLOSED as an allowed status and a non-financial key (LC003)", async () => {
-    const run = (perm: string, statuses: string) =>
-      runtime
+  it("the caller cannot choose permission or statuses: unknown operations are LC007, malformed names LC003", async () => {
+    const run = (op: string) =>
+      finance
         .$transaction(async (tx) =>
           tx.$queryRawUnsafe(
-            `SELECT * FROM billing.ledger_context_authorize($1::uuid,$2::uuid,'PLATFORM',$3,$4,$5::uuid,$6::uuid,$7::"BillingAccountStatus"[])`,
-            fx.platform.userId, fx.P, perm, OP_P, "01900000-0000-7000-8000-0000000000ab", "01900000-0000-7000-8000-0000000000ac", statuses), TX)
+            `SELECT * FROM billing.ledger_context_authorize($1,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`,
+            op, fx.platform.userId, fx.P, "01900000-0000-7000-8000-0000000000ab", "01900000-0000-7000-8000-0000000000ac"), TX)
         .then(() => "NO_ERROR", (e: { meta?: { code?: string } }) => e.meta?.code);
-    expect(await run(CLOSE, "{ACTIVE,CLOSED}")).toBe("LC003");
-    expect(await run("did.read", "{ACTIVE}")).toBe("LC003");
+    expect(await run("ledger_test.platform_op")).toBe("LC007");
+    expect(await run("billing.account.close")).toBe("LC007");
+    expect(await run("Bad Name")).toBe("LC003");
+  });
+
+  it("the catalogue itself refuses CLOSED as an allowed status and a non-financial key (23514)", async () => {
+    const code = (p: Promise<unknown>) => p.then(() => "NO_ERROR", (e: { meta?: { code?: string } }) => e.meta?.code);
+    expect(await code(catalogue("e2e_fixture.s7_closed", CLOSE, ["PLATFORM"], ["ACTIVE", "CLOSED"]))).toBe("23514");
+    expect(await code(catalogue("e2e_fixture.s7_did", "did.read", ["PLATFORM"], ["ACTIVE"]))).toBe("23514");
   });
 });
 
@@ -455,7 +505,7 @@ describe("bound, single-use contexts at the ledger adapter", () => {
       const out: string[] = [];
       const kind = (p: Promise<unknown>) => p.then(() => "POSTED", (e: { kind?: string }) => e.kind ?? "?");
       // Another (tracked) transaction.
-      out.push(await runInTrackedTransaction(runtime, (tx2) => kind(ledger.postInTransaction(tx2, m.context, input([L, L]))), TX));
+      out.push(await runInTrackedTransaction(finance, (tx2) => kind(ledger.postInTransaction(tx2, m.context, input([L, L]))), TX));
       return out;
     });
     expect(results).toEqual(["MISSING_AUTHORIZATION_CONTEXT"]);
@@ -481,7 +531,7 @@ describe("bound, single-use contexts at the ledger adapter", () => {
     const acct = await account(fx.A);
     const L = acct.ledgerId as string;
     const m = await mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: await grant(fx.platform) });
-    const kind = await runInTrackedTransaction(runtime, (tx) => ledger.postInTransaction(tx, m.context, input([L, L])), TX).then(
+    const kind = await runInTrackedTransaction(finance, (tx) => ledger.postInTransaction(tx, m.context, input([L, L])), TX).then(
       () => "POSTED",
       (e: { kind?: string }) => e.kind ?? "?",
     );

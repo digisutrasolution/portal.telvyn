@@ -5,7 +5,9 @@ import { fixturePrisma } from "./fixture-db";
  *
  * ADR-0022 Amendment 5 BA-03/BA-08/BA-14/BA-15; owner decisions O1–O7
  * (2026-11-28). Real PostgreSQL 18 + Redis through the HTTP API, plus direct
- * probes with the RESTRICTED runtime role (telvyn_app) and the table owner:
+ * probes with the RESTRICTED runtime role (telvyn_app), the financial identity
+ * (telvyn_finance — since Phase 13-3A the only runtime identity that may EXECUTE
+ * billing_account_provision, ADR-0023 TB-R2) and the table owner:
  *   - authorization: platform tenant + explicit, MFA-effective
  *     `billing.account.provision` (never via `*`) + a fresh single-use step-up
  *     grant bound to user/session/tenant/purpose — re-checked in the database;
@@ -41,6 +43,8 @@ import {
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
+// FINANCE_DATABASE_URL → telvyn_finance: direct calls of the provisioning function (13-3A).
+const finance = new PrismaClient({ datasources: { db: { url: process.env.FINANCE_DATABASE_URL as string } } });
 let app: NestExpressApplication;
 let http: ReturnType<NestExpressApplication["getHttpServer"]>;
 let tokens: TokenService;
@@ -180,7 +184,7 @@ beforeAll(async () => {
   await app.init();
   http = app.getHttpServer();
   tokens = app.get(TokenService);
-  await runtime.$connect();
+  await Promise.all([runtime.$connect(), finance.$connect()]);
 }, 60_000);
 
 afterEach(() => {
@@ -188,7 +192,7 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  await runtime.$disconnect();
+  await Promise.all([runtime.$disconnect(), finance.$disconnect()]);
   await app.close();
 });
 
@@ -460,7 +464,7 @@ describe("atomicity — complete rollback (BA-14)", () => {
     const g = await grant(a);
     // Checked explicitly: the deferred constraint raises BP010 with its SQLSTATE.
     const code = await pgCode(() =>
-      runtime.$transaction(async (tx) => {
+      finance.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
         await platformContext(tx, a.userId);
         await callProvision(tx, a, g, t.id); // succeeds inside the transaction…
@@ -474,7 +478,7 @@ describe("atomicity — complete rollback (BA-14)", () => {
     // At COMMIT (the normal path): the commit itself is refused and nothing persists.
     const g2 = await grant(a);
     await expect(
-      runtime.$transaction(async (tx) => {
+      finance.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g2);
         await platformContext(tx, a.userId);
         await callProvision(tx, a, g2, t.id);
@@ -508,12 +512,25 @@ describe("restricted runtime role — no bypass of the provisioning invariants",
     ).toBe("42501");
   });
 
+  it("the general runtime role cannot call the provisioning function at all (42501, ADR-0023 TB-R2)", async () => {
+    const a = await actor();
+    const t = await tenant();
+    const g = await grant(a);
+    expect(await pgCode(() => runtime.$transaction(async (tx) => {
+      await platformContext(tx, a.userId);
+      await callProvision(tx, a, g, t.id);
+    }, TX))).toBe("42501");
+    // …nor consume a grant itself (StepUpGrant is invisible to telvyn_app).
+    expect(await pgCode(() => runtime.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g))).toBe("42501");
+    expect(await accountsFor(t.id)).toHaveLength(0);
+  });
+
   it("calling the function directly without a grant consumed in the same transaction is refused (BP003)", async () => {
     const a = await actor();
     const t = await tenant();
     const g = await grant(a);
     const code = await pgCode(() =>
-      runtime.$transaction(async (tx) => {
+      finance.$transaction(async (tx) => {
         await platformContext(tx, a.userId);
         await callProvision(tx, a, g, t.id);
       }, TX),
@@ -526,9 +543,9 @@ describe("restricted runtime role — no bypass of the provisioning invariants",
     const a = await actor();
     const t = await tenant();
     const g = await grant(a);
-    await runtime.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
+    await finance.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
     const code = await pgCode(() =>
-      runtime.$transaction(async (tx) => {
+      finance.$transaction(async (tx) => {
         await platformContext(tx, a.userId);
         await callProvision(tx, a, g, t.id);
       }, TX),
@@ -544,7 +561,7 @@ describe("restricted runtime role — no bypass of the provisioning invariants",
     const noPerm = await actor({ perm: false, systemRoles: ["owner"] });
     const probe = async (x: Actor) =>
       pgCode(() =>
-        runtime.$transaction(async (tx) => {
+        finance.$transaction(async (tx) => {
           const g = await grant(x);
           await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
           await platformContext(tx, x.userId);
@@ -559,7 +576,7 @@ describe("restricted runtime role — no bypass of the provisioning invariants",
     const stranger = await actor();
     expect(
       await pgCode(() =>
-        runtime.$transaction(async (tx) => {
+        finance.$transaction(async (tx) => {
           const g = await grant(a);
           await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
           await platformContext(tx, a.userId);
@@ -578,7 +595,7 @@ describe("restricted runtime role — no bypass of the provisioning invariants",
     const suffix = String(first.body.accountNumber).slice(-12);
     const t2 = await tenant();
     const code = await pgCode(() =>
-      runtime.$transaction(async (tx) => {
+      finance.$transaction(async (tx) => {
         const g = await grant(a);
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
         await platformContext(tx, a.userId);

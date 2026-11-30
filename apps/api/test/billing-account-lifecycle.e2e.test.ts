@@ -5,7 +5,9 @@ import { fixturePrisma } from "./fixture-db";
  *
  * ADR-0022 Amendment 5 BA-06/BA-07 + Amendment 6; owner decisions S6-D1..D4
  * (2026-11-28). Real PostgreSQL 18 + Redis through the HTTP API, plus direct
- * probes with the RESTRICTED runtime role (telvyn_app) and the table owner:
+ * probes with the RESTRICTED runtime role (telvyn_app), the financial identity
+ * (telvyn_finance — since Phase 13-3A the only runtime identity that may EXECUTE
+ * billing_account_transition, ADR-0023 TB-R2) and the table owner:
  *   - matrix: ACTIVE<->SUSPENDED, ACTIVE/SUSPENDED->CLOSING, CLOSING->ACTIVE,
  *     CLOSING->CLOSED; CLOSED terminal; everything else refused (BL007);
  *   - authorization: platform + the edge's wildcard-excluded, MFA-effective
@@ -37,9 +39,13 @@ import { FinancialAuditWriter } from "../src/billing/financial-audit.writer";
 import { StepUpService } from "../src/auth/step-up.service";
 import { transitionFingerprint } from "../src/billing/billing-account-lifecycle.contract";
 import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billing-fixtures";
+import { auditAsOwner, authorizeAsOwner, ensureFixtureOperation, type FixtureAuthorization } from "./ledger-authorization-fixture";
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
+// FINANCE_DATABASE_URL → telvyn_finance: direct calls of the lifecycle function (13-3A).
+const finance = new PrismaClient({ datasources: { db: { url: process.env.FINANCE_DATABASE_URL as string } } });
+const FIXTURE_OP = "e2e_fixture.lifecycle_balance";
 let app: NestExpressApplication;
 let http: ReturnType<NestExpressApplication["getHttpServer"]>;
 let tokens: TokenService;
@@ -211,7 +217,8 @@ beforeAll(async () => {
   await app.init();
   http = app.getHttpServer();
   tokens = app.get(TokenService);
-  await runtime.$connect();
+  await Promise.all([runtime.$connect(), finance.$connect()]);
+  await ensureFixtureOperation(fix, FIXTURE_OP);
 }, 60_000);
 
 afterEach(() => {
@@ -219,7 +226,7 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  await runtime.$disconnect();
+  await Promise.all([runtime.$disconnect(), finance.$disconnect()]);
   await app.close();
 });
 
@@ -465,13 +472,21 @@ describe("closure invariants (BA-06)", () => {
     const asset = await fix.ledgerAccount.create({
       data: { tenantId: acc.tenantId, currency: "USD", code: uniq("ASSET"), name: "s6 asset", type: "ASSET", normalBalance: "DEBIT" },
     });
-    await runtime.$transaction(async (tx) => {
-      await tx.$queryRawUnsafe(`SELECT set_config('app.is_platform','off',true), set_config('app.tenant_id',$1,true), set_config('app.actor_id','',true)`, acc.tenantId);
-      await tx.$queryRawUnsafe(`SELECT billing.ledger_post($1::jsonb)`, JSON.stringify({
-        operation: "fund",
+    // A non-zero balance needs a posting; since 13-3A only an owner-fixture authorization
+    // (same transaction) plus an ALLOWED audit row lets one commit (ADR-0023 TB-R11).
+    await fix.$transaction(async (tx) => {
+      const auth: FixtureAuthorization = {
+        operation: FIXTURE_OP, actorUserId: a.userId, actorTenantId: a.tenantId, tenantId: acc.tenantId,
+        billingAccountId: acc.id, currency: "USD", ledgerAccountIds: [asset.id, liab[0].id],
+      };
+      await tx.$queryRawUnsafe(`SELECT set_config('app.is_platform','off',true), set_config('app.tenant_id',$1,true), set_config('app.actor_id',$2,true)`, acc.tenantId, a.userId);
+      const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(`SELECT billing.ledger_post($1::jsonb) AS id`, JSON.stringify({
+        operation: FIXTURE_OP,
         currency: "USD",
         effectiveAt: new Date().toISOString(),
         ownerTenantId: acc.tenantId,
+        actorId: a.userId,
+        authorizationId: await authorizeAsOwner(tx, auth),
         idempotencyKey: uniq("ledger"),
         requestFingerprint: uniq("fp"),
         fingerprintVersion: 1,
@@ -480,6 +495,7 @@ describe("closure invariants (BA-06)", () => {
           { accountId: liab[0].id, amountMicros: -2_500_000 },
         ],
       }));
+      await auditAsOwner(tx, auth, rows[0].id);
     }, TX);
     await move(a, acc.id, "CLOSING", "CONTRACT_ENDED");
     const g = await grant(a);
@@ -522,7 +538,7 @@ describe("atomicity and append-only history", () => {
     const acc = await account();
     const g = await grant(a);
     const code = await pgCode(() =>
-      runtime.$transaction(async (tx) => {
+      finance.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
         await platformContext(tx, a.userId);
         await callTransition(tx, a, g, acc.id, "SUSPENDED");
@@ -532,7 +548,7 @@ describe("atomicity and append-only history", () => {
     expect(code).toBe("BL010");
     const g2 = await grant(a);
     await expect(
-      runtime.$transaction(async (tx) => {
+      finance.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g2);
         await platformContext(tx, a.userId);
         await callTransition(tx, a, g2, acc.id, "SUSPENDED");
@@ -557,12 +573,26 @@ describe("atomicity and append-only history", () => {
 });
 
 describe("restricted runtime role — no bypass (Amendment 6)", () => {
+  it("the general runtime role cannot call the lifecycle function at all (42501, ADR-0023 TB-R2)", async () => {
+    const acc = await account();
+    const a = await actor();
+    expect(await pgCode(() => runtime.$transaction(async (tx) => {
+      await platformContext(tx, a.userId);
+      await callTransition(tx, a, await grant(a), acc.id, "SUSPENDED");
+    }, TX))).toBe("42501");
+    expect(await statusOf(acc.id)).toBe("ACTIVE");
+  });
+
   it("cannot change a status, touch the history, or use the lock primitive / helpers directly (42501)", async () => {
     const acc = await account();
     expect(await pgCode(() => runtime.$executeRawUnsafe(`UPDATE "BillingAccount" SET "status" = 'SUSPENDED' WHERE "id" = $1::uuid`, acc.id))).toBe("42501");
     expect(await pgCode(() => runtime.$queryRawUnsafe(`SELECT 1 FROM "BillingAccountTransition" LIMIT 1`))).toBe("42501");
     expect(await pgCode(() => runtime.$queryRawUnsafe(`SELECT * FROM billing.billing_account_lock_ordered(ARRAY[$1::uuid])`, acc.id))).toBe("42501");
     expect(await pgCode(() => runtime.$queryRawUnsafe(`SELECT billing.billing_account_edge_permission('ACTIVE','SUSPENDED')`))).toBe("42501");
+    // The financial identity has no table path either: functions only.
+    expect(await pgCode(() => finance.$executeRawUnsafe(`UPDATE "BillingAccount" SET "status" = 'SUSPENDED' WHERE "id" = $1::uuid`, acc.id))).toBe("42501");
+    expect(await pgCode(() => finance.$queryRawUnsafe(`SELECT 1 FROM "BillingAccountTransition" LIMIT 1`))).toBe("42501");
+    expect(await pgCode(() => finance.$queryRawUnsafe(`SELECT * FROM billing.billing_account_lock_ordered(ARRAY[$1::uuid])`, acc.id))).toBe("42501");
     expect(await statusOf(acc.id)).toBe("ACTIVE");
   });
 
@@ -572,7 +602,7 @@ describe("restricted runtime role — no bypass (Amendment 6)", () => {
     // Grant not consumed in this transaction.
     expect(
       await pgCode(() =>
-        runtime.$transaction(async (tx) => {
+        finance.$transaction(async (tx) => {
           await platformContext(tx, a.userId);
           await callTransition(tx, a, await grant(a), acc.id, "SUSPENDED");
         }, TX),
@@ -580,7 +610,7 @@ describe("restricted runtime role — no bypass (Amendment 6)", () => {
     ).toBe("BL003");
     const probe = (x: { userId: string; tenantId: string }, grantOf: Actor, to: Status = "SUSPENDED") =>
       pgCode(() =>
-        runtime.$transaction(async (tx) => {
+        finance.$transaction(async (tx) => {
           const g = await grant(grantOf);
           await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
           await platformContext(tx, x.userId);

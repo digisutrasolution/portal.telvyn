@@ -97,6 +97,34 @@ npx pnpm@9 --filter @telvyn/api test
 
 ---
 
+## Financial trust-boundary roles (Phase 13-3A, ADR-0023) — before migrating
+
+Every database that will receive migration `20261130190000_financial_trust_boundary` needs the
+roles `telvyn_authn` and `telvyn_finance` first. Run as the cluster/bootstrap administrator of
+**that** database only (never 5432/5433/5434 protected instances without separate authorization):
+
+```powershell
+# From the repo root (D:\Claude Dev\portal.telvyn.co). Example: the isolated ledger dev cluster.
+Get-Content scripts/db/trust-roles-bootstrap.sql | docker exec -i telvyn-ledger-dev-pg `
+  psql -U telvyn_ledger_admin -d telvyn_ledger_e2e -v confirm_target=1 -v db_name=telvyn_ledger_e2e -v ON_ERROR_STOP=1 -f -
+```
+
+Then set each login password from the secret manager in an interactive `psql` session as the
+administrator (`\password telvyn_authn`, `\password telvyn_finance` — the password is never
+echoed or placed on a command line), record them only in the gitignored role file
+(`.env.ledger-dev.roles`: `AUTHN_DATABASE_URL`, `FINANCE_DATABASE_URL`) or the environment's
+secret store, and only then run `prisma migrate deploy` as `telvyn_migrator`.
+
+Operational notes:
+- The API opens three pools (`DATABASE_URL`, `AUTHN_DATABASE_URL`, `FINANCE_DATABASE_URL`); size
+  `max_connections` for all three (OPS-POOL-001).
+- A refused financial call with SQLSTATE `LG040` means no posting authorization in the current
+  transaction; `LG041` means a posting without its ALLOWED audit event; `LC007` an operation that is
+  not in the (empty) database catalogue; `AZ001`–`AZ005` a protected-authority write;
+  `AZ010`/`AZ011` an MFA-state / trusted-writer violation. None of these is retried.
+- Granting a `billing.*` permission to anyone requires the schema owner today; there is no runtime
+  path until 13-3B (maker-checker). Do not assign financial permissions to real users.
+
 ## Live engine management plane — Kamailio over mTLS/WireGuard (Phase 12M-4)
 
 The first real engine connector (`KamailioJsonRpcConnector`) proven end-to-end

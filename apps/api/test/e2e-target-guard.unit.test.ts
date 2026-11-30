@@ -20,6 +20,8 @@ const LOCAL = {
   TELVYN_E2E_PROFILE: "local-isolated",
   DATABASE_URL: pg("telvyn_app"),
   E2E_FIXTURE_DATABASE_URL: pg("telvyn_migrator"),
+  AUTHN_DATABASE_URL: pg("telvyn_authn"),
+  FINANCE_DATABASE_URL: pg("telvyn_finance"),
   REDIS_URL: "redis://127.0.0.1:6381",
 };
 const CI = {
@@ -28,12 +30,16 @@ const CI = {
   CI: "true",
   DATABASE_URL: pg("telvyn_app", "localhost:55432", "telvyn"),
   E2E_FIXTURE_DATABASE_URL: pg("telvyn_migrator", "localhost:55432", "telvyn"),
+  AUTHN_DATABASE_URL: pg("telvyn_authn", "localhost:55432", "telvyn"),
+  FINANCE_DATABASE_URL: pg("telvyn_finance", "localhost:55432", "telvyn"),
   REDIS_URL: "redis://localhost:56379",
 };
 const VERIFY = {
   TELVYN_E2E_PROFILE: "local-verify",
   DATABASE_URL: pg("telvyn_app", "127.0.0.1:5435", "telvyn_safety_verify"),
   E2E_FIXTURE_DATABASE_URL: pg("telvyn_migrator", "127.0.0.1:5435", "telvyn_safety_verify"),
+  AUTHN_DATABASE_URL: pg("telvyn_authn", "127.0.0.1:5435", "telvyn_safety_verify"),
+  FINANCE_DATABASE_URL: pg("telvyn_finance", "127.0.0.1:5435", "telvyn_safety_verify"),
   REDIS_URL: "redis://127.0.0.1:6382/0",
 };
 
@@ -174,6 +180,8 @@ describe("Gate A — pre-connection (pure)", () => {
       TELVYN_E2E_PROFILE: "verify-clean",
       DATABASE_URL: pg("telvyn_app", "127.0.0.1:5436", "telvyn_clean_verify"),
       E2E_FIXTURE_DATABASE_URL: pg("telvyn_migrator", "127.0.0.1:5436", "telvyn_clean_verify"),
+      AUTHN_DATABASE_URL: pg("telvyn_authn", "127.0.0.1:5436", "telvyn_clean_verify"),
+      FINANCE_DATABASE_URL: pg("telvyn_finance", "127.0.0.1:5436", "telvyn_clean_verify"),
       REDIS_URL: "redis://127.0.0.1:6383/0",
     };
     expect(codeA(CLEAN)).toBe("PASSED");
@@ -194,6 +202,23 @@ describe("Gate A — pre-connection (pure)", () => {
     expect(codeA({ ...VERIFY, TELVYN_E2E_PROFILE: "local-isolated" })).toBe("PORT_NOT_ALLOWED");
     expect(codeA({ ...LOCAL, TELVYN_E2E_PROFILE: "local-verify" })).toBe("PORT_NOT_ALLOWED");
     expect(codeA({ ...VERIFY, TELVYN_E2E_PROFILE: "ci-ephemeral", GITHUB_ACTIONS: "true", CI: "true" })).toBe("PORT_NOT_ALLOWED");
+  });
+
+  it("13-3A: requires the authentication-trust and financial URLs with their own roles on the same target", () => {
+    expect(codeA({ ...LOCAL, AUTHN_DATABASE_URL: undefined })).toBe("MISSING_URL");
+    expect(codeA({ ...LOCAL, FINANCE_DATABASE_URL: "" })).toBe("MISSING_URL");
+    // No identity may stand in for another: each URL must carry its own role.
+    expect(codeA({ ...LOCAL, AUTHN_DATABASE_URL: pg("telvyn_app") })).toBe("ROLE_NOT_ALLOWED");
+    expect(codeA({ ...LOCAL, FINANCE_DATABASE_URL: pg("telvyn_authn") })).toBe("ROLE_NOT_ALLOWED");
+    expect(codeA({ ...LOCAL, FINANCE_DATABASE_URL: pg("telvyn_migrator") })).toBe("ROLE_NOT_ALLOWED");
+    expect(codeA({ ...LOCAL, DATABASE_URL: pg("telvyn_finance") })).toBe("ROLE_NOT_ALLOWED");
+    expect(codeA({ ...LOCAL, AUTHN_DATABASE_URL: pg("telvyn_authn", "127.0.0.1:5432") })).toBe("PROTECTED_PORT");
+    expect(codeA({ ...LOCAL, FINANCE_DATABASE_URL: pg("telvyn_finance", "127.0.0.1:5434", "other") })).toBe("DATABASE_NOT_ALLOWED");
+    expect(codeA({ ...LOCAL, FINANCE_DATABASE_URL: pg("telvyn_finance", "10.0.0.5:5434") })).toBe("HOST_NOT_ALLOWED");
+    expect(codeA({ ...CI, AUTHN_DATABASE_URL: pg("telvyn_authn", "127.0.0.1:55432", "telvyn") })).toBe("SPLIT_TARGET");
+    expect(validateGateA({ ...LOCAL, FINANCE_DATABASE_URL: pg("telvyn_finance").replace(":pw@", ":x@") }).fingerprint).toBe(
+      validateGateA(LOCAL).fingerprint,
+    );
   });
 
   it("fingerprint is credential-free and changes with the target", () => {
@@ -228,10 +253,12 @@ const row = (over: Partial<PgIdentityRow> = {}): PgIdentityRow => ({
   memberOfPrivileged: false,
   ...over,
 });
-function probes(over: Partial<{ app: Partial<PgIdentityRow>; fix: Partial<PgIdentityRow>; mig: { applied: string[]; unfinished: number }; redis: { marker: string | null; db: number } }> = {}) {
+function probes(over: Partial<{ app: Partial<PgIdentityRow>; fix: Partial<PgIdentityRow>; authn: Partial<PgIdentityRow>; finance: Partial<PgIdentityRow>; mig: { applied: string[]; unfinished: number }; redis: { marker: string | null; db: number } }> = {}) {
   const p = {
     appIdentity: vi.fn(async () => row(over.app)),
     fixtureIdentity: vi.fn(async () => row({ user: "telvyn_migrator", ...over.fix })),
+    authnIdentity: vi.fn(async () => row({ user: "telvyn_authn", ...over.authn })),
+    financeIdentity: vi.fn(async () => row({ user: "telvyn_finance", ...over.finance })),
     migrationState: vi.fn(async () => over.mig ?? { applied: [...MIGRATIONS], unfinished: 0 }),
     redisIdentity: vi.fn(async () => over.redis ?? { marker: profile.redisMarker, db: 0 }),
   } satisfies GateBProbes;
@@ -289,6 +316,8 @@ describe("Gate B — post-connection identity (mocked probes)", () => {
       ({
         appIdentity: vi.fn(async () => vrow(o.app)),
         fixtureIdentity: vi.fn(async () => vrow({ user: "telvyn_migrator", ...o.fix })),
+        authnIdentity: vi.fn(async () => vrow({ user: "telvyn_authn" })),
+        financeIdentity: vi.fn(async () => vrow({ user: "telvyn_finance" })),
         migrationState: vi.fn(async () => ({ applied: [...MIGRATIONS], unfinished: 0 })),
         redisIdentity: vi.fn(async () => o.redis ?? { marker: v.redisMarker, db: 0 }),
       }) satisfies GateBProbes;
@@ -310,6 +339,18 @@ describe("Gate B — post-connection identity (mocked probes)", () => {
     expect(await codeV(vp({ redis: { marker: null, db: 0 } }))).toBe("MISSING_REDIS_MARKER");
     expect(await codeV(vp({ redis: { marker: profile.redisMarker, db: 0 } }))).toBe("WRONG_REDIS_MARKER");
     expect(await codeV(vp({ app: { database: "telvyn_ledger_e2e" } }))).toBe("WRONG_DATABASE");
+  });
+
+  it("13-3A: verifies the authentication-trust and financial identities like the runtime role", async () => {
+    expect(await codeB(probes({ authn: { user: "telvyn_app" } }))).toBe("WRONG_ROLE");
+    expect(await codeB(probes({ finance: { user: "telvyn_migrator" } }))).toBe("WRONG_ROLE");
+    expect(await codeB(probes({ finance: { database: "other" } }))).toBe("WRONG_DATABASE");
+    expect(await codeB(probes({ authn: { marker: null, dbMarker: null } }))).toBe("MISSING_DB_MARKER");
+    expect(await codeB(probes({ finance: { postmasterStart: "2026-11-27 11:00:00+00" } }))).toBe("SPLIT_SERVER");
+    expect(await codeB(probes({ authn: { isSuperuser: true } }))).toBe("PRIVILEGED_ROLE");
+    expect(await codeB(probes({ finance: { bypassRls: true } }))).toBe("RUNTIME_ROLE_NOT_RESTRICTED");
+    expect(await codeB(probes({ authn: { memberOfPrivileged: true } }))).toBe("RUNTIME_ROLE_NOT_RESTRICTED");
+    expect(await codeB(probes({ finance: { canCreateInDatabase: true } }))).toBe("RUNTIME_ROLE_NOT_RESTRICTED");
   });
 
   it("refuses a missing or wrong Redis marker and the wrong Redis DB", async () => {

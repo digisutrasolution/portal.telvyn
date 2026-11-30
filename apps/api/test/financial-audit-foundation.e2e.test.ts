@@ -3,15 +3,17 @@
  *
  * ADR-0022 Amendment 5 BA-14; owner decisions F1–F7 (2026-11-27). Runs against
  * the real PostgreSQL 18 schema:
- *   - the writer and every "runtime" probe use the RUNTIME role (DATABASE_URL →
- *     telvyn_app in the isolated env), so INSERT-only (S5 O7: no SELECT) is
- *     exercised; every write runs in a tracked transaction (S5 P5);
+ *   - the writer and its probes use the FINANCIAL identity (FINANCE_DATABASE_URL →
+ *     telvyn_finance, Phase 13-3A / ADR-0023 TB-R1), so INSERT-only (S5 O7: no
+ *     SELECT) is exercised; every write runs in a tracked transaction (S5 P5);
+ *   - the general runtime role (telvyn_app) holds NO privilege on the audit
+ *     since 13-3A (it cannot forge the evidence that LG041 requires);
  *   - fixtures and owner-level guard probes use the table owner (fixturePrisma)
  *     — the guard triggers fire for the owner too.
  * The writer is constructed with a TEST-ONLY, untyped operation catalog so the
  * generic guarantees are exercised independently of the S5 provisioning
- * schema; atomicity is demonstrated with a test-only composition (a Tenant
- * rename). IP address / user agent are never stored (S5 O6).
+ * schema; atomicity is demonstrated with a test-only composition (consuming
+ * an owner-issued step-up grant, the one non-audit write telvyn_finance holds). IP address / user agent are never stored (S5 O6).
  * Users/tenants use a dedicated domain/slug and are never deleted: audit FKs
  * are ON DELETE RESTRICT.
  */
@@ -22,6 +24,7 @@ import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billi
 process.env.NODE_ENV = "test";
 
 import { PrismaService } from "../src/infra/prisma.service";
+import { FinancePrismaService } from "../src/infra/trust-prisma.service";
 import { runInTrackedTransaction } from "../src/infra/tracked-transaction";
 import {
   FINANCIAL_AUDIT_OPERATIONS,
@@ -32,7 +35,8 @@ import {
 } from "../src/billing/financial-audit.writer";
 
 const fix = fixturePrisma;
-const prisma = new PrismaService(); // runtime role
+const prisma = new FinancePrismaService(); // financial identity (telvyn_finance)
+const runtime = new PrismaService(); // general runtime role (telvyn_app): no audit privilege
 const OP = "test_only.audit_probe";
 const writer = new FinancialAuditWriter(new Set([OP]));
 const productionWriter = new FinancialAuditWriter(); // the typed production catalog (S5)
@@ -104,7 +108,11 @@ const event = (tenantId: string, over: Partial<FinancialAuditEventInput> = {}): 
 });
 
 const auditCount = (tenantId: string) => fix.financialAuditEvent.count({ where: { tenantId } });
-const tenantName = async (id: string) => (await fix.tenant.findUniqueOrThrow({ where: { id } })).name;
+const consumedAt = async (id: string) =>
+  (await fix.$queryRawUnsafe<Array<{ c: Date | null }>>(`SELECT "consumedAt" AS c FROM "StepUpGrant" WHERE "id"=$1::uuid`, id))[0].c;
+/** The test-only mutation composed with the audit: consuming a step-up grant. */
+const consume = (tx: { $executeRawUnsafe: (q: string, ...v: unknown[]) => Promise<number> }, grantId: string) =>
+  tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid AND "consumedAt" IS NULL`, grantId);
 
 /** Raw INSERT as a given client (bypasses the writer) — for database-guard probes. */
 function rawInsert(
@@ -124,13 +132,13 @@ let cust: { id: string };
 let custActor: FinancialAuditActor & { sessionId: string };
 
 beforeAll(async () => {
-  await prisma.$connect();
+  await Promise.all([prisma.$connect(), runtime.$connect()]);
   cust = await tenant("CUSTOMER");
   custActor = await actorIn(cust.id, "CUSTOMER");
 }, 30_000);
 
 afterAll(async () => {
-  await prisma.$disconnect();
+  await Promise.all([prisma.$disconnect(), runtime.$disconnect()]);
 });
 
 describe("positive audit writing (BA-14)", () => {
@@ -285,11 +293,12 @@ describe("transaction atomicity — fail closed (BA-14)", () => {
   it("success: the test-only mutation and its audit event commit together", async () => {
     const t = await tenant();
     const a = await actorIn(t.id, "CUSTOMER");
+    const g = await stepUpGrant(a);
     await runInTrackedTransaction(prisma, async (tx) => {
-      await tx.tenant.update({ where: { id: t.id }, data: { name: "s2-renamed" } });
+      expect(await consume(tx, g)).toBe(1);
       await writer.record(tx, a, event(t.id));
     });
-    expect(await tenantName(t.id)).toBe("s2-renamed");
+    expect(await consumedAt(g)).not.toBeNull();
     expect(await auditCount(t.id)).toBe(1);
   });
 
@@ -297,26 +306,28 @@ describe("transaction atomicity — fail closed (BA-14)", () => {
     const t = await tenant();
     const a = await actorIn(t.id, "CUSTOMER");
     const missingGrant = "0190a1b2-c3d4-7e5f-8a9b-00000000dead";
+    const g = await stepUpGrant(a);
     await expect(
       runInTrackedTransaction(prisma, async (tx) => {
-        await tx.tenant.update({ where: { id: t.id }, data: { name: "s2-must-not-persist" } });
+        expect(await consume(tx, g)).toBe(1);
         await writer.record(tx, a, event(t.id, { stepUpGrantId: missingGrant })); // FA005 from the guard
       }),
     ).rejects.toThrow();
-    expect(await tenantName(t.id)).toBe("s2-original");
+    expect(await consumedAt(g)).toBeNull();
     expect(await auditCount(t.id)).toBe(0);
   });
 
   it("A': audit validation fails after the mutation → whole transaction rolls back", async () => {
     const t = await tenant();
     const a = await actorIn(t.id, "CUSTOMER");
+    const g = await stepUpGrant(a);
     await expect(
       runInTrackedTransaction(prisma, async (tx) => {
-        await tx.tenant.update({ where: { id: t.id }, data: { name: "s2-must-not-persist" } });
+        expect(await consume(tx, g)).toBe(1);
         await writer.record(tx, a, event(t.id, { reasonCode: "bad" }));
       }),
     ).rejects.toBeInstanceOf(FinancialAuditError);
-    expect(await tenantName(t.id)).toBe("s2-original");
+    expect(await consumedAt(g)).toBeNull();
     expect(await auditCount(t.id)).toBe(0);
   });
 
@@ -324,25 +335,27 @@ describe("transaction atomicity — fail closed (BA-14)", () => {
     const t = await tenant();
     const a = await actorIn(t.id, "CUSTOMER");
     let provisionalId = "";
+    const g = await stepUpGrant(a);
     await expect(
       runInTrackedTransaction(prisma, async (tx) => {
-        await tx.tenant.update({ where: { id: t.id }, data: { name: "s2-must-not-persist" } });
+        expect(await consume(tx, g)).toBe(1);
         provisionalId = (await writer.record(tx, a, event(t.id))).id;
-        // (The runtime role cannot read the audit — O7 — so visibility inside the
+        // (The financial identity cannot read the audit — O7 — so visibility inside the
         // transaction is not probed; the owner-side count below proves rollback.)
         throw new Error("later step failed");
       }),
     ).rejects.toThrow("later step failed");
     expect(provisionalId).not.toBe("");
     expect(await fix.financialAuditEvent.count({ where: { id: provisionalId } })).toBe(0);
-    expect(await tenantName(t.id)).toBe("s2-original");
+    expect(await consumedAt(g)).toBeNull();
   });
 
-  it("no fallback: the base (runtime or scoped) client is refused and nothing is written independently", async () => {
+  it("no fallback: the base (finance, runtime or scoped) client is refused and nothing is written independently", async () => {
     const t = await tenant();
     const a = await actorIn(t.id, "CUSTOMER");
     await expect(writer.record(prisma as never, a, event(t.id))).rejects.toMatchObject({ reason: "not_in_transaction" });
-    await expect(writer.record(prisma.scoped as never, a, event(t.id))).rejects.toMatchObject({ reason: "not_in_transaction" });
+    await expect(writer.record(runtime as never, a, event(t.id))).rejects.toMatchObject({ reason: "not_in_transaction" });
+    await expect(writer.record(runtime.scoped as never, a, event(t.id))).rejects.toMatchObject({ reason: "not_in_transaction" });
     // An interactive transaction NOT opened by runInTrackedTransaction is refused too (S5 P5).
     await expect(prisma.$transaction((tx) => writer.record(tx, a, event(t.id)))).rejects.toMatchObject({ reason: "not_in_transaction" });
     // A tracked client used after its transaction finished is refused.
@@ -363,16 +376,22 @@ describe("database immutability (F6)", () => {
     return { id, t, a };
   }
 
-  it("runtime role: UPDATE, DELETE and TRUNCATE are refused by privilege (42501)", async () => {
+  it("financial identity and runtime role: UPDATE, DELETE and TRUNCATE are refused by privilege (42501)", async () => {
     const { id } = await seededRow();
+    for (const c of [runtime]) {
+      expect(await pgCode(() => c.$executeRawUnsafe(`UPDATE "FinancialAuditEvent" SET "reasonCode"='X_Y_Z' WHERE "id"=$1::uuid`, id))).toBe("42501");
+      expect(await pgCode(() => c.$executeRawUnsafe(`DELETE FROM "FinancialAuditEvent" WHERE "id"=$1::uuid`, id))).toBe("42501");
+      expect(await pgCode(() => c.$executeRawUnsafe(`TRUNCATE "FinancialAuditEvent"`))).toBe("42501");
+    }
     expect(await pgCode(() => prisma.$executeRawUnsafe(`UPDATE "FinancialAuditEvent" SET "reasonCode"='X_Y_Z' WHERE "id"=$1::uuid`, id))).toBe("42501");
     expect(await pgCode(() => prisma.$executeRawUnsafe(`DELETE FROM "FinancialAuditEvent" WHERE "id"=$1::uuid`, id))).toBe("42501");
     expect(await pgCode(() => prisma.$executeRawUnsafe(`TRUNCATE "FinancialAuditEvent"`))).toBe("42501");
     expect(await pgCode(() => prisma.$executeRawUnsafe(`ALTER TABLE "FinancialAuditEvent" DISABLE TRIGGER ALL`))).toBe("42501");
   });
 
-  it("runtime role: reading the audit is refused (42501, O7)", async () => {
+  it("financial identity and runtime role: reading the audit is refused (42501, O7)", async () => {
     await seededRow();
+    expect(await pgCode(() => runtime.$queryRawUnsafe(`SELECT "id" FROM "FinancialAuditEvent" LIMIT 1`))).toBe("42501");
     expect(await pgCode(() => prisma.$queryRawUnsafe(`SELECT "id" FROM "FinancialAuditEvent" LIMIT 1`))).toBe("42501");
     expect(await pgCode(() => prisma.$queryRawUnsafe(`SELECT count(*) FROM "FinancialAuditEvent"`))).toBe("42501");
   });
@@ -405,12 +424,21 @@ describe("database immutability (F6)", () => {
     expect(await pgCode(() => fix.$executeRawUnsafe(`DELETE FROM "Tenant" WHERE "id"=$1::uuid`, t.id))).toBe("23001");
   });
 
-  it("runtime holds INSERT only — no SELECT (O7) / UPDATE / DELETE / TRUNCATE / REFERENCES / TRIGGER", async () => {
-    const r = await prisma.$queryRawUnsafe<Array<Record<string, boolean>>>(
-      `SELECT ${["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]
-        .map((p) => `has_table_privilege(current_user,'public."FinancialAuditEvent"','${p}') AS "${p}"`)
-        .join(", ")}`,
-    );
-    expect(r[0]).toEqual({ SELECT: false, INSERT: true, UPDATE: false, DELETE: false, TRUNCATE: false, REFERENCES: false, TRIGGER: false });
+  it("the financial identity holds INSERT only; the general runtime role holds nothing (13-3A, LG041 evidence)", async () => {
+    const privs = (c: { $queryRawUnsafe: PrismaService["$queryRawUnsafe"] }) =>
+      c.$queryRawUnsafe<Array<Record<string, boolean>>>(
+        `SELECT ${["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]
+          .map((p) => `has_table_privilege(current_user,'public."FinancialAuditEvent"','${p}') AS "${p}"`)
+          .join(", ")}`,
+      );
+    expect((await privs(prisma))[0]).toEqual({ SELECT: false, INSERT: true, UPDATE: false, DELETE: false, TRUNCATE: false, REFERENCES: false, TRIGGER: false });
+    expect((await privs(runtime))[0]).toEqual({ SELECT: false, INSERT: false, UPDATE: false, DELETE: false, TRUNCATE: false, REFERENCES: false, TRIGGER: false });
+  });
+
+  it("the general runtime role cannot forge audit evidence by direct INSERT (42501)", async () => {
+    const t = await tenant();
+    const a = await actorIn(t.id, "CUSTOMER");
+    expect(await pgCode(() => rawInsert(runtime, { actorUserId: a.ctx.userId, actorTenantId: t.id, tenantId: t.id }))).toBe("42501");
+    expect(await auditCount(t.id)).toBe(0);
   });
 });

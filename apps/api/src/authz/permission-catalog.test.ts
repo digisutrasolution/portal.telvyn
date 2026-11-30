@@ -90,3 +90,15 @@ describe("financial authorization catalog rules (Phase 13-2B S1, BA-08)", () => 
     }
   });
 });
+
+describe("protected financial authority parity (Phase 13-3A, ADR-0023 TB-R3)", () => {
+  // The database guards protect a permission iff its key matches ^billing\. — the
+  // TypeScript wildcard-excluded set must be exactly that set, or a key could be
+  // wildcard-excluded in the API yet freely assignable in the database (or vice versa).
+  const PROTECTED = /^billing\./;
+  it("every wildcard-excluded key is database-protected, and every billing.* key is wildcard-excluded", () => {
+    const billing = ALL_PERMISSION_KEYS.filter((k) => PROTECTED.test(k)).sort();
+    expect([...WILDCARD_EXCLUDED_KEYS].sort()).toEqual(billing);
+    expect(billing.length).toBeGreaterThan(0);
+  });
+});

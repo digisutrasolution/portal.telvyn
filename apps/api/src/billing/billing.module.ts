@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { PrismaService } from "@/infra/prisma.service";
+import { FinancePrismaService } from "@/infra/trust-prisma.service";
 import { AuthModule } from "@/auth/auth.module";
 import { AuthzModule } from "@/authz/authz.module";
 import { LedgerPostingService } from "./ledger-posting.service";
@@ -44,6 +45,8 @@ import { PlatformFinancialReadController, TenantFinancialReadController } from "
   ],
   providers: [
     PrismaService,
+    // Phase 13-3A (ADR-0023 TB-R2/R6): financial execution identity.
+    FinancePrismaService,
     LedgerPostingService,
     FinancialAuditWriter,
     FinancialAuditDenialRecorder,

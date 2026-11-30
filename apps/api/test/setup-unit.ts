@@ -12,6 +12,9 @@ const SENTINEL_PG = "postgresql://unit-tests-must-not-connect@unit-lane.invalid:
 const SENTINEL_REDIS = "redis://unit-lane.invalid:1";
 
 process.env.DATABASE_URL = SENTINEL_PG;
+// Phase 13-3A (ADR-0023 TB-R1): the authentication-trust and financial identities.
+process.env.AUTHN_DATABASE_URL = SENTINEL_PG;
+process.env.FINANCE_DATABASE_URL = SENTINEL_PG;
 process.env.REDIS_URL = SENTINEL_REDIS;
 delete process.env.E2E_FIXTURE_DATABASE_URL;
 delete process.env.TELVYN_E2E_PROFILE;

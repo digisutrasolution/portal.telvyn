@@ -49,6 +49,13 @@ if ($Profile -eq 'local-isolated') {
   $redisUrl = 'redis://127.0.0.1:6381/0'
   $container = 'telvyn-ledger-dev-pg'; $admin = 'telvyn_ledger_admin'
   $dbName = 'telvyn_ledger_e2e'; $marker = 'telvyn-e2e/local-isolated'
+  # Phase 13-3A (ADR-0023 TB-R1): the trust identities are required; fail closed
+  # until this environment has been given them.
+  if (-not $kv.AUTHN_DATABASE_URL -or -not $kv.FINANCE_DATABASE_URL) {
+    throw "ABORT: .env.ledger-dev.roles has no AUTHN_DATABASE_URL / FINANCE_DATABASE_URL (Phase 13-3A trust identities); run scripts/db/trust-roles-bootstrap.sql and add them first"
+  }
+  $authn = $kv.AUTHN_DATABASE_URL -replace '/telvyn_ledger_dev', '/telvyn_ledger_e2e'
+  $finance = $kv.FINANCE_DATABASE_URL -replace '/telvyn_ledger_dev', '/telvyn_ledger_e2e'
 } else {
   # Two disposable verification environments with fixed, non-overridable targets.
   if ($Profile -eq 'local-verify') {
@@ -62,11 +69,15 @@ if ($Profile -eq 'local-isolated') {
   }
   $admin = 'telvyn'
   $kv = Read-KeyValueFile $envFile
-  foreach ($k in 'MIGRATOR_PASSWORD', 'APP_PASSWORD') {
+  # Phase 13-3A (ADR-0023 TB-R1): AUTHN_PASSWORD / FINANCE_PASSWORD are required -
+  # an environment without the trust identities fails closed here.
+  foreach ($k in 'MIGRATOR_PASSWORD', 'APP_PASSWORD', 'AUTHN_PASSWORD', 'FINANCE_PASSWORD') {
     if ($kv[$k] -notmatch '^[0-9a-f]{32,}$') { throw "ABORT: $k in $envFile must be a hex secret of at least 32 characters" }
   }
   $app = "postgresql://telvyn_app:$($kv.APP_PASSWORD)@127.0.0.1:$port/$dbName"
   $fix = "postgresql://telvyn_migrator:$($kv.MIGRATOR_PASSWORD)@127.0.0.1:$port/$dbName"
+  $authn = "postgresql://telvyn_authn:$($kv.AUTHN_PASSWORD)@127.0.0.1:$port/$dbName"
+  $finance = "postgresql://telvyn_finance:$($kv.FINANCE_PASSWORD)@127.0.0.1:$port/$dbName"
   $pattern = "@127\.0\.0\.1:$port/$dbName`$"
   # Test-only application secrets for the app under test (the worktree has no apps/api/.env;
   # CI sets fixed test values at job level). Random per environment; never printed.
@@ -74,12 +85,14 @@ if ($Profile -eq 'local-isolated') {
   if ($kv.APP_ENCRYPTION_KEY -notmatch '^[A-Za-z0-9+/]{43}=$') { throw "ABORT: APP_ENCRYPTION_KEY in $envFile must be 32 bytes base64" }
   $env:JWT_ACCESS_SECRET = $kv.JWT_ACCESS_SECRET; $env:APP_ENCRYPTION_KEY = $kv.APP_ENCRYPTION_KEY; $env:COOKIE_SECURE = 'false'
 }
-foreach ($u in $app, $fix) {
+foreach ($u in $app, $fix, $authn, $finance) {
   if ($u -notmatch $pattern) { throw "ABORT: derived URL is not the approved $Profile database target" }
 }
 $env:TELVYN_E2E_PROFILE = $Profile
 $env:DATABASE_URL = $app
 $env:E2E_FIXTURE_DATABASE_URL = $fix
+$env:AUTHN_DATABASE_URL = $authn
+$env:FINANCE_DATABASE_URL = $finance
 $env:REDIS_URL = $redisUrl
 $code = 1
 try {
@@ -104,7 +117,7 @@ try {
     "e2e exit: $code"
   }
 } finally {
-  Remove-Item Env:TELVYN_E2E_PROFILE, Env:DATABASE_URL, Env:E2E_FIXTURE_DATABASE_URL, Env:REDIS_URL, Env:JWT_ACCESS_SECRET, Env:APP_ENCRYPTION_KEY, Env:COOKIE_SECURE -ErrorAction SilentlyContinue
+  Remove-Item Env:TELVYN_E2E_PROFILE, Env:DATABASE_URL, Env:E2E_FIXTURE_DATABASE_URL, Env:AUTHN_DATABASE_URL, Env:FINANCE_DATABASE_URL, Env:REDIS_URL, Env:JWT_ACCESS_SECRET, Env:APP_ENCRYPTION_KEY, Env:COOKIE_SECURE -ErrorAction SilentlyContinue
 }
 # Propagate the lane's real result (a refused or failed run must not exit 0).
 exit $code

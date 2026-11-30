@@ -102,12 +102,16 @@ BEGIN
    WHERE schemaname='public' AND tableowner='telvyn_ledger_fn';
   IF v <> 0 THEN RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn must not own tables'; END IF;
 
-  -- ---- 9. Function ACL: PUBLIC EXECUTE revoked; runtime EXECUTE present ----
+  -- ---- 9. Function ACL: PUBLIC EXECUTE revoked; only the financial identity
+  -- (and the schema owner for fixtures) may post (ADR-0023 TB-R2) ----
   IF has_function_privilege('public','billing.ledger_post(jsonb)','EXECUTE') THEN
     RAISE EXCEPTION 'DRIFT: PUBLIC must not have EXECUTE on billing.ledger_post';
   END IF;
-  IF NOT has_function_privilege('telvyn_app','billing.ledger_post(jsonb)','EXECUTE') THEN
-    RAISE EXCEPTION 'DRIFT: telvyn_app must have EXECUTE on billing.ledger_post';
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a
+   WHERE p.oid = 'billing.ledger_post(jsonb)'::regprocedure AND a.privilege_type='EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_ledger_fn,telvyn_migrator' THEN
+    RAISE EXCEPTION 'DRIFT: billing.ledger_post EXECUTE grantees changed (TB-R2): %', coalesce(v_txt,'<none>');
   END IF;
 
   -- ---- 10. Runtime role has NO direct DML/SELECT on the ledger tables -----
@@ -271,21 +275,34 @@ BEGIN
      AND NOT p.prosecdef AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
   IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: billing.step_up_grant_guard must be SECURITY INVOKER with hardened search_path'; END IF;
 
-  -- Runtime: SELECT + INSERT + UPDATE("consumedAt") only (owner decision G2).
-  IF NOT has_table_privilege('telvyn_app','public."StepUpGrant"','SELECT')
-     OR NOT has_table_privilege('telvyn_app','public."StepUpGrant"','INSERT') THEN
-    RAISE EXCEPTION 'DRIFT: telvyn_app must have SELECT and INSERT on StepUpGrant';
+  -- ADR-0023 TB-R5: the general runtime holds NOTHING; telvyn_authn issues
+  -- (SELECT + INSERT); telvyn_finance consumes (SELECT + UPDATE("consumedAt")).
+  IF has_any_column_privilege('telvyn_app','public."StepUpGrant"','SELECT')
+     OR has_any_column_privilege('telvyn_app','public."StepUpGrant"','INSERT')
+     OR has_any_column_privilege('telvyn_app','public."StepUpGrant"','UPDATE')
+     OR has_table_privilege('telvyn_app','public."StepUpGrant"','DELETE')
+     OR has_table_privilege('telvyn_app','public."StepUpGrant"','TRUNCATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app must hold NO privilege on StepUpGrant (TB-R5)';
   END IF;
-  FOR v_txt IN SELECT unnest(ARRAY['UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) LOOP
-    IF has_table_privilege('telvyn_app','public."StepUpGrant"',v_txt) THEN
-      RAISE EXCEPTION 'DRIFT: telvyn_app must NOT have table-level % on StepUpGrant', v_txt;
-    END IF;
-  END LOOP;
+  IF NOT has_table_privilege('telvyn_authn','public."StepUpGrant"','SELECT')
+     OR NOT has_table_privilege('telvyn_authn','public."StepUpGrant"','INSERT')
+     OR has_any_column_privilege('telvyn_authn','public."StepUpGrant"','UPDATE')
+     OR has_table_privilege('telvyn_authn','public."StepUpGrant"','DELETE')
+     OR has_table_privilege('telvyn_authn','public."StepUpGrant"','TRUNCATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_authn must have exactly SELECT + INSERT on StepUpGrant (TB-R5)';
+  END IF;
+  IF NOT has_table_privilege('telvyn_finance','public."StepUpGrant"','SELECT')
+     OR has_any_column_privilege('telvyn_finance','public."StepUpGrant"','INSERT')
+     OR has_table_privilege('telvyn_finance','public."StepUpGrant"','DELETE')
+     OR has_table_privilege('telvyn_finance','public."StepUpGrant"','TRUNCATE')
+     OR has_table_privilege('telvyn_finance','public."StepUpGrant"','UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_finance must have SELECT and column UPDATE only on StepUpGrant (TB-R5)';
+  END IF;
   SELECT count(*) INTO v FROM information_schema.column_privileges
-   WHERE table_schema='public' AND table_name='StepUpGrant' AND grantee='telvyn_app'
+   WHERE table_schema='public' AND table_name='StepUpGrant' AND grantee='telvyn_finance'
      AND privilege_type='UPDATE';
-  IF v <> 1 OR NOT has_column_privilege('telvyn_app','public."StepUpGrant"','consumedAt','UPDATE') THEN
-    RAISE EXCEPTION 'DRIFT: telvyn_app must have UPDATE on StepUpGrant."consumedAt" ONLY (found % column grants)', v;
+  IF v <> 1 OR NOT has_column_privilege('telvyn_finance','public."StepUpGrant"','consumedAt','UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_finance must have UPDATE on StepUpGrant."consumedAt" ONLY (found % column grants)', v;
   END IF;
   SELECT count(*) INTO v FROM information_schema.table_privileges
    WHERE table_schema='public' AND table_name='StepUpGrant' AND grantee='PUBLIC';
@@ -354,23 +371,25 @@ BEGIN
      AND NOT p.prosecdef AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
   IF v <> 2 THEN RAISE EXCEPTION 'DRIFT: financial audit functions must be SECURITY INVOKER with hardened search_path'; END IF;
 
-  -- Runtime: INSERT only (F6; S5 O7 revoked SELECT — no table or column SELECT);
-  -- no column grants; PUBLIC nothing.
-  IF NOT has_table_privilege('telvyn_app','public."FinancialAuditEvent"','INSERT') THEN
-    RAISE EXCEPTION 'DRIFT: telvyn_app must have INSERT on FinancialAuditEvent';
+  -- ADR-0023 TB-R6: the general runtime holds NOTHING; telvyn_finance has INSERT
+  -- only (no SELECT - S5 O7 - no UPDATE/DELETE/TRUNCATE, no column grants).
+  IF has_any_column_privilege('telvyn_app','public."FinancialAuditEvent"','SELECT')
+     OR has_any_column_privilege('telvyn_app','public."FinancialAuditEvent"','INSERT')
+     OR has_any_column_privilege('telvyn_app','public."FinancialAuditEvent"','UPDATE')
+     OR has_table_privilege('telvyn_app','public."FinancialAuditEvent"','DELETE')
+     OR has_table_privilege('telvyn_app','public."FinancialAuditEvent"','TRUNCATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app must hold NO privilege on FinancialAuditEvent (TB-R6)';
   END IF;
-  IF has_any_column_privilege('telvyn_app','public."FinancialAuditEvent"','SELECT') THEN
-    RAISE EXCEPTION 'DRIFT: telvyn_app must have NO SELECT (table or column) on FinancialAuditEvent (S5 O7)';
+  IF NOT has_table_privilege('telvyn_finance','public."FinancialAuditEvent"','INSERT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_finance must have INSERT on FinancialAuditEvent (TB-R6)';
   END IF;
-  FOR v_txt IN SELECT unnest(ARRAY['UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) LOOP
-    IF has_table_privilege('telvyn_app','public."FinancialAuditEvent"',v_txt) THEN
-      RAISE EXCEPTION 'DRIFT: telvyn_app must NOT have % on FinancialAuditEvent', v_txt;
-    END IF;
-  END LOOP;
-  SELECT count(*) INTO v FROM information_schema.column_privileges
-   WHERE table_schema='public' AND table_name='FinancialAuditEvent' AND grantee='telvyn_app'
-     AND privilege_type IN ('UPDATE','REFERENCES');
-  IF v <> 0 THEN RAISE EXCEPTION 'DRIFT: telvyn_app must have no column-level UPDATE/REFERENCES on FinancialAuditEvent'; END IF;
+  IF has_any_column_privilege('telvyn_finance','public."FinancialAuditEvent"','SELECT')
+     OR has_any_column_privilege('telvyn_finance','public."FinancialAuditEvent"','UPDATE')
+     OR has_table_privilege('telvyn_finance','public."FinancialAuditEvent"','DELETE')
+     OR has_table_privilege('telvyn_finance','public."FinancialAuditEvent"','TRUNCATE')
+     OR has_any_column_privilege('telvyn_authn','public."FinancialAuditEvent"','INSERT') THEN
+    RAISE EXCEPTION 'DRIFT: FinancialAuditEvent runtime privileges widened (TB-R6)';
+  END IF;
   SELECT count(*) INTO v FROM information_schema.table_privileges
    WHERE table_schema='public' AND table_name='FinancialAuditEvent' AND grantee='PUBLIC';
   IF v <> 0 THEN RAISE EXCEPTION 'DRIFT: PUBLIC must have no privilege on FinancialAuditEvent'; END IF;
@@ -569,12 +588,13 @@ BEGIN
     RAISE EXCEPTION 'DRIFT: billing_account_provision body lost an authority check or gained dynamic SQL';
   END IF;
 
-  -- Function ACLs: provision = {telvyn_ledger_fn owner, telvyn_app}; complete = owner only;
+  -- Function ACLs: provision = {telvyn_ledger_fn owner, telvyn_finance} (ADR-0023 TB-R2);
+  -- complete = owner only;
   -- no PUBLIC; ledger_account_open still has NO runtime EXECUTE.
   SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
     FROM pg_proc p, aclexplode(p.proacl) a
    WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type='EXECUTE';
-  IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+  IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_ledger_fn' THEN
     RAISE EXCEPTION 'DRIFT: billing_account_provision EXECUTE grantees changed: %', coalesce(v_txt,'<none>');
   END IF;
   SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',') INTO v_txt
@@ -718,11 +738,11 @@ BEGIN
     RAISE EXCEPTION 'DRIFT: billing_account_lock_ordered lost its id ordering or FOR UPDATE';
   END IF;
 
-  -- ACLs: transition = owner + telvyn_app; lock_ordered = owner + telvyn_migrator (E2E);
+  -- ACLs: transition = owner + telvyn_finance (ADR-0023 TB-R2); lock_ordered = owner + telvyn_migrator (E2E);
   -- complete / helpers = owner only; no PUBLIC anywhere.
   SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
     FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type='EXECUTE';
-  IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+  IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_ledger_fn' THEN
     RAISE EXCEPTION 'DRIFT: billing_account_transition EXECUTE grantees changed: %', coalesce(v_txt,'<none>');
   END IF;
   SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
@@ -905,8 +925,8 @@ BEGIN
 
   SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
     FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
-  IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
-    RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
+  IF v_txt IS DISTINCT FROM 'telvyn_ledger_fn' THEN
+    RAISE EXCEPTION 'DRIFT: % must be inert (owner-only EXECUTE, ADR-0023 TB-R7): %', v_sig, coalesce(v_txt, '<none>');
   END IF;
 
   -- S7 adds no runtime path around the function: still no lock primitive and no
@@ -918,3 +938,261 @@ END
 $$;
 
 \echo 'LEDGER_CONTEXT_DRIFT_OK: ledger_context_authorize security mode, authority checks, ACL and runtime boundary verified.'
+
+-- =============================================================================
+-- Financial trust boundary (Phase 13-3A; ADR-0023 TB-R1..TB-R12). The runtime
+-- identities, guard triggers, posting catalogue / authorization, the audit-required
+-- constraint trigger and the split grant model are raw SQL - this block is their
+-- drift authority.
+-- =============================================================================
+DO $$
+DECLARE
+  v int; v_txt text; v_sig text; r record;
+  v_auth_v2 text := 'billing.ledger_context_authorize(text,uuid,uuid,uuid,uuid)';
+  v_marker text;
+BEGIN
+  -- TB-R1: three restricted runtime LOGIN identities, no memberships either way.
+  FOR r IN SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolreplication, rolinherit
+             FROM pg_roles WHERE rolname IN ('telvyn_app','telvyn_authn','telvyn_finance') LOOP
+    IF NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolbypassrls
+       OR r.rolreplication OR r.rolinherit THEN
+      RAISE EXCEPTION 'DRIFT: runtime identity % has elevated or unexpected attributes (TB-R1)', r.rolname;
+    END IF;
+  END LOOP;
+  SELECT count(*) INTO v FROM pg_roles WHERE rolname IN ('telvyn_app','telvyn_authn','telvyn_finance');
+  IF v <> 3 THEN RAISE EXCEPTION 'DRIFT: expected 3 runtime identities, found % (TB-R1)', v; END IF;
+  IF EXISTS (SELECT 1 FROM pg_auth_members m
+               JOIN pg_roles c ON c.oid = m.member JOIN pg_roles p ON p.oid = m.roleid
+              WHERE c.rolname IN ('telvyn_app','telvyn_authn','telvyn_finance')
+                 OR p.rolname IN ('telvyn_app','telvyn_authn','telvyn_finance')) THEN
+    RAISE EXCEPTION 'DRIFT: a runtime identity holds or confers a role membership (TB-R1)';
+  END IF;
+  -- Runtime identities own nothing and cannot create in any schema.
+  IF EXISTS (SELECT 1 FROM pg_class WHERE pg_get_userbyid(relowner) IN ('telvyn_app','telvyn_authn','telvyn_finance'))
+     OR EXISTS (SELECT 1 FROM pg_proc WHERE pg_get_userbyid(proowner) IN ('telvyn_app','telvyn_authn','telvyn_finance')) THEN
+    RAISE EXCEPTION 'DRIFT: a runtime identity owns a relation or function (TB-R1)';
+  END IF;
+  FOR v_txt IN SELECT unnest(ARRAY['public','billing']) LOOP
+    IF has_schema_privilege('telvyn_app', v_txt, 'CREATE') OR has_schema_privilege('telvyn_authn', v_txt, 'CREATE')
+       OR has_schema_privilege('telvyn_finance', v_txt, 'CREATE') THEN
+      RAISE EXCEPTION 'DRIFT: a runtime identity has CREATE on schema % (TB-R1)', v_txt;
+    END IF;
+  END LOOP;
+
+  -- TB-R2: alternate-path inventory over every non-system schema. A runtime
+  -- identity may execute only (a) trigger functions - SECURITY INVOKER and not
+  -- callable outside a trigger - (b) the pure audit JSON validator, and (c) its
+  -- own allow-listed SECURITY DEFINER entry points:
+  --   telvyn_app     the five S8 read functions;
+  --   telvyn_authn   none;
+  --   telvyn_finance provision, transition, authorize v2, ledger_post.
+  FOR r IN
+    SELECT w.who, p.oid::regprocedure::text AS sig, p.prosecdef AS secdef,
+           (p.prorettype = 'trigger'::regtype) AS is_trigger
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace,
+           unnest(ARRAY['telvyn_app','telvyn_authn','telvyn_finance']) w(who)
+     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_%'
+       AND has_function_privilege(w.who, p.oid, 'EXECUTE')
+  LOOP
+    CONTINUE WHEN NOT r.secdef AND r.is_trigger;
+    CONTINUE WHEN NOT r.secdef AND r.sig = 'billing.financial_audit_json_ok(jsonb)';
+    CONTINUE WHEN r.secdef AND r.who = 'telvyn_app' AND r.sig IN (
+         'billing.billing_account_read_list(uuid,uuid,text,uuid,"BillingAccountStatus","Currency",uuid,integer)',
+         'billing.billing_account_read(uuid,uuid,text,uuid)',
+         'billing.billing_account_ledger_accounts_read(uuid,uuid,text,uuid)',
+         'billing.billing_account_transitions_read(uuid,uuid,text,uuid,uuid,integer)',
+         'billing.financial_audit_read(uuid,uuid,uuid,uuid,text,"FinancialAuditDecision",timestamp with time zone,timestamp with time zone,uuid,integer)');
+    CONTINUE WHEN r.secdef AND r.who = 'telvyn_finance' AND r.sig IN (
+         'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)',
+         'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)',
+         'billing.ledger_context_authorize(text,uuid,uuid,uuid,uuid)',
+         'billing.ledger_post(jsonb)');
+    RAISE EXCEPTION 'DRIFT: % may execute % (security definer: %) - not on its allow-list (TB-R2)', r.who, r.sig, r.secdef;
+  END LOOP;
+  -- ... and the finance allow-list is complete (no silent loss either).
+  SELECT count(*) INTO v FROM pg_proc p
+   WHERE p.oid IN ('billing.ledger_post(jsonb)'::regprocedure,
+                   'billing.ledger_context_authorize(text,uuid,uuid,uuid,uuid)'::regprocedure)
+     AND has_function_privilege('telvyn_finance', p.oid, 'EXECUTE');
+  IF v <> 2 THEN RAISE EXCEPTION 'DRIFT: telvyn_finance lost EXECUTE on ledger_post / authorize v2'; END IF;
+
+  -- TB-R3/R4/R5/R6: guard triggers present, enabled, BEFORE ROW, right events/args.
+  FOR r IN SELECT * FROM (VALUES
+      ('Permission',               'protected_authority_guard',          'protected_authority_guard',          28, ''),
+      ('RolePermission',           'protected_authority_guard',          'protected_authority_guard',          20, ''),
+      ('MembershipRole',           'protected_authority_guard',          'protected_authority_guard',          20, ''),
+      ('Role',                     'protected_authority_guard',          'protected_authority_guard',          16, ''),
+      ('Membership',               'protected_authority_guard',          'protected_authority_guard',          16, ''),
+      ('User',                     'user_mfa_state_guard',               'user_mfa_state_guard',               20, ''),
+      ('MfaRecoveryCode',          'mfa_recovery_code_writer_guard',     'trust_writer_guard',                 28, 'telvyn_authn'),
+      ('StepUpGrant',              'step_up_grant_issuer_guard',         'trust_writer_guard',                  4, 'telvyn_authn'),
+      ('StepUpGrant',              'step_up_grant_consumer_guard',       'trust_writer_guard',                 16, 'telvyn_finance'),
+      ('FinancialAuditEvent',      'financial_audit_event_writer_guard', 'trust_writer_guard',                  4, 'telvyn_finance'),
+      ('FinancialOperation',       'financial_operation_writer_guard',   'trust_writer_guard',                 28, ''),
+      ('LedgerPostingAuthorization','ledger_posting_authorization_guard','ledger_posting_authorization_guard', 28, '')
+    ) AS t(tbl, tg, fn, events, arg) LOOP
+    -- tgtype: ROW=1, BEFORE=2, INSERT=4, DELETE=8, UPDATE=16.
+    SELECT count(*) INTO v FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE t.tgrelid = format('public.%I', r.tbl)::regclass AND t.tgname = r.tg AND t.tgenabled = 'O'
+       AND n.nspname = 'billing' AND p.proname = r.fn
+       AND (t.tgtype & 3) = 3 AND (t.tgtype & 28) = r.events
+       AND coalesce(encode(t.tgargs, 'escape'), '') = CASE WHEN r.arg = '' THEN '' ELSE r.arg || '\000' END;
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: trigger %.% missing, disabled or changed', r.tbl, r.tg; END IF;
+  END LOOP;
+  SELECT count(*) INTO v FROM pg_trigger
+   WHERE tgrelid = 'public."LedgerPostingAuthorization"'::regclass
+     AND tgname = 'ledger_posting_authorization_no_truncate' AND tgenabled = 'O' AND (tgtype & 32) = 32;
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: LedgerPostingAuthorization no-truncate trigger missing'; END IF;
+
+  -- Guard functions: SECURITY INVOKER, hardened, no PUBLIC/runtime EXECUTE, and
+  -- they keep the identity / protected-key checks they exist for.
+  FOREACH v_txt IN ARRAY ARRAY['protected_authority_guard','user_mfa_state_guard','trust_writer_guard',
+                               'ledger_posting_authorization_guard'] LOOP
+    SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'billing' AND p.proname = v_txt AND NOT p.prosecdef AND p.proacl IS NOT NULL
+       AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig)
+       AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+       AND NOT has_function_privilege('telvyn_app', p.oid, 'EXECUTE')
+       AND NOT has_function_privilege('telvyn_authn', p.oid, 'EXECUTE')
+       AND NOT has_function_privilege('telvyn_finance', p.oid, 'EXECUTE');
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: billing.% must be SECURITY INVOKER, hardened, no PUBLIC/runtime EXECUTE', v_txt; END IF;
+  END LOOP;
+  SELECT prosrc INTO v_txt FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'billing' AND p.proname = 'protected_authority_guard';
+  IF v_txt NOT LIKE '%^billing\\.%' OR v_txt NOT LIKE '%relowner%' OR v_txt NOT LIKE '%current_user%'
+     OR v_txt NOT LIKE '%AZ001%' OR v_txt NOT LIKE '%AZ002%' OR v_txt NOT LIKE '%AZ003%'
+     OR v_txt NOT LIKE '%AZ004%' OR v_txt NOT LIKE '%AZ005%' THEN
+    RAISE EXCEPTION 'DRIFT: protected_authority_guard lost its owner / protected-key checks (TB-R3)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'billing' AND p.proname = 'user_mfa_state_guard';
+  IF v_txt NOT LIKE '%telvyn_authn%' OR v_txt NOT LIKE '%"mfaEnabled"%' OR v_txt NOT LIKE '%"mfaSecretEnc"%'
+     OR v_txt NOT LIKE '%"mfaLastTotpStep"%' OR v_txt NOT LIKE '%AZ010%' THEN
+    RAISE EXCEPTION 'DRIFT: user_mfa_state_guard lost an MFA column or identity check (TB-R4)';
+  END IF;
+
+  -- TB-R7: catalogue + LedgerPostingAuthorization: no PUBLIC / runtime table access.
+  FOREACH v_txt IN ARRAY ARRAY['FinancialOperation','LedgerPostingAuthorization'] LOOP
+    IF to_regclass(format('public.%I', v_txt)) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_txt; END IF;
+    FOR r IN SELECT unnest(ARRAY['public','telvyn_app','telvyn_authn','telvyn_finance']) AS who LOOP
+      IF has_any_column_privilege(r.who, format('public.%I', v_txt), 'SELECT')
+         OR has_any_column_privilege(r.who, format('public.%I', v_txt), 'INSERT')
+         OR has_any_column_privilege(r.who, format('public.%I', v_txt), 'UPDATE')
+         OR has_table_privilege(r.who, format('public.%I', v_txt), 'DELETE')
+         OR has_table_privilege(r.who, format('public.%I', v_txt), 'TRUNCATE') THEN
+        RAISE EXCEPTION 'DRIFT: % must hold no privilege on % (TB-R7/R8)', r.who, v_txt;
+      END IF;
+    END LOOP;
+  END LOOP;
+  -- The production catalogue is EMPTY. Only a database carrying an approved E2E
+  -- instance marker (ALTER DATABASE ... SET telvyn.e2e_instance, admin-set) may
+  -- hold schema-owner fixture rows, and only in the reserved e2e_fixture.* namespace.
+  SELECT count(*) INTO v FROM public."FinancialOperation" WHERE key NOT LIKE 'e2e\_fixture.%';
+  IF v <> 0 THEN RAISE EXCEPTION 'DRIFT: FinancialOperation holds % non-fixture row(s) - the catalogue must be empty until 13-3C (TB-R7)', v; END IF;
+  SELECT substring(c FROM '^telvyn\.e2e_instance=(.*)$') INTO v_marker
+    FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) c
+   WHERE d.datname = current_database() AND s.setrole = 0 AND c LIKE 'telvyn.e2e_instance=%';
+  SELECT count(*) INTO v FROM public."FinancialOperation";
+  IF v <> 0 AND v_marker IS NULL THEN
+    RAISE EXCEPTION 'DRIFT: FinancialOperation holds % fixture row(s) on a database with no E2E instance marker (TB-R7)', v;
+  END IF;
+  SELECT count(*) INTO v FROM pg_constraint
+   WHERE conrelid = 'public."FinancialOperation"'::regclass AND contype = 'c';
+  IF v < 4 THEN RAISE EXCEPTION 'DRIFT: FinancialOperation lost a CHECK constraint (found %)', v; END IF;
+  SELECT count(*) INTO v FROM pg_constraint
+   WHERE conrelid = 'public."LedgerPostingAuthorization"'::regclass AND contype = 'f'
+     AND confdeltype = 'r' AND confupdtype = 'r';
+  IF v < 6 THEN RAISE EXCEPTION 'DRIFT: LedgerPostingAuthorization lost a RESTRICT foreign key (found %)', v; END IF;
+
+  -- TB-R7: authorize v2 - SECURITY DEFINER, owner telvyn_ledger_fn, hardened,
+  -- catalogue-driven, records the authorization; EXECUTE = finance + owner only.
+  IF to_regprocedure(v_auth_v2) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_auth_v2; END IF;
+  SELECT count(*) INTO v FROM pg_proc p
+   WHERE p.oid = to_regprocedure(v_auth_v2) AND p.prosecdef AND p.provolatile = 'v'
+     AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+     AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, VOLATILE, owned by telvyn_ledger_fn, hardened', v_auth_v2; END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_auth_v2);
+  IF v_txt NOT LIKE '%"FinancialOperation"%' OR v_txt NOT LIKE '%LC007%'
+     OR v_txt NOT LIKE '%financial_read_actor_scope%'
+     OR v_txt NOT LIKE '%"consumedAt" = transaction_timestamp()%'
+     OR v_txt NOT LIKE '%billing_account_lock_ordered%'
+     OR v_txt NOT LIKE '%INSERT INTO public."LedgerPostingAuthorization"%' THEN
+    RAISE EXCEPTION 'DRIFT: ledger_context_authorize v2 lost a catalogue, authority, step-up, lock or authorization step';
+  END IF;
+  IF v_txt ILIKE '%EXECUTE %' OR v_txt LIKE '%ledger_post(%' THEN
+    RAISE EXCEPTION 'DRIFT: ledger_context_authorize v2 gained dynamic SQL or a posting call';
+  END IF;
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(v_auth_v2) AND a.privilege_type = 'EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_ledger_fn' THEN
+    RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_auth_v2, coalesce(v_txt, '<none>');
+  END IF;
+
+  -- TB-R9: ledger_post requires and consumes a same-transaction authorization.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.ledger_post(jsonb)'::regprocedure;
+  IF v_txt NOT LIKE '%LG040%' OR v_txt NOT LIKE '%authorizationId%' OR v_txt NOT LIKE '%pg_current_xact_id()%'
+     OR v_txt NOT LIKE '%"LedgerPostingAuthorization"%' OR v_txt NOT LIKE '%FOR UPDATE%' THEN
+    RAISE EXCEPTION 'DRIFT: ledger_post lost its posting-authorization check (TB-R9)';
+  END IF;
+
+  -- TB-R10: deferred audit-required constraint trigger on LedgerTransaction.
+  SELECT count(*) INTO v FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+   WHERE t.tgrelid = 'public."LedgerTransaction"'::regclass AND t.tgname = 'ledger_tx_audit_required'
+     AND t.tgenabled = 'O' AND t.tgconstraint <> 0 AND t.tgdeferrable AND t.tginitdeferred
+     AND (t.tgtype & 4) = 4 AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+     AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: ledger_tx_audit_required constraint trigger missing, not deferred or changed (TB-R10)'; END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'billing' AND p.proname = 'ledger_tx_audit_required';
+  IF v_txt NOT LIKE '%LG041%' OR v_txt NOT LIKE '%''ALLOWED''%' OR v_txt NOT LIKE '%"ledgerTransactionId"%' THEN
+    RAISE EXCEPTION 'DRIFT: ledger_tx_audit_required lost its ALLOWED-audit check (TB-R10)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'billing' AND p.proname = 'ledger_tx_audit_required'
+                AND (has_function_privilege('public', p.oid, 'EXECUTE')
+                     OR has_function_privilege('telvyn_app', p.oid, 'EXECUTE')
+                     OR has_function_privilege('telvyn_authn', p.oid, 'EXECUTE')
+                     OR has_function_privilege('telvyn_finance', p.oid, 'EXECUTE'))) THEN
+    RAISE EXCEPTION 'DRIFT: ledger_tx_audit_required must not be executable by PUBLIC or a runtime identity';
+  END IF;
+
+  -- TB-R4: MFA state - telvyn_authn writes exactly the MFA columns of User and
+  -- MfaRecoveryCode; telvyn_finance writes no User column.
+  SELECT string_agg(column_name, ',' ORDER BY column_name) INTO v_txt FROM information_schema.column_privileges
+   WHERE table_schema = 'public' AND table_name = 'User' AND grantee = 'telvyn_authn' AND privilege_type = 'UPDATE';
+  IF v_txt IS DISTINCT FROM 'mfaEnabled,mfaLastTotpStep,mfaSecretEnc,updatedAt'
+     OR has_table_privilege('telvyn_authn', 'public."User"', 'INSERT')
+     OR has_table_privilege('telvyn_authn', 'public."User"', 'DELETE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_authn User privileges changed (TB-R4): %', coalesce(v_txt, '<none>');
+  END IF;
+  IF has_any_column_privilege('telvyn_finance', 'public."User"', 'UPDATE')
+     OR has_any_column_privilege('telvyn_finance', 'public."User"', 'INSERT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_finance must not write User (TB-R4)';
+  END IF;
+  -- Neither trust identity writes authority tables.
+  FOR r IN SELECT w.who, t.tbl FROM unnest(ARRAY['telvyn_authn','telvyn_finance']) w(who),
+                  unnest(ARRAY['Permission','Role','RolePermission','MembershipRole','Membership','Session','RefreshToken']) t(tbl) LOOP
+    IF has_any_column_privilege(r.who, format('public.%I', r.tbl), 'INSERT')
+       OR has_any_column_privilege(r.who, format('public.%I', r.tbl), 'UPDATE')
+       OR has_table_privilege(r.who, format('public.%I', r.tbl), 'DELETE')
+       OR has_table_privilege(r.who, format('public.%I', r.tbl), 'TRUNCATE') THEN
+      RAISE EXCEPTION 'DRIFT: % must not write % (TB-R3)', r.who, r.tbl;
+    END IF;
+  END LOOP;
+  -- Neither trust identity touches ledger / billing tables directly.
+  FOR r IN SELECT w.who, t.tbl FROM unnest(ARRAY['telvyn_authn','telvyn_finance']) w(who),
+                  unnest(ARRAY['BillingAccount','BillingAccountTransition','LedgerAccount','LedgerTransaction',
+                               'LedgerLeg','IdempotencyKey']) t(tbl) LOOP
+    IF has_any_column_privilege(r.who, format('public.%I', r.tbl), 'SELECT')
+       OR has_any_column_privilege(r.who, format('public.%I', r.tbl), 'INSERT')
+       OR has_any_column_privilege(r.who, format('public.%I', r.tbl), 'UPDATE')
+       OR has_table_privilege(r.who, format('public.%I', r.tbl), 'DELETE') THEN
+      RAISE EXCEPTION 'DRIFT: % must hold no privilege on % (function-only)', r.who, r.tbl;
+    END IF;
+  END LOOP;
+END
+$$;
+
+\echo 'TRUST_BOUNDARY_DRIFT_OK: runtime identities, guard triggers, posting catalogue/authorization, audit-required trigger and split grants verified.'

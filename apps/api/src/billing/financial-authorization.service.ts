@@ -45,10 +45,14 @@ export interface MintedLedgerContext {
   mode: BillingMode;
   status: BillingAccountStatus;
   ledgerAccountIds: readonly string[];
+  /** 13-3A: the same-transaction LedgerPostingAuthorization (single use). */
+  authorizationId: string;
   auditEventId: string;
 }
 
 type AuthorizeRow = {
+  authorization_id: string;
+  permission: string;
   billing_account_id: string;
   tenant_id: string;
   currency: Currency;
@@ -72,13 +76,16 @@ function sqlstateOf(err: unknown): string | undefined {
  * The ONLY production module allowed to construct a TrustedLedgerContext
  * (architecture test + ESLint import restriction). It mints only inside the
  * caller's tracked, live interactive transaction and only after:
- *   1. the operation is in the validated catalog (production: empty → refused);
+ *   1. the operation is in the validated catalog (production: empty → refused)
+ *      AND in the database catalogue (FinancialOperation, 13-3A: empty);
  *   2. the server-derived actor scope and effective permission (S1: explicit,
  *      wildcard-excluded, MFA-effective) match the descriptor;
  *   3. a fresh single-use step-up grant for the operation is consumed in THIS
  *      transaction;
- *   4. billing.ledger_context_authorize re-verifies actor, permission, MFA, grant,
- *      scope and lifecycle in the database and locks the account (BA-07);
+ *   4. billing.ledger_context_authorize (v2, operation-keyed) re-verifies actor,
+ *      catalogue permission, MFA, grant, scope and lifecycle in the database,
+ *      locks the account (BA-07) and records a single-use posting authorization
+ *      bound to this database transaction (ADR-0023 TB-R8);
  *   5. the ALLOWED decision is written to the financial audit in the same
  *      transaction (it rolls back with the operation).
  * The context is bound to that transaction, BillingAccount, currency and its
@@ -86,9 +93,12 @@ function sqlstateOf(err: unknown): string | undefined {
  * A refusal records a DENIED event (own transaction) and throws
  * LedgerContextRefusedError; the caller's transaction must then roll back.
  *
- * Honest limit: in-process provenance does not defend against a compromised
- * runtime; a holder of the runtime database credential can call ledger_post
- * directly. Only DB privileges, structural constraints and future RLS do.
+ * Runs on the financial identity's transaction (telvyn_finance, ADR-0023). The
+ * general runtime role holds no EXECUTE on ledger_post or the authorize
+ * function, and ledger_post refuses without this transaction's authorization
+ * (LG040); a posting cannot commit without an ALLOWED audit event (LG041).
+ * In-process provenance still does not defend against a compromised process
+ * (ADR-0023 RR-1).
  */
 @Injectable()
 export class FinancialAuthorizationService {
@@ -166,12 +176,16 @@ export class FinancialAuthorizationService {
 
     const rows = await tx.$queryRaw<AuthorizeRow[]>`
       SELECT * FROM billing.ledger_context_authorize(
-        ${ctx.userId}::uuid, ${ctx.tenantId}::uuid, ${scope}, ${descriptor.permission}, ${descriptor.operation},
-        ${request.stepUpGrantId}::uuid, ${request.billingAccountId}::uuid,
-        ${[...descriptor.allowedStatuses]}::"BillingAccountStatus"[])`;
+        ${descriptor.operation}, ${ctx.userId}::uuid, ${ctx.tenantId}::uuid,
+        ${request.stepUpGrantId}::uuid, ${request.billingAccountId}::uuid)`;
     const row = rows[0];
     if (!row || row.billing_account_id !== request.billingAccountId) {
       throw new Error("ledger_context_authorize returned no matching row");
+    }
+    // The database catalogue is authoritative; a divergent in-process descriptor
+    // is a deployment defect, never a reason to proceed.
+    if (row.permission !== descriptor.permission || !descriptor.allowedStatuses.includes(row.status)) {
+      throw new Error("the database operation catalogue disagrees with the application catalogue");
     }
     const ledgerAccountIds = Object.freeze([...row.ledger_account_ids].sort());
 
@@ -188,6 +202,7 @@ export class FinancialAuthorizationService {
         currency: row.currency,
         accountStatus: row.status,
         ledgerAccountCount: ledgerAccountIds.length,
+        authorizationId: row.authorization_id,
       },
       idempotencyKey: request.idempotencyKey,
       correlationId: caller.correlationId ?? null,
@@ -197,6 +212,7 @@ export class FinancialAuthorizationService {
       owner: { kind: "tenant", tenantId: row.tenant_id },
       actorId: ctx.userId,
       operation: descriptor.operation,
+      authorizationId: row.authorization_id,
       binding: { tx, billingAccountId: row.billing_account_id, currency: row.currency, ledgerAccountIds },
     });
     return {
@@ -207,6 +223,7 @@ export class FinancialAuthorizationService {
       mode: row.mode,
       status: row.status,
       ledgerAccountIds,
+      authorizationId: row.authorization_id,
       auditEventId: audit.id,
     };
   }
