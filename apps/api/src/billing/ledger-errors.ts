@@ -1,7 +1,7 @@
 /**
  * Stable internal financial error contract (Phase 13-1D, §22).
  *
- * Maps raw database failures (ledger SQLSTATEs LG001..LG033, plus 23xxx / 42501 /
+ * Maps raw database failures (ledger SQLSTATEs LG001..LG041, plus 23xxx / 42501 /
  * 40001 / 40P01) and application-side money/validation failures to a typed,
  * discriminated hierarchy. These are INTERNAL errors — they carry no SQL,
  * credentials, parameters, or internal metadata, and they are NOT HttpExceptions
@@ -70,6 +70,10 @@ const SQLSTATE_KIND: Record<string, LedgerErrorKind> = {
   LG031: "INVALID_LEDGER_STRUCTURE",
   LG032: "INVALID_MONEY_INPUT",
   LG033: "INVALID_LEDGER_STRUCTURE",
+  // Phase 13-3A (ADR-0023 TB-R9/R10): missing/invalid same-transaction posting
+  // authorization; COMMIT without ALLOWED audit evidence.
+  LG040: "MISSING_AUTHORIZATION_CONTEXT",
+  LG041: "DEFERRED_INVARIANT",
   "42501": "DATABASE_PRIVILEGE",
   "40001": "CONCURRENCY",
   "40P01": "CONCURRENCY",
@@ -114,6 +118,7 @@ export function mapLedgerError(err: unknown): LedgerError {
   // Deferred COMMIT-time triggers (no meta.code): classify by message text.
   const text = textOf(e);
   if (/committed without a result transaction/i.test(text)) return new LedgerError("DEFERRED_INVARIANT", SAFE_MESSAGE.DEFERRED_INVARIANT);
+  if (/requires an ALLOWED financial audit event/i.test(text)) return new LedgerError("DEFERRED_INVARIANT", SAFE_MESSAGE.DEFERRED_INVARIANT, "LG041");
   if (/fewer than two non-zero legs|unbalanced/i.test(text)) return new LedgerError("INVALID_LEDGER_STRUCTURE", SAFE_MESSAGE.INVALID_LEDGER_STRUCTURE);
   if (/mixes currencies/i.test(text)) return new LedgerError("CURRENCY_MISMATCH", SAFE_MESSAGE.CURRENCY_MISMATCH);
   if (/crosses tenant ownership/i.test(text)) return new LedgerError("OWNERSHIP_MISMATCH", SAFE_MESSAGE.OWNERSHIP_MISMATCH);

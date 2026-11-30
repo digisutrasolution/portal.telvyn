@@ -893,6 +893,16 @@ Closure verification only — **no decision above changes**. Full record: `docs/
   amendment before 13-3 posting.
 - The full positive end-to-end posting test is a mandatory gate for the first approved 13-3 posting operation.
 
+## Phase 13-3A trust-boundary pointer (Amendment 10, 2026-11-30)
+
+The runtime-grant parts of 13-1 §C2, Amendment 5 (S1 G2, S2 F6 / S5 O7), S5/S6 runtime EXECUTE and
+Amendment 8 (S7 8-argument `ledger_context_authorize`) are **superseded by ADR-0023** (separate runtime
+identities `telvyn_app` / `telvyn_authn` / `telvyn_finance`; owner-only protected authority; database
+operation catalogue, empty in production; single-use same-transaction posting authorization (LG040);
+mandatory ALLOWED posting audit (LG041)). Every other decision in this ADR is unchanged. FIN-TRUST-001/002/003
+are remediated for credential compromise, with residual risks ADR-0023 RR-1..RR-5; evidence in
+`docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4A. Commercial activation remains NOT READY.
+
 ## Status rationale (now Accepted)
 
 This ADR records an **owner-approved product decision** (hybrid + the five

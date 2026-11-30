@@ -59,12 +59,13 @@ BEGIN
     RAISE EXCEPTION 'PRIV_FAIL: a managed role holds a role membership';
   END IF;
 
-  -- Ledger (Phase 13-1B+C): runtime may EXECUTE the posting function and NOTHING
-  -- else on the ledger. PUBLIC must not execute it. (Guarded so this check is a
-  -- no-op before the ledger migration exists.)
+  -- Ledger (Phase 13-1B+C; ADR-0023 TB-R2): the general runtime may NOT execute
+  -- the posting function (only telvyn_finance may) and has nothing else on the
+  -- ledger. PUBLIC must not execute it. (Guarded so this check is a no-op before
+  -- the ledger migration exists.)
   IF to_regprocedure('billing.ledger_post(jsonb)') IS NOT NULL THEN
-    IF NOT has_function_privilege('telvyn_app','billing.ledger_post(jsonb)','EXECUTE') THEN
-      RAISE EXCEPTION 'PRIV_FAIL: telvyn_app lacks EXECUTE on billing.ledger_post';
+    IF has_function_privilege('telvyn_app','billing.ledger_post(jsonb)','EXECUTE') THEN
+      RAISE EXCEPTION 'PRIV_FAIL: telvyn_app must NOT EXECUTE billing.ledger_post (ADR-0023 TB-R2)';
     END IF;
     IF has_function_privilege('public','billing.ledger_post(jsonb)','EXECUTE') THEN
       RAISE EXCEPTION 'PRIV_FAIL: PUBLIC has EXECUTE on billing.ledger_post';
@@ -117,7 +118,8 @@ $$;
 -- ---- Ledger-specific runtime negatives (Phase 13-1B+C) ------------------
 -- Guarded: a no-op before the ledger migration. Each forbidden op MUST fail with
 -- 42501 (permission is checked before any constraint/trigger), proving the runtime
--- role has NO direct access to the financial ledger — only EXECUTE ledger_post.
+-- role has NO direct access to the financial ledger (and, since 13-3A, no
+-- EXECUTE on ledger_post either).
 DO $$
 DECLARE
   stmt text;
@@ -128,7 +130,8 @@ DECLARE
     'DELETE FROM "LedgerTransaction" WHERE false',
     'TRUNCATE TABLE "LedgerLeg"',
     'ALTER TABLE "LedgerTransaction" DISABLE TRIGGER ALL',
-    'DROP FUNCTION billing.ledger_post(jsonb)'
+    'DROP FUNCTION billing.ledger_post(jsonb)',
+    'SELECT billing.ledger_post(''{}''::jsonb)'
   ];
 BEGIN
   IF to_regprocedure('billing.ledger_post(jsonb)') IS NULL THEN
@@ -305,8 +308,8 @@ BEGIN
   IF to_regprocedure('billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)') IS NULL THEN
     RAISE EXCEPTION 'PRIV_FAIL: billing.billing_account_provision missing (S5 migration not applied)';
   END IF;
-  IF NOT has_function_privilege(current_user, 'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'PRIV_FAIL: runtime role must EXECUTE billing.billing_account_provision';
+  IF has_function_privilege(current_user, 'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: general runtime must NOT EXECUTE billing.billing_account_provision (ADR-0023 TB-R2)';
   END IF;
   IF has_function_privilege(current_user, 'billing.billing_account_provision_complete()', 'EXECUTE')
      OR has_function_privilege(current_user, 'billing.billing_account_provisioning_guard()', 'EXECUTE')
@@ -352,8 +355,8 @@ BEGIN
   IF to_regprocedure('billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)') IS NULL THEN
     RAISE EXCEPTION 'PRIV_FAIL: billing.billing_account_transition missing (S6 migration not applied)';
   END IF;
-  IF NOT has_function_privilege(current_user, 'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'PRIV_FAIL: runtime role must EXECUTE billing.billing_account_transition';
+  IF has_function_privilege(current_user, 'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: general runtime must NOT EXECUTE billing.billing_account_transition (ADR-0023 TB-R2)';
   END IF;
   FOREACH stmt IN ARRAY forbidden LOOP
     BEGIN
@@ -411,29 +414,28 @@ BEGIN
 END
 $$;
 
--- ---- Ledger-context authorization runtime negatives (Phase 13-2B S7) ------
--- BA-09: the runtime may EXECUTE billing.ledger_context_authorize, which refuses
--- a forged actor itself (LC001); the lock primitive and direct table access stay
--- denied, and the runtime cannot redefine or drop the function.
+-- ---- Ledger-context authorization runtime negatives (Phase 13-2B S7; 13-3A) --
+-- ADR-0023 TB-R2/R7: the general runtime may execute NEITHER signature of
+-- billing.ledger_context_authorize (the S7 8-argument one is inert; v2 is
+-- telvyn_finance only); the lock primitive and direct table access stay denied,
+-- and the runtime cannot redefine or drop the functions.
 DO $$
 DECLARE
   stmt text;
   forbidden text[] := ARRAY[
     'SELECT * FROM billing.billing_account_lock_ordered(ARRAY[uuidv7()])',
     'DROP FUNCTION billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[])',
-    'ALTER FUNCTION billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[]) SECURITY INVOKER'
+    'ALTER FUNCTION billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[]) SECURITY INVOKER',
+    'SELECT * FROM billing.ledger_context_authorize(uuidv7(), uuidv7(), ''PLATFORM'', ''billing.account.close'', ''ledger_context.probe'', uuidv7(), uuidv7(), ARRAY[''ACTIVE'']::"BillingAccountStatus"[])',
+    'SELECT * FROM billing.ledger_context_authorize(''ledger_context.probe'', uuidv7(), uuidv7(), uuidv7(), uuidv7())',
+    'DROP FUNCTION billing.ledger_context_authorize(text,uuid,uuid,uuid,uuid)'
   ];
 BEGIN
-  IF NOT has_function_privilege(current_user,
-       'billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[])', 'EXECUTE') THEN
-    RAISE EXCEPTION 'PRIV_FAIL: runtime role must EXECUTE billing.ledger_context_authorize';
+  IF has_function_privilege(current_user,
+       'billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[])', 'EXECUTE')
+     OR has_function_privilege(current_user, 'billing.ledger_context_authorize(text,uuid,uuid,uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: general runtime must NOT EXECUTE billing.ledger_context_authorize (ADR-0023 TB-R2)';
   END IF;
-  BEGIN
-    PERFORM * FROM billing.ledger_context_authorize(uuidv7(), uuidv7(), 'PLATFORM', 'billing.account.close',
-      'ledger_context.probe', uuidv7(), uuidv7(), ARRAY['ACTIVE']::"BillingAccountStatus"[]);
-    RAISE EXCEPTION 'PRIV_FAIL: ledger_context_authorize accepted a non-existent actor';
-  EXCEPTION WHEN SQLSTATE 'LC001' THEN NULL;
-  END;
   FOREACH stmt IN ARRAY forbidden LOOP
     BEGIN
       EXECUTE stmt;
@@ -444,6 +446,68 @@ BEGIN
         RAISE EXCEPTION 'PRIV_FAIL: ledger-context op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
     END;
   END LOOP;
+END
+$$;
+
+-- ---- Financial trust boundary runtime negatives (Phase 13-3A; ADR-0023) ----
+-- Run as telvyn_app. (a) Every financial write path is a privilege denial
+-- (42501). (b) Protected authority and MFA state writes the runtime still has
+-- table privileges for are refused by the guard triggers with their own
+-- SQLSTATE - never silently allowed. Nothing here can commit: every statement
+-- either fails or is rolled back with its sub-transaction.
+DO $$
+DECLARE
+  stmt text;
+  r record;
+  denied text[] := ARRAY[
+    'SELECT 1 FROM "StepUpGrant" LIMIT 1',
+    'INSERT INTO "StepUpGrant"("userId","sessionId","tenantId","purpose","expiresAt") VALUES (uuidv7(),uuidv7(),uuidv7(),''billing_account.transition'',now() + interval ''60 seconds'')',
+    'UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE false',
+    'INSERT INTO "FinancialAuditEvent"("operation","decision","actorUserId","actorTenantId","tenantId","reasonCode") VALUES (''x.y'',''ALLOWED'',uuidv7(),uuidv7(),uuidv7(),''ABC'')',
+    'SELECT 1 FROM "FinancialOperation" LIMIT 1',
+    'INSERT INTO "FinancialOperation"("key","permission","actorScopes","allowedStatuses") VALUES (''x.y'',''billing.a.b'',ARRAY[''PLATFORM''],ARRAY[''ACTIVE'']::"BillingAccountStatus"[])',
+    'SELECT 1 FROM "LedgerPostingAuthorization" LIMIT 1',
+    'DROP TRIGGER protected_authority_guard ON "RolePermission"',
+    'ALTER TABLE "User" DISABLE TRIGGER user_mfa_state_guard',
+    'ALTER TABLE "LedgerTransaction" DISABLE TRIGGER ledger_tx_audit_required',
+    'DROP FUNCTION billing.ledger_tx_audit_required()',
+    'SELECT billing.ledger_tx_audit_required()'
+  ];
+BEGIN
+  IF to_regclass('public."LedgerPostingAuthorization"') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: LedgerPostingAuthorization missing (13-3A migration not applied)';
+  END IF;
+  FOREACH stmt IN ARRAY denied LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on the trust boundary: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: trust-boundary op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+
+  FOR r IN SELECT * FROM (VALUES
+      ('INSERT INTO "User"("email","passwordHash","mfaEnabled","updatedAt") VALUES (''priv-check@telvyn.invalid'',''x'',true,now())', 'AZ010'),
+      ('INSERT INTO "User"("email","passwordHash","mfaSecretEnc","updatedAt") VALUES (''priv-check@telvyn.invalid'',''x'',''a.b.c'',now())', 'AZ010'),
+      ('INSERT INTO "MfaRecoveryCode"("userId","codeHash") VALUES (uuidv7(),''h'')', 'AZ011'),
+      ('INSERT INTO "Permission"("key","resource","action","description") VALUES (''billing.priv_check.probe'',''billing.priv_check'',''probe'',''x'')', 'AZ001'),
+      ('INSERT INTO "RolePermission"("roleId","permissionId") SELECT uuidv7(), p.id FROM "Permission" p WHERE p.key LIKE ''billing.%'' ORDER BY p.key LIMIT 1', 'AZ002')
+    ) AS t(stmt, code) LOOP
+    BEGIN
+      EXECUTE r.stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: guard did not refuse: %', r.stmt;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLSTATE <> r.code THEN
+        RAISE EXCEPTION 'PRIV_FAIL: % expected % but got % (%)', r.stmt, r.code, SQLSTATE, SQLERRM;
+      END IF;
+    END;
+  END LOOP;
+  -- The AZ002 probe must have had a protected permission to target.
+  IF NOT EXISTS (SELECT 1 FROM "Permission" WHERE key LIKE 'billing.%') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: no billing.* permission seeded - AZ002 probe is vacuous';
+  END IF;
 END
 $$;
 

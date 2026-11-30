@@ -201,8 +201,28 @@ S7 suite 21/21; full guarded E2E **attempt 1 aborted by the run lease ("lease LO
 3 skipped (skips by design, X-R08); API unit 54 files / 690; web 39 / 257; workspace typecheck, lint and
 production build. Correction: the S7 unit count (686) was taken before the S7 E2E file existed;
 `e2e-safety-static.unit.test.ts` adds a guard test per E2E file, so the S7 commit has 688.
-**NEXT (owner-gated, not started):** owner review of the FIN-TRUST remediation architecture and the Phase 13-3
-plan (`FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4 / §7); no 13-3 work without separate authorization.
+**Phase 13-3A — financial trust-boundary remediation (2026-11-30, ADR-0023; ADR-0022 Amendment 10):** executed
+under the owner's 13-3A authorization; NOT deployed. FIN-TRUST-001/002/003 **remediated for credential
+compromise** (three runtime identities `telvyn_app` / `telvyn_authn` / `telvyn_finance`; owner-only protected
+authority; empty database operation catalogue; single-use same-transaction posting authorization `LG040`;
+mandatory posting audit `LG041`); **not** for a compromised API process (TB-RR-1 — owner decision on process
+isolation required before commercial activation). Per-finding record: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4A.
+Production catalogue empty; no funding, payment, refund, posting operation or wallet activation.
+13-3A evidence (EXECUTED 2026-11-30 on `verify-clean`, exit 0 unless stated): migrations `20261130190000` +
+`20261130190100` applied after `trust-roles-bootstrap.sql`; 27/27 applied, both new checksums equal the committed
+files; all 10 drift blocks incl. `TRUST_BOUNDARY_DRIFT_OK`; `PRIV_CHECK_OK`; `prisma validate`; API typecheck +
+lint; API unit 54 files / 699 tests; full guarded E2E **attempt 1 (pre-rework inventory) aborted by the run
+lease ("lease LOST", QA-LEASE-001 recurrence) with failures in not-yet-converted suites; attempt 2: 1 failed /
+477 passed / 3 skipped — a test defect (the `SET ROLE` probe targeted each identity itself; a direct psql
+probe confirmed every cross-role `SET ROLE` is refused and no telvyn role has a membership), fixed; attempt 3:
+38 files passed / 3 skipped, 478 tests passed / 3 skipped, no lease abort** — incl. trust-boundary 22,
+financial-authorization 24, financial-authz-foundation 22, financial-audit-foundation 22, ledger-foundation 48,
+ledger-posting 12, ledger-posting-concurrency 12, lifecycle 24, provisioning 32, financial-read 31, auth 12,
+authz 15; workspace typecheck, lint and production build; web 39 files / 257 tests. Skips by design (X-R08).
+**NEXT (owner-gated, not started):** 13-3B maker-checker governance for financial-key assignment (OSF-GOV-001);
+TB-RR-1 decision; then 13-3C counterparty treatment + first catalogued operation. No 13-3B work without separate
+authorization. Open gates preserved: X-R06, SEC-RLS-001, SEC-DEP-001, QA-LEASE-001, OPS-READ-001/-002,
+OPS-POOL-001 (now three pools), LIFECYCLE-POLICY-001, CLOSE-OBL-001, POL-REFUND-001, CI-NODE20, ENV-CHK-001, M-R02.
 **SEC-DEP-001 (mandatory before commercial Beta):** CI dependency audit reports 44 advisories (4 critical,
 18 high); unresolved exploitable critical/high production vulnerabilities block commercial deployment.
 **CI maintenance (separate, not S1):** CI #58 shows a GitHub Actions Node.js 20 deprecation warning

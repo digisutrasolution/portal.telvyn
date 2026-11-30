@@ -7,6 +7,9 @@ import { type LedgerPostInput, createTrustedLedgerContext, ledgerContextBinding 
 import { runInTrackedTransaction } from "@/infra/tracked-transaction";
 import { LedgerPostingService } from "./ledger-posting.service";
 
+/** 13-3A: a syntactically valid posting-authorization id (unit tests never reach the database). */
+const TEST_AUTHORIZATION_ID = "01930000-0000-7000-8000-00000000a001";
+
 const A1 = "01a21242-0000-7000-8000-00000000a001";
 const A2 = "01a21242-0000-7000-8000-00000000a002";
 const TENANT = "01a21242-0000-7000-8000-0000000d0001";
@@ -60,7 +63,7 @@ describe("LedgerPostingService — trusted context establishes GUCs (not the cal
   it("platform context → is_platform=on, empty tenant + actor; payload ownerTenantId null", async () => {
     let seen: Record<string, unknown> = {};
     const { svc, calls } = serviceWith(async (p) => { seen = p as Record<string, unknown>; return [{ id: TXID }]; });
-    const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+    const ctx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" });
     const r = await svc.post(ctx, input());
     expect(r).toEqual({ transactionId: TXID, committed: true });
     expect(gucValue(calls, "app.tenant_id")).toBe("");
@@ -76,7 +79,7 @@ describe("LedgerPostingService — trusted context establishes GUCs (not the cal
   it("tenant context → tenant_id + actor set, is_platform=off; payload owner/actor from context", async () => {
     let seen: Record<string, unknown> = {};
     const { svc, calls } = serviceWith(async (p) => { seen = p as Record<string, unknown>; return [{ id: TXID }]; });
-    const ctx = createTrustedLedgerContext({ owner: { kind: "tenant", tenantId: TENANT }, actorId: ACTOR, operation: "adjust" });
+    const ctx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "tenant", tenantId: TENANT }, actorId: ACTOR, operation: "adjust" });
     await svc.post(ctx, input());
     expect(gucValue(calls, "app.tenant_id")).toBe(TENANT);
     expect(gucValue(calls, "app.is_platform")).toBe("off");
@@ -88,7 +91,7 @@ describe("LedgerPostingService — trusted context establishes GUCs (not the cal
 
   it("all three GUCs are always set explicitly (no inherited context)", async () => {
     const { svc, calls } = serviceWith(async () => [{ id: TXID }]);
-    await svc.post(createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" }), input());
+    await svc.post(createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" }), input());
     expect(calls.filter((c) => c.sql.includes("set_config")).length).toBe(3);
   });
 });
@@ -101,13 +104,15 @@ describe("LedgerPostingService — SQLSTATE → typed error mapping", () => {
     ["LG020", "IDEMPOTENCY_CONFLICT"],
     ["LG030", "MISSING_AUTHORIZATION_CONTEXT"],
     ["LG032", "INVALID_MONEY_INPUT"],
+    ["LG040", "MISSING_AUTHORIZATION_CONTEXT"], // 13-3A: no same-transaction posting authorization
+    ["LG041", "DEFERRED_INVARIANT"], // 13-3A: no ALLOWED audit evidence at commit
     ["42501", "DATABASE_PRIVILEGE"],
     ["40001", "CONCURRENCY"],
   ];
   for (const [sqlstate, kind] of cases) {
     it(`maps ${sqlstate} → ${kind} and does not return a transaction id`, async () => {
       const { svc } = serviceWith(async () => { throw { code: "P2010", meta: { code: sqlstate, message: `x ${sqlstate}` } }; });
-      const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+      const ctx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" });
       // A context is single-use (S7): one attempt, both assertions on its error.
       const err = await svc.post(ctx, input()).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(LedgerError);
@@ -116,7 +121,7 @@ describe("LedgerPostingService — SQLSTATE → typed error mapping", () => {
   }
   it("maps an unknown error to UNKNOWN without leaking it", async () => {
     const { svc } = serviceWith(async () => { throw new Error("connection reset: host=secret pw=secret"); });
-    const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+    const ctx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" });
     await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "UNKNOWN", message: "unexpected ledger failure" });
   });
 
@@ -128,7 +133,7 @@ describe("LedgerPostingService — SQLSTATE → typed error mapping", () => {
     const { svc } = serviceWith(async () => {
       throw { message: "Error querying the database: ERROR: idempotency key 01.. committed without a result transaction" };
     });
-    const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+    const ctx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" });
     await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "DEFERRED_INVARIANT" });
   });
 });
@@ -143,7 +148,7 @@ describe("LedgerPostingService — single-use and bound contexts (S7, ADR-0022 B
     return { svc: new LedgerPostingService(prisma), prisma, tx, calls };
   }
   const bound = (tx: object, ids: string[] = [A1, A2], currency: Currency = Currency.USD) =>
-    createTrustedLedgerContext({
+    createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, 
       owner: { kind: "tenant", tenantId: TENANT },
       actorId: ACTOR,
       operation: "test.op",
@@ -152,7 +157,7 @@ describe("LedgerPostingService — single-use and bound contexts (S7, ADR-0022 B
 
   it("a context posts once; the second use is refused before any database call", async () => {
     const { svc, calls } = serviceWith(async () => [{ id: TXID }]);
-    const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+    const ctx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" });
     await svc.post(ctx, input());
     const before = calls.length;
     await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
@@ -161,7 +166,7 @@ describe("LedgerPostingService — single-use and bound contexts (S7, ADR-0022 B
 
   it("a failed attempt still consumes the context (no retry with the same capability)", async () => {
     const { svc } = serviceWith(async () => { throw { code: "P2010", meta: { code: "40001" } }; });
-    const ctx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
+    const ctx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" });
     await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "CONCURRENCY" });
     await expect(svc.post(ctx, input())).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
   });
@@ -225,10 +230,10 @@ describe("LedgerPostingService — single-use and bound contexts (S7, ADR-0022 B
 
   it("an incomplete binding is rejected at construction", () => {
     expect(() =>
-      createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "x.op", binding: { tx: {}, billingAccountId: BA, currency: Currency.USD, ledgerAccountIds: [] } }),
+      createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "x.op", binding: { tx: {}, billingAccountId: BA, currency: Currency.USD, ledgerAccountIds: [] } }),
     ).toThrow(LedgerError);
     expect(() =>
-      createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "x.op", binding: { tx: {}, billingAccountId: "nope", currency: Currency.USD, ledgerAccountIds: [A1] } }),
+      createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "x.op", binding: { tx: {}, billingAccountId: "nope", currency: Currency.USD, ledgerAccountIds: [A1] } }),
     ).toThrow(LedgerError);
   });
 });

@@ -13,7 +13,8 @@
  *   Gate B (POST-connection identity): after Gate A passes, read-only probes
  *   connect and verify the server actually answering is the marked disposable
  *   test instance: current_database(), current_user, restricted runtime-role
- *   attributes, fixture role, PostgreSQL major version, both connections on
+ *   attributes (application, authentication-trust and financial identities -
+ *   Phase 13-3A, ADR-0023), fixture role, PostgreSQL major version, both connections on
  *   the same server, all repository migrations applied, the per-database test
  *   instance marker, and the Redis instance marker + logical DB. Gate B is
  *   necessarily post-connection: markers live on the server, so verifying them
@@ -57,6 +58,10 @@ interface PgExpectation {
   database: string;
   appUser: string;
   fixtureUser: string;
+  /** Phase 13-3A (ADR-0023 TB-R1): MFA state + step-up issuance identity. */
+  authnUser: string;
+  /** Phase 13-3A (ADR-0023 TB-R1): financial execution identity. */
+  financeUser: string;
 }
 interface RedisExpectation {
   hosts: readonly string[];
@@ -84,10 +89,17 @@ export const DB_MARKER_SETTING = "telvyn.e2e_instance";
 export const REDIS_MARKER_KEY = "telvyn:e2e:instance-marker";
 export const MIN_SERVER_VERSION_NUM = 180000;
 
+const RUNTIME_USERS = {
+  appUser: "telvyn_app",
+  fixtureUser: "telvyn_migrator",
+  authnUser: "telvyn_authn",
+  financeUser: "telvyn_finance",
+} as const;
+
 export const E2E_PROFILES: Readonly<Record<E2eProfileName, E2eProfile>> = {
   "local-isolated": {
     name: "local-isolated",
-    pg: { hosts: ["127.0.0.1"], port: 5434, database: "telvyn_ledger_e2e", appUser: "telvyn_app", fixtureUser: "telvyn_migrator" },
+    pg: { hosts: ["127.0.0.1"], port: 5434, database: "telvyn_ledger_e2e", ...RUNTIME_USERS },
     redis: { hosts: ["127.0.0.1"], port: 6381, db: 0 },
     dbMarker: "telvyn-e2e/local-isolated",
     redisMarker: "telvyn-e2e/local-isolated",
@@ -98,7 +110,7 @@ export const E2E_PROFILES: Readonly<Record<E2eProfileName, E2eProfile>> = {
   // Exact targets only — no host/port/database override exists.
   "local-verify": {
     name: "local-verify",
-    pg: { hosts: ["127.0.0.1"], port: 5435, database: "telvyn_safety_verify", appUser: "telvyn_app", fixtureUser: "telvyn_migrator" },
+    pg: { hosts: ["127.0.0.1"], port: 5435, database: "telvyn_safety_verify", ...RUNTIME_USERS },
     redis: { hosts: ["127.0.0.1"], port: 6382, db: 0 },
     dbMarker: "telvyn-inc-db-001b-local-verify",
     redisMarker: "telvyn-inc-db-001b-local-verify",
@@ -109,7 +121,7 @@ export const E2E_PROFILES: Readonly<Record<E2eProfileName, E2eProfile>> = {
   // database. Exact targets only — no host/port/database override exists.
   "verify-clean": {
     name: "verify-clean",
-    pg: { hosts: ["127.0.0.1"], port: 5436, database: "telvyn_clean_verify", appUser: "telvyn_app", fixtureUser: "telvyn_migrator" },
+    pg: { hosts: ["127.0.0.1"], port: 5436, database: "telvyn_clean_verify", ...RUNTIME_USERS },
     redis: { hosts: ["127.0.0.1"], port: 6383, db: 0 },
     dbMarker: "telvyn-verify-clean",
     redisMarker: "telvyn-verify-clean",
@@ -117,7 +129,7 @@ export const E2E_PROFILES: Readonly<Record<E2eProfileName, E2eProfile>> = {
   },
   "ci-ephemeral": {
     name: "ci-ephemeral",
-    pg: { hosts: ["localhost", "127.0.0.1"], port: 55432, database: "telvyn", appUser: "telvyn_app", fixtureUser: "telvyn_migrator" },
+    pg: { hosts: ["localhost", "127.0.0.1"], port: 55432, database: "telvyn", ...RUNTIME_USERS },
     redis: { hosts: ["localhost", "127.0.0.1"], port: 56379, db: 0 },
     dbMarker: "telvyn-e2e/ci-ephemeral",
     redisMarker: "telvyn-e2e/ci-ephemeral",
@@ -160,6 +172,8 @@ export interface GateAResult {
   profile: E2eProfile;
   app: PgTarget;
   fixture: PgTarget;
+  authn: PgTarget;
+  finance: PgTarget;
   redis: RedisTarget;
   /** Credential-free identity of the validated targets (stable across processes). */
   fingerprint: string;
@@ -224,13 +238,15 @@ function parseRedis(raw: string | undefined, exp: RedisExpectation): RedisTarget
   return { host, port, db };
 }
 
-export function fingerprintOf(profile: E2eProfileName, app: PgTarget, fixture: PgTarget, redis: RedisTarget): string {
-  const id = [
-    profile,
-    `${app.host}:${app.port}/${app.database}@${app.user}`,
-    `${fixture.host}:${fixture.port}/${fixture.database}@${fixture.user}`,
-    `${redis.host}:${redis.port}/${redis.db}`,
-  ].join("|");
+export function fingerprintOf(
+  profile: E2eProfileName,
+  app: PgTarget,
+  fixture: PgTarget,
+  redis: RedisTarget,
+  trust: readonly PgTarget[] = [],
+): string {
+  const pgId = (t: PgTarget) => `${t.host}:${t.port}/${t.database}@${t.user}`;
+  const id = [profile, pgId(app), pgId(fixture), `${redis.host}:${redis.port}/${redis.db}`, ...trust.map(pgId)].join("|");
   return createHash("sha256").update(id).digest("hex");
 }
 
@@ -249,8 +265,16 @@ export function validateGateA(env: Env): GateAResult {
   const app = parsePg("DATABASE_URL", env.DATABASE_URL, profile.pg, profile.pg.appUser);
   const fixture = parsePg("E2E_FIXTURE_DATABASE_URL", env.E2E_FIXTURE_DATABASE_URL, profile.pg, profile.pg.fixtureUser);
   if (app.host !== fixture.host) failA("SPLIT_TARGET", "DATABASE_URL and E2E_FIXTURE_DATABASE_URL must name the same host.");
+  // Phase 13-3A (ADR-0023 TB-R1): the application process also opens the
+  // authentication-trust and financial identities; both are validated exactly
+  // like the runtime URL (same profile target, their own expected role).
+  const authn = parsePg("AUTHN_DATABASE_URL", env.AUTHN_DATABASE_URL, profile.pg, profile.pg.authnUser);
+  const finance = parsePg("FINANCE_DATABASE_URL", env.FINANCE_DATABASE_URL, profile.pg, profile.pg.financeUser);
+  if (authn.host !== app.host || finance.host !== app.host) {
+    failA("SPLIT_TARGET", "AUTHN_DATABASE_URL and FINANCE_DATABASE_URL must name the same host as DATABASE_URL.");
+  }
   const redis = parseRedis(env.REDIS_URL, profile.redis);
-  return { profile, app, fixture, redis, fingerprint: fingerprintOf(profile.name, app, fixture, redis) };
+  return { profile, app, fixture, authn, finance, redis, fingerprint: fingerprintOf(profile.name, app, fixture, redis, [authn, finance]) };
 }
 
 // ---------------------------------------------------------------- Gate B ----
@@ -292,6 +316,8 @@ export interface RedisIdentity {
 export interface GateBProbes {
   appIdentity(): Promise<PgIdentityRow>;
   fixtureIdentity(): Promise<PgIdentityRow>;
+  authnIdentity(): Promise<PgIdentityRow>;
+  financeIdentity(): Promise<PgIdentityRow>;
   migrationState(): Promise<MigrationState>;
   redisIdentity(): Promise<RedisIdentity>;
 }
@@ -342,10 +368,14 @@ export async function verifyGateB(a: GateAResult, probes: GateBProbes, expectedM
   const p = a.profile;
   const app = await probe("application database", () => probes.appIdentity());
   const fix = await probe("fixture database", () => probes.fixtureIdentity());
+  const authn = await probe("authentication-trust database", () => probes.authnIdentity());
+  const finance = await probe("financial database", () => probes.financeIdentity());
 
   for (const [label, row, user] of [
     ["application", app, p.pg.appUser],
     ["fixture", fix, p.pg.fixtureUser],
+    ["authentication-trust", authn, p.pg.authnUser],
+    ["financial", finance, p.pg.financeUser],
   ] as const) {
     if (row.database !== p.pg.database) failB("WRONG_DATABASE", `${label} connection reports an unexpected current_database().`);
     if (row.user !== user) failB("WRONG_ROLE", `${label} connection reports an unexpected current_user.`);
@@ -362,11 +392,19 @@ export async function verifyGateB(a: GateAResult, probes: GateBProbes, expectedM
     if (row.ownerMember) failB("MARKER_WRITABLE_BY_TEST_ROLE", `${label} role is a member of the database owner role, which could write the marker; refusing.`);
     if (row.isSuperuser) failB("PRIVILEGED_ROLE", `${label} role is a superuser.`);
   }
-  if (app.postmasterStart !== fix.postmasterStart || app.serverPort !== fix.serverPort) {
-    failB("SPLIT_SERVER", "application and fixture connections reached different servers.");
+  for (const other of [fix, authn, finance]) {
+    if (app.postmasterStart !== other.postmasterStart || app.serverPort !== other.serverPort) {
+      failB("SPLIT_SERVER", "application, fixture and trust connections reached different servers.");
+    }
   }
-  if (app.canCreateRole || app.canCreateDb || app.bypassRls || app.canCreateInDatabase || app.memberOfPrivileged) {
-    failB("RUNTIME_ROLE_NOT_RESTRICTED", "the runtime role holds privileges the restricted telvyn_app must not have.");
+  for (const [label, row] of [
+    ["application", app],
+    ["authentication-trust", authn],
+    ["financial", finance],
+  ] as const) {
+    if (row.canCreateRole || row.canCreateDb || row.bypassRls || row.canCreateInDatabase || row.memberOfPrivileged) {
+      failB("RUNTIME_ROLE_NOT_RESTRICTED", `the ${label} runtime role holds privileges a restricted runtime identity must not have.`);
+    }
   }
 
   const mig = await probe("migration state", () => probes.migrationState());

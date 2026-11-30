@@ -12,7 +12,7 @@ import type { Currency } from "@prisma/client";
 import type { RequestContext } from "@/common/request-context";
 import type { TenantContext } from "@/authz/tenant-context";
 import { AuditService } from "@/authz/audit.service";
-import { PrismaService } from "@/infra/prisma.service";
+import { FinancePrismaService } from "@/infra/trust-prisma.service";
 import { runInTrackedTransaction } from "@/infra/tracked-transaction";
 import { StepUpError, StepUpService } from "@/auth/step-up.service";
 import { FinancialAuditDenialRecorder, FinancialAuditWriter } from "./financial-audit.writer";
@@ -132,7 +132,7 @@ export class BillingAccountProvisioningService {
   private readonly logger = new Logger("BillingAccountProvisioning");
 
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly prisma: FinancePrismaService,
     private readonly stepUp: StepUpService,
     private readonly writer: FinancialAuditWriter,
     private readonly denials: FinancialAuditDenialRecorder,

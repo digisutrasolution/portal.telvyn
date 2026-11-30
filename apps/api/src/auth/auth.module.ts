@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { JwtModule } from "@nestjs/jwt";
 import { loadEnv } from "@/config/env";
 import { PrismaService } from "@/infra/prisma.service";
+import { AuthnPrismaService } from "@/infra/trust-prisma.service";
 import { RedisService } from "@/infra/redis.service";
 import { AuthController } from "./auth.controller";
 import { AuthService } from "./auth.service";
@@ -25,6 +26,8 @@ import { StepUpController } from "./step-up.controller";
   controllers: [AuthController, StepUpController],
   providers: [
     PrismaService,
+    // Phase 13-3A (ADR-0023 TB-R4/R5): MFA state + step-up issuance identity.
+    AuthnPrismaService,
     RedisService,
     AuthService,
     TokenService,

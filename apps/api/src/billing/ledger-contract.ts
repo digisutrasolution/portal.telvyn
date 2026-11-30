@@ -76,6 +76,13 @@ export interface TrustedLedgerContext {
   readonly owner: LedgerOwner;
   readonly actorId: string | null;
   readonly operation: string;
+  /**
+   * Phase 13-3A (ADR-0023 TB-R9): the database posting authorization this
+   * context carries. billing.ledger_post refuses (LG040) unless it names an
+   * unconsumed authorization created by the SAME database transaction. Not part
+   * of the request fingerprint (an idempotent replay carries a new one).
+   */
+  readonly authorizationId: string;
 }
 
 /**
@@ -93,6 +100,8 @@ export function createTrustedLedgerContext(params: {
   owner: LedgerOwner;
   actorId: string | null;
   operation: string;
+  /** 13-3A: the LedgerPostingAuthorization id (from billing.ledger_context_authorize). */
+  authorizationId: string;
   /** S7: present on every context FinancialAuthorizationService mints. */
   binding?: LedgerContextBinding;
 }): TrustedLedgerContext {
@@ -101,12 +110,19 @@ export function createTrustedLedgerContext(params: {
   if (typeof params.operation !== "string" || params.operation.trim().length === 0) {
     throw new LedgerError("MISSING_AUTHORIZATION_CONTEXT", "a ledger operation name is required");
   }
+  assertUuid(params.authorizationId, "authorizationId");
   // Fresh, deeply-frozen fields (the caller's references cannot be mutated into
   // the context afterwards), registered as a genuine capability.
   const owner: LedgerOwner = Object.freeze(
     params.owner.kind === "tenant" ? { kind: "tenant" as const, tenantId: params.owner.tenantId } : { kind: "platform" as const },
   );
-  const ctx: TrustedLedgerContext = Object.freeze({ [TRUSTED]: true as const, owner, actorId: params.actorId, operation: params.operation });
+  const ctx: TrustedLedgerContext = Object.freeze({
+    [TRUSTED]: true as const,
+    owner,
+    actorId: params.actorId,
+    operation: params.operation,
+    authorizationId: params.authorizationId,
+  });
   if (params.binding !== undefined) {
     const b = params.binding;
     if (typeof b.tx !== "object" || b.tx === null) throw new LedgerError("MISSING_AUTHORIZATION_CONTEXT", "a bound context needs its transaction");
@@ -241,6 +257,8 @@ export interface LedgerPostPayload {
   idempotencyKey: string;
   requestFingerprint: string;
   fingerprintVersion: number;
+  /** 13-3A: the same-transaction posting authorization (ADR-0023 TB-R9). */
+  authorizationId: string;
   legs: Array<{ accountId: string; amountMicros: string }>;
 }
 
@@ -266,6 +284,7 @@ export function buildLedgerPostPayload(
     idempotencyKey: input.idempotencyKey,
     requestFingerprint,
     fingerprintVersion: version,
+    authorizationId: ctx.authorizationId,
     legs: input.legs.map((l) => ({ accountId: l.accountId, amountMicros: serializeMicros(l.amountMicros) })),
   };
 }

@@ -204,6 +204,18 @@ assignment with maker-checker, the owner-approved prepaid matrix entry and platf
 function, and a positive end-to-end posting test. Proposed first operation: `prepaid.funding.manual`
 (maker-checker; accounting treatment pending owner approval).
 
+## Financial trust boundary — Phase 13-3A (2026-11-30, ADR-0023; NOT deployed)
+
+FIN-TRUST-001/002/003 are remediated for credential compromise (`FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4A).
+For billing this means: every posting needs a catalogued operation (`FinancialOperation`, **empty**), a
+same-transaction single-use posting authorization minted by `FinancialAuthorizationService` through the
+operation-keyed `ledger_context_authorize`, and an ALLOWED audit event in the same transaction (LG041).
+Financial services run on the `telvyn_finance` client; MFA and step-up issuance on `telvyn_authn`.
+**Still inert:** no catalogue row, no posting caller, no money movement. Because a billing account has one
+linked ledger account and the authorization requires a tenant, account and actor, no balanced posting — and
+no platform-owned posting — can be authorized until 13-3C approves a counterparty treatment. Next: 13-3B
+maker-checker governance (not started, owner-gated).
+
 ## Principles — PLANNED (locked by constitution)
 
 - Integer-minor-unit, currency-tagged money — no floats anywhere

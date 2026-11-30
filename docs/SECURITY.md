@@ -964,9 +964,36 @@ and remediation architecture in `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4.
 - **Not affected:** ordinary authenticated users (HTTP only; TOTP-backed step-up, server-derived authority).
 - **Not mitigations:** WeakSet provenance, TypeScript, ESLint, caller-settable GUCs, DEFINER re-checks, or RLS
   while the runtime can write the tables policies read.
-- **Status:** OPEN; mandatory gates before any commercial posting. Remediation (separate financial DB identity,
-  step-up issuance outside the runtime role, governed assignment, then RLS) is a proposed trust-boundary
-  redesign awaiting owner approval.
+- **Status (S9):** OPEN at S9 closure. **Superseded by the Phase 13-3A remediation below.**
+
+## Financial trust boundary — Phase 13-3A remediation (2026-11-30, ADR-0023; NOT deployed)
+
+- **Identities:** `telvyn_app` (general), `telvyn_authn` (MFA state, recovery codes, TOTP replay guard,
+  step-up issuance), `telvyn_finance` (financial functions, grant consumption, financial audit). All
+  restricted (no SUPERUSER/CREATEDB/CREATEROLE/BYPASSRLS/REPLICATION, NOINHERIT, no memberships, cannot
+  `SET ROLE` to any other role); created by an admin script, privileges by migration, drift-checked.
+- **FIN-TRUST-001 — remediated (credential boundary):** `telvyn_app` has no EXECUTE on any financial
+  function. `ledger_post` refuses (`LG040`) without an unconsumed `LedgerPostingAuthorization` created by the
+  current transaction through the operation-keyed `ledger_context_authorize` (catalogue `FinancialOperation`,
+  owner-written, **empty**), matching operation, actor, tenant, currency and ledger accounts; a posting
+  cannot commit without an ALLOWED audit event referencing it (`LG041`). `app.*` GUCs are consistency checks
+  only, never authentication.
+- **FIN-TRUST-002 — remediated:** only `telvyn_authn` can create a grant (privilege + identity guard), after
+  TOTP verification under the replay guard; only `telvyn_finance` can consume one. Recovery codes stay
+  excluded from step-up. MFA columns and recovery codes are writable only by `telvyn_authn` (`AZ010`/`AZ011`).
+- **FIN-TRUST-003 — remediated, fail closed:** guard triggers refuse every non-owner grant of protected
+  (`^billing\.`) authority (`AZ001`–`AZ005`); a unit test keeps that set equal to the TypeScript
+  wildcard-excluded keys. Non-financial administration and the P1 role-escalation fix are unchanged. No
+  runtime assignment path exists until 13-3B (maker-checker).
+- **Residual risks (owner-visible, ADR-0023):** RR-1 one API process holds all three credentials and the MFA
+  key — a compromised **process** is not contained (register TB-RR-1, decision required before commercial
+  activation); RR-2 `telvyn_finance` can consume a genuine operator grant within its life and write audit
+  rows; RR-3 `telvyn_authn` can mint grants / change MFA state (TOTP is verified in the application);
+  RR-4 `telvyn_app` can still impersonate users for non-financial purposes and re-activate suspended
+  memberships; RR-5 RLS still absent (SEC-RLS-001) — **RLS is not claimed to fix any FIN-TRUST finding.**
+- **Evidence:** `test/financial-trust-boundary.e2e.test.ts` (S9 probes re-run on all three identities plus
+  alternate paths), `ci-privilege-check.sql`, `ledger-drift-check.sql` (`TRUST_BOUNDARY_DRIFT_OK`);
+  per-finding record in `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4A.
 
 ## Trusted ledger-context minting — IMPLEMENTED, INERT (Phase 13-2B S7, 2026-11-30; NOT deployed)
 

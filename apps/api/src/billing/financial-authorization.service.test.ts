@@ -25,6 +25,7 @@ const BA = "01a21242-0000-7000-8000-0000000ba001";
 const GRANT = "01a21242-0000-7000-8000-00000000f001";
 const L1 = "01a21242-0000-7000-8000-00000000a001";
 const L2 = "01a21242-0000-7000-8000-00000000a002";
+const AUTH = "01a21242-0000-7000-8000-0000000a0001";
 const OP = "ledger_test.adjust";
 
 const descriptor = (o: Partial<FinancialOperationDescriptor> = {}): FinancialOperationDescriptor => ({
@@ -68,7 +69,7 @@ function harness(opts: { authorize?: () => Promise<Row[]>; consume?: () => Promi
       if (text.includes("current_setting('app.tx_probe'")) return Promise.resolve([{ v: probe }]);
       if (text.includes("ledger_context_authorize")) {
         return (opts.authorize ?? (async () => [
-          { billing_account_id: BA, tenant_id: TENANT, currency: Currency.USD, mode: "PREPAID", status: "ACTIVE", ledger_account_ids: [L2, L1] },
+          { authorization_id: AUTH, permission: "billing.account.close", billing_account_id: BA, tenant_id: TENANT, currency: Currency.USD, mode: "PREPAID", status: "ACTIVE", ledger_account_ids: [L2, L1] },
         ]))();
       }
       return Promise.resolve([]);
@@ -118,7 +119,8 @@ describe("financial operation catalog (S7-R2)", () => {
 
   it("every refusal has an HTTP mapping and every LC SQLSTATE a refusal", () => {
     for (const r of LEDGER_CONTEXT_REFUSALS) expect(ledgerContextHttpError(r).getStatus()).toBeGreaterThanOrEqual(400);
-    for (const c of ["LC001", "LC002", "LC003", "LC004", "LC005", "LC006", "55P03"]) expect(LEDGER_CONTEXT_SQLSTATE[c]).toBeDefined();
+    for (const c of ["LC001", "LC002", "LC003", "LC004", "LC005", "LC006", "LC007", "55P03"]) expect(LEDGER_CONTEXT_SQLSTATE[c]).toBeDefined();
+    expect(LEDGER_CONTEXT_SQLSTATE.LC007).toBe("UNKNOWN_OPERATION");
     expect(ledgerContextHttpError("ACCOUNT_NOT_FOUND").getStatus()).toBe(404);
     expect(ledgerContextHttpError("ACCOUNT_BUSY").getStatus()).toBe(503);
   });
@@ -214,8 +216,28 @@ describe("FinancialAuthorizationService.mintLedgerContext (S7)", () => {
 
   it("a row for a different account is never bound", async () => {
     const h = harness({
-      authorize: async () => [{ billing_account_id: L1, tenant_id: TENANT, currency: "USD", mode: "PREPAID", status: "ACTIVE", ledger_account_ids: [L1] }],
+      authorize: async () => [{ authorization_id: AUTH, permission: "billing.account.close", billing_account_id: L1, tenant_id: TENANT, currency: "USD", mode: "PREPAID", status: "ACTIVE", ledger_account_ids: [L1] }],
     });
     await expect(runInTrackedTransaction(h.prisma, (tx) => h.svc.mintLedgerContext(tx, caller(), request()))).rejects.toThrow(/no matching row/);
+  });
+
+  it.each([
+    ["permission", { permission: "billing.account.suspend" }],
+    ["status", { status: "CLOSING" }],
+  ])("fails closed when the database catalogue disagrees on %s (13-3A, TB-R7)", async (_l, o) => {
+    const h = harness({
+      authorize: async () => [{ authorization_id: AUTH, permission: "billing.account.close", billing_account_id: BA, tenant_id: TENANT, currency: "USD", mode: "PREPAID", status: "ACTIVE", ledger_account_ids: [L1], ...o }],
+    });
+    await expect(runInTrackedTransaction(h.prisma, (tx) => h.svc.mintLedgerContext(tx, caller(), request()))).rejects.toThrow(/catalogue disagrees/);
+    expect(h.writer.record).not.toHaveBeenCalled();
+  });
+
+  it("binds the database posting authorization into the minted context and the audit details (TB-R8)", async () => {
+    const h = harness();
+    const minted = await runInTrackedTransaction(h.prisma, async (tx) => h.svc.mintLedgerContext(tx, caller(), request()));
+    expect(minted.authorizationId).toBe(AUTH);
+    expect(minted.context.authorizationId).toBe(AUTH);
+    expect(h.writer.record).toHaveBeenCalledWith(h.tx, expect.anything(), expect.objectContaining({ details: expect.objectContaining({ authorizationId: AUTH }) }));
+    expect(h.sql.find((q) => q.includes("ledger_context_authorize"))).not.toMatch(/BillingAccountStatus/);
   });
 });

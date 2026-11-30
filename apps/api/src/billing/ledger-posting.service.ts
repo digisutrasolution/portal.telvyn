@@ -25,7 +25,7 @@
  */
 import { Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
-import { PrismaService } from "@/infra/prisma.service";
+import { FinancePrismaService } from "@/infra/trust-prisma.service";
 import { LedgerError, mapLedgerError } from "./ledger-errors";
 import { isTrackedTransaction } from "@/infra/tracked-transaction";
 import {
@@ -56,7 +56,7 @@ type Tx = Prisma.TransactionClient;
 export class LedgerPostingService {
   private readonly logger = new Logger("LedgerPosting");
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: FinancePrismaService) {}
 
   /**
    * Post within an EXISTING caller transaction (future composition: open tx →

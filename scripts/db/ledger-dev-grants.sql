@@ -57,18 +57,22 @@ DECLARE
   -- DEFINER functions.
   no_runtime_tables text[] := ARRAY[
     'BillingAccount',
-    'BillingAccountTransition'
+    'BillingAccountTransition',
+    -- Phase 13-3A (ADR-0023 TB-R7/R8): owner-only catalogue and the definer-only
+    -- posting authorization.
+    'FinancialOperation',
+    'LedgerPostingAuthorization'
   ];
-  -- Financial step-up grants (Phase 13-2B S1, BA-15, owner decision G2): runtime
-  -- may read and issue grants and stamp "consumedAt" ONLY - no DELETE and no
-  -- UPDATE of any binding column. Handled explicitly, never by the generic grant.
+  -- Financial step-up grants (Phase 13-2B S1, BA-15). Phase 13-3A (ADR-0023
+  -- TB-R5/R12): the GENERAL runtime role holds NOTHING here - issuance belongs to
+  -- telvyn_authn, consumption to telvyn_finance (granted by the migration; this
+  -- script only ever revokes from telvyn_app, so a re-run cannot re-widen it).
   step_up_tables text[] := ARRAY[
     'StepUpGrant'
   ];
-  -- Financial audit events (Phase 13-2B S2, BA-14, owner decision F6; S5 O7):
-  -- runtime may APPEND ONLY - no SELECT (the writer inserts without RETURNING),
-  -- no UPDATE/DELETE/TRUNCATE (a guard trigger also refuses them). Handled
-  -- explicitly, never by the generic grant.
+  -- Financial audit events (Phase 13-2B S2, BA-14). Phase 13-3A (ADR-0023
+  -- TB-R6/R12): the GENERAL runtime role holds NOTHING here - telvyn_finance
+  -- appends (granted by the migration); this script only revokes from telvyn_app.
   financial_audit_tables text[] := ARRAY[
     'FinancialAuditEvent'
   ];
@@ -94,11 +98,8 @@ BEGIN
       EXECUTE format('REVOKE ALL ON public.%I FROM telvyn_app', t);
     ELSIF t = ANY(step_up_tables) THEN
       EXECUTE format('REVOKE ALL ON public.%I FROM telvyn_app', t);
-      EXECUTE format('GRANT SELECT, INSERT ON public.%I TO telvyn_app', t);
-      EXECUTE format('GRANT UPDATE (%I) ON public.%I TO telvyn_app', 'consumedAt', t);
     ELSIF t = ANY(financial_audit_tables) THEN
       EXECUTE format('REVOKE ALL ON public.%I FROM telvyn_app', t);
-      EXECUTE format('GRANT INSERT ON public.%I TO telvyn_app', t);
     ELSIF t = ANY(immutable_tables) THEN
       EXECUTE format('GRANT SELECT, INSERT ON public.%I TO telvyn_app', t);
     ELSE

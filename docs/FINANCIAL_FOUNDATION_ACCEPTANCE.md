@@ -8,12 +8,20 @@ billing, live telecom and production are not activated.**
 Evidence labels: **EXECUTED** (run in this slice, counts below), **CI** (GitHub Actions run, fresh
 migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 
+> **Phase 13-3A update (2026-11-30, ADR-0023).** FIN-TRUST-001/002/003 were remediated as a
+> **credential** boundary (three least-privilege runtime identities, owner-only protected authority,
+> catalogue-keyed single-use posting authorization, mandatory posting audit). Per-finding evidence and
+> the residual risks are in **§4A**; §1 and §5 carry the updated status. §4 is kept as the historical
+> S9 record. Slice names in §7 are superseded: 13-3A = trust-boundary remediation (this update),
+> 13-3B = maker-checker governance, 13-3C = counterparty treatment + first catalogued operation.
+
 ## 1. Verdicts
 
 | Verdict | Result |
 |---|---|
 | **Financial foundation (13-2) — inert, as designed** | **ACCEPTED WITH CONDITIONS.** Every BA-01..BA-15 control required *before 13-3* exists and is verified on the normal application path. The conditions are the open trust-boundary findings below; they do not affect the foundation's correctness for an honest application, but they are mandatory gates before any money moves. |
 | **Commercial activation readiness (13-3 posting / production)** | **NOT READY — BLOCKED.** FIN-TRUST-001/002/003, production RLS, SEC-DEP-001, financial-permission governance and the 13-3 posting matrix must be resolved first (§5). |
+| **13-3A trust boundary (FIN-TRUST-001/002/003)** | **REMEDIATED for credential compromise (B2–B4); NOT for application-process compromise (B5, RR-1).** The production catalogue is empty and no posting can be authorized (TB-R11). Commercial activation stays **NOT READY**: maker-checker (13-3B), counterparty treatment (13-3C), TB-RR-1 decision, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the owner decisions in §5 remain open. |
 
 ## 2. Requirements-to-evidence acceptance matrix
 
@@ -103,14 +111,54 @@ can write the tables the policies read.
 all fail with 42501; the financial identity can perform them only through the governed path; drift + CI
 privilege checks encode the new ACLs; full regression green.
 
+## 4A. Phase 13-3A remediation (EXECUTED — ADR-0023; `test/financial-trust-boundary.e2e.test.ts`)
+
+**Architecture.** Three runtime LOGIN identities, all `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
+NOREPLICATION NOINHERIT`, no memberships, created by `scripts/db/trust-roles-bootstrap.sql` (admin, never a
+migration): `telvyn_app` (general), `telvyn_authn` (MFA state + step-up issuance), `telvyn_finance`
+(financial execution + audit). Definer owner `telvyn_ledger_fn` (NOLOGIN); schema owner `telvyn_migrator`.
+Migrations `20261130190000_financial_trust_boundary` and `20261130190100_trust_boundary_audit_read_scope`
+(additive). This is a credential boundary inside one API process, **not** process isolation (RR-1).
+
+**DB identity / privilege matrix (EXECUTED: drift `TRUST_BOUNDARY_DRIFT_OK`, `PRIV_CHECK_OK`, E2E):**
+
+| Capability | `telvyn_app` | `telvyn_authn` | `telvyn_finance` | owner (`telvyn_migrator`) |
+|---|---|---|---|---|
+| EXECUTE `ledger_post` | — (42501) | — | yes, but LG040 without this transaction's authorization | yes (fixtures only) |
+| EXECUTE `ledger_context_authorize` v2 / provision / transition | — | — | yes | — (inert S7 8-arg signature: owner only) |
+| SECURITY DEFINER functions executable | the 5 S8 reads | none | exactly the 4 above | — |
+| `StepUpGrant` | none | SELECT, INSERT (guard: authn only) | SELECT, UPDATE(`consumedAt`) (guard: finance only) | all |
+| `FinancialAuditEvent` | none | none | INSERT only (guard) | all (append-only triggers) |
+| `FinancialOperation` / `LedgerPostingAuthorization` | none | none | none | write (catalogue empty in migrations) |
+| `User` MFA columns | table DML, MFA columns refused (AZ010) | UPDATE of the 4 MFA columns only | none | all |
+| `MfaRecoveryCode` | DML refused (AZ011) | SELECT/INSERT/DELETE, UPDATE(`usedAt`) | none | all |
+| `Permission`/`Role`/`RolePermission`/`MembershipRole`/`Membership` | DML; protected (`^billing\.`) authority refused (AZ001–AZ005) | none | none | all (governance today) |
+| Ledger tables | none | none | none | owner |
+| `SET ROLE` to any other role | refused | refused | refused | — |
+
+**Per finding:**
+
+| ID | Original evidence (S9, executed) | Corrective control | Negative regression evidence (13-3A) | Remaining limitations |
+|---|---|---|---|---|
+| FIN-TRUST-001 | `telvyn_app` posted a balanced transaction between two ledger accounts of one tenant via `billing.ledger_post` with self-set `app.*` settings; zero audit events. | TB-R2 revokes EXECUTE from `telvyn_app`; TB-R7 database catalogue (empty); TB-R8 authorize v2 records a single-use `LedgerPostingAuthorization` bound to `pg_current_xact_id()`, operation, actor, account, tenant, currency and ledger accounts; TB-R9 `ledger_post` requires and consumes it (LG040); TB-R10 deferred LG041 refuses COMMIT without an ALLOWED audit event referencing the transaction. `app.*` settings are secondary consistency checks only. | `telvyn_app` → 42501; `telvyn_finance` with self-set settings and a fabricated id → LG040; finance cannot insert authorization/catalogue/ledger rows or disable LG041 (42501); `prepaid.funding.manual` → LC007, production catalogue count 0; authorization from another transaction → LG040; legs outside the set, other operation, other actor, second use → LG040; authorized posting without audit → LG041 (control with audit passes `SET CONSTRAINTS ALL IMMEDIATE`); tenant/balance invariants unchanged; definer inventory per identity exact (E2E + drift). | RR-1 (a compromised process can do what the application can — but even then only through a catalogued operation, a same-transaction authorization and an audit row); platform-owned/actor-less postings cannot be authorized at all (fail closed until 13-3C); no positive authorized posting is possible (TB-R11 — ledger invariants are tested with owner fixtures in the reserved `e2e_fixture.` namespace, refused by drift on unmarked databases). |
+| FIN-TRUST-002 | `telvyn_app` inserted a `StepUpGrant`, stamped `consumedAt` and satisfied `billing_account_transition`. | TB-R5: issuance only by `telvyn_authn` (privilege + `step_up_grant_issuer_guard`), after `MfaService` verifies TOTP under the replay guard; consumption only by `telvyn_finance` (`step_up_grant_consumer_guard`) inside the financial transaction; TB-R4 MFA state only by `telvyn_authn`. Recovery codes remain excluded from step-up. | `telvyn_app` insert/read/consume → 42501; finance insert → 42501; authn consume → 42501; authn executes no financial function (42501); the S9 end-to-end chain fails at every step (AZ010, AZ002, AZ003, 42501, 42501); owner-issued grant for a non-MFA, non-key user → BL001/BL002; S1 suite: real TOTP issuance on authn + consumption on finance, single use, binding, rollback, replay. | RR-2: `telvyn_finance` can consume a genuine grant issued to a real operator within its 300 s life (same actor/tenant/purpose) and write audit rows; RR-3: `telvyn_authn` can mint grants (TOTP is verified in the application — the secret is encrypted with an application key, so the database cannot verify it). Nothing `telvyn_app` can write is treated as proof of MFA. |
+| FIN-TRUST-003 | `telvyn_app` created a role with `billing.account.suspend`, assigned it, set `mfaEnabled`, and passed every DEFINER re-check of a suspension incl. a runtime-written audit row. | TB-R3 guard triggers (AZ001–AZ005) refuse, for every identity but the owner, any grant of protected (`^billing\.`) authority: permission create/rename/delete, role-permission and membership-role grants, updates of key-holding roles, membership identity changes. TB-R4 AZ010/AZ011 for MFA state and recovery codes. Unit parity test: TS wildcard-excluded set ≡ `^billing\.`. No runtime assignment path until 13-3B. | Every protected write as `telvyn_app` refused with its SQLSTATE (E2E + CI priv check); authn/finance hold no authority-table write (42501); non-financial administration (role create, plain permission, assignment, rename) and removal of protected authority still work; authn can change MFA state (positive control). | RR-4: `telvyn_app` can still impersonate users for non-financial purposes (sessions, credentials) and re-activate a suspended membership/user; reaching financial authority additionally needs that real holder's TOTP. No real user holds a protected key. Maker-checker governance is 13-3B (fail closed until then). |
+
+**Authentication / administration compatibility (EXECUTED):** login with TOTP, MFA enroll/enable/disable,
+recovery-code login, step-up issuance (TOTP only), lifecycle and provisioning over HTTP, non-financial
+role administration and the P1 role-escalation fix — covered by the guarded E2E run (§6, 13-3A row).
+RLS is **not** claimed to fix any of the three findings (SEC-RLS-001 stays open).
+
 ## 5. Security and production-activation register
 
 | ID | Finding | Severity | Component | Phase | Acceptance criteria | Activation impact |
 |---|---|---|---|---|---|---|
-| FIN-TRUST-001 | Direct `ledger_post` by runtime role | Critical (activation) | DB ACL / ledger | Before first 13-3 posting | §4 criteria | **Blocks** commercial posting |
-| FIN-TRUST-002 | Step-up grant manufacture | High | `StepUpGrant` ACL | Before first 13-3 posting | §4 criteria | **Blocks** |
-| FIN-TRUST-003 | Runtime-writable authority tables | High | authz tables / DEFINER trust | Before first 13-3 posting | §4 criteria | **Blocks** |
-| OSF-GOV-001 | No governed assignment/delegation of financial keys (provision, suspend, close, 3 read keys) | High (operational) | RBAC | Before activation | Maker-checker, step-up, audited assignment; no self-assignment; holding ≠ delegating | **Blocks** (no operator can hold a key legitimately) |
+| FIN-TRUST-001 | Direct `ledger_post` by runtime role | Critical (activation) | DB ACL / ledger | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** for B2–B4; residual RR-1 |
+| FIN-TRUST-002 | Step-up grant manufacture | High | `StepUpGrant` ACL | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)**; residual RR-2/RR-3 |
+| FIN-TRUST-003 | Runtime-writable authority tables | High | authz tables / DEFINER trust | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** fail-closed; residual RR-4; governance = 13-3B |
+| TB-RR-1 | One API process holds all three credentials + the MFA key (ADR-0023 RR-1) | High (activation) | architecture | Before commercial activation | Owner decision: separate auth/finance processes with separately held credentials (and KMS/HSM for the TOTP key), or explicit risk acceptance | **Blocks** commercial activation until decided |
+| PLATFORM-POST-001 | Platform-owned / actor-less postings cannot be authorized (authorization requires tenant, account, actor) | Info (fail-closed) | ledger | 13-3C | Approved counterparty treatment + catalogue row | Blocks the first posting operation |
+| OSF-GOV-001 | No governed assignment/delegation of financial keys (provision, suspend, close, 3 read keys) | High (operational) | RBAC | 13-3B | Maker-checker, step-up, audited assignment; no self-assignment; holding ≠ delegating; a DEFINER path owned by a dedicated NOLOGIN role recognised by the TB-R3 guards | **Blocks** (since 13-3A the database refuses every non-owner assignment — fail closed) |
 | X-R06 / M-R07 | Audit cannot verify a supplied `ledgerTransactionId` | Medium | audit writer | First 13-3 posting op | Ledger tx id taken from the same-tx posting result only, verified in DB | Blocks that op |
 | SEC-RLS-001 | Production RLS (ADR-0005) | High | DB | Before production | Policies on tenant tables; tested | **Blocks production** |
 | SEC-DEP-001 | 44 advisories (4 critical, 18 high) | High | dependencies | Before Commercial Beta | No exploitable critical/high in production deps | **Blocks Beta** |
@@ -133,6 +181,18 @@ checkouts). No migration content differs; CI replays LF blobs into an empty data
 
 Recorded in `PROJECT_STATE.md` with exact counts and exit codes for this slice, and in the S9 PR's CI run
 (fresh migration replay). Local counts are not CI evidence.
+
+13-3A evidence (EXECUTED 2026-11-30 on `verify-clean`, exit 0 unless stated): migrations `20261130190000` +
+`20261130190100` applied after `trust-roles-bootstrap.sql`; 27/27 applied, both new checksums equal the committed
+files; all 10 drift blocks incl. `TRUST_BOUNDARY_DRIFT_OK`; `PRIV_CHECK_OK`; `prisma validate`; API typecheck +
+lint; API unit 54 files / 699 tests; full guarded E2E **attempt 1 (pre-rework inventory) aborted by the run
+lease ("lease LOST", QA-LEASE-001 recurrence) with failures in not-yet-converted suites; attempt 2: 1 failed /
+477 passed / 3 skipped — a test defect (the `SET ROLE` probe targeted each identity itself; a direct psql
+probe confirmed every cross-role `SET ROLE` is refused and no telvyn role has a membership), fixed; attempt 3:
+38 files passed / 3 skipped, 478 tests passed / 3 skipped, no lease abort** — incl. trust-boundary 22,
+financial-authorization 24, financial-authz-foundation 22, financial-audit-foundation 22, ledger-foundation 48,
+ledger-posting 12, ledger-posting-concurrency 12, lifecycle 24, provisioning 32, financial-read 31, auth 12,
+authz 15; workspace typecheck, lint and production build; web 39 files / 257 tests. Skips by design (X-R08). CI evidence for 13-3A: the 13-3A PR run and its post-merge run.
 
 ## 7. Phase 13-3 plan (PROPOSED — not implemented, needs owner authorization)
 

@@ -610,4 +610,40 @@ No schema change in S9. The effective `telvyn_app` privileges relevant to financ
 `ledger_post` and the financial SECURITY DEFINER functions; INSERT on `FinancialAuditEvent`; INSERT + UPDATE
 (`consumedAt`) on `StepUpGrant`; full DML on the authority tables; no privilege on `BillingAccount`,
 `BillingAccountTransition`, `LedgerAccount`, `LedgerTransaction`, `LedgerLeg`, `IdempotencyKey`. FIN-TRUST-001/002/003
-are open activation gates.
+were open activation gates at S9 — **superseded by Phase 13-3A below.**
+
+## Financial trust boundary — Phase 13-3A (2026-11-30, ADR-0023)
+
+Migrations (additive, applied after the admin role bootstrap `scripts/db/trust-roles-bootstrap.sql`):
+- `20261130190000_financial_trust_boundary`
+  - **`FinancialOperation`** — database operation catalogue: `key` (unique, `^[a-z][a-z0-9_.]{2,63}$`,
+    never `ledger_context.mint`), `permission` (`^billing\.[a-z_]+\.[a-z_]+$`), `actorScopes` ⊆
+    {TENANT, PLATFORM}, `allowedStatuses` (never CLOSED), soft delete. Owner-written only
+    (`financial_operation_writer_guard`); **empty in every migration**.
+  - **`LedgerPostingAuthorization`** — single-use posting authorization: `transactionXid`
+    (`pg_current_xact_id()`), `operation` → `FinancialOperation.key`, `actorUserId`, `actorTenantId`,
+    `tenantId`, `billingAccountId` (all NOT NULL, FK RESTRICT), `currency`, `ledgerAccountIds` (non-empty),
+    `stepUpGrantId`, `consumedAt` ⇔ `ledgerTransactionId`. Written only by the definer owner / schema owner
+    (`LP001`), binding immutable (`LP003`), single use (`LP002`), never deleted (`LP004`, TRUNCATE refused).
+  - **`billing.ledger_context_authorize(text, uuid, uuid, uuid, uuid)`** (v2) — derives permission, scope,
+    purpose and statuses from the catalogue (`LC007` unknown operation), consumes nothing itself, locks the
+    account and inserts the authorization. The S7 8-argument signature keeps its body with no EXECUTE grant.
+  - **`billing.ledger_post`** — after the unchanged 13-1 validation, requires and consumes the current
+    transaction's authorization (`LG040`).
+  - **`ledger_tx_audit_required`** — deferred constraint trigger on `LedgerTransaction`: COMMIT needs an
+    ALLOWED `FinancialAuditEvent` referencing the transaction (`LG041`).
+  - **Guards:** `protected_authority_guard` (Permission/RolePermission/MembershipRole/Role/Membership,
+    `AZ001`–`AZ005`), `user_mfa_state_guard` (`AZ010`), `trust_writer_guard` on `MfaRecoveryCode`
+    (authn), `StepUpGrant` INSERT (authn) / UPDATE (finance), `FinancialAuditEvent` INSERT (finance),
+    `FinancialOperation` (owner) — `AZ011`.
+  - **ACLs:** `telvyn_app` loses EXECUTE on `ledger_post`, both authorize signatures, provision and
+    transition, and every privilege on `StepUpGrant` / `FinancialAuditEvent`. `telvyn_authn`: SELECT on
+    `User`/`Session`/`Membership`/`Tenant`, UPDATE of the four MFA columns, `MfaRecoveryCode`, SELECT+INSERT
+    `StepUpGrant`. `telvyn_finance`: EXECUTE on the four financial entry points, SELECT on
+    `StepUpGrant`/`Session`/`User`/`Tenant`, UPDATE(`consumedAt`), INSERT on `FinancialAuditEvent`.
+- `20261130190100_trust_boundary_audit_read_scope` — the definer owner reads `FinancialAuditEvent` through a
+  column list excluding `ipAddress`, `userAgent`, `stepUpGrantId` (S8 read-scope rule).
+
+Verification: `ledger-drift-check.sql` → `TRUST_BOUNDARY_DRIFT_OK` (role attributes, memberships, ownership,
+CREATE, SECURITY DEFINER inventory across non-system schemas, guard triggers and bodies, catalogue emptiness
+except `e2e_fixture.%` on a marked E2E database, ACLs); `ci-privilege-check.sql` → `PRIV_CHECK_OK`.

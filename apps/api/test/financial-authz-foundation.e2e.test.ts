@@ -4,8 +4,10 @@
  * ADR-0022 Amendment 5 BA-08 (wallet.credit retired) and BA-15 (server-side
  * step-up grant + TOTP replay guard); owner decisions G1 (300 s) and G2 (narrow
  * runtime grant), 2026-11-26. Runs against the real PostgreSQL 18 schema:
- *   - services (MfaService, StepUpService) use the RUNTIME role (DATABASE_URL →
- *     telvyn_app in the isolated env), so the narrow privilege matrix is exercised;
+ *   - services use their Phase 13-3A identities (ADR-0023 TB-R4/R5): MfaService and
+ *     StepUpService.issue run as telvyn_authn (AUTHN_DATABASE_URL); grant
+ *     consumption runs inside a telvyn_finance transaction (FINANCE_DATABASE_URL);
+ *     the general runtime role (telvyn_app) is used only for its negative probes;
  *   - fixtures and DB-guard probes use the table owner (fixturePrisma).
  * Users use a dedicated e-mail domain (never @telvyn.test, which other suites
  * hard-delete) and are never deleted: StepUpGrant FKs are ON DELETE RESTRICT.
@@ -19,15 +21,18 @@ process.env.JWT_ACCESS_SECRET ??= "test-secret-test-secret-test-secret-42";
 process.env.APP_ENCRYPTION_KEY ??= Buffer.alloc(32, 3).toString("base64");
 
 import { PrismaService } from "../src/infra/prisma.service";
+import { AuthnPrismaService, FinancePrismaService } from "../src/infra/trust-prisma.service";
 import { MfaService } from "../src/auth/mfa.service";
 import { StepUpError, StepUpService, STEP_UP_GRANT_TTL_SECONDS, type StepUpBinding } from "../src/auth/step-up.service";
 import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
 
 const fix = fixturePrisma;
-const prisma = new PrismaService(); // runtime role
-const mfa = new MfaService(prisma);
-const stepUp = new StepUpService(prisma, mfa);
+const prisma = new PrismaService(); // general runtime role (negative probes only)
+const authn = new AuthnPrismaService(); // MFA state + grant issuance (TB-R4/R5)
+const finance = new FinancePrismaService(); // grant consumption (TB-R5)
+const mfa = new MfaService(authn);
+const stepUp = new StepUpService(authn, mfa);
 
 const RUN = `s1-${Date.now().toString(36)}`;
 let seq = 0;
@@ -119,12 +124,15 @@ function rawGrant(a: Actor, lifetime = "300 seconds", extra: { consumedAt?: stri
 }
 
 beforeAll(async () => {
-  await prisma.$connect();
+  await Promise.all([prisma.$connect(), authn.$connect(), finance.$connect()]);
 }, 30_000);
 
 afterAll(async () => {
-  await prisma.$disconnect();
+  await Promise.all([prisma.$disconnect(), authn.$disconnect(), finance.$disconnect()]);
 });
+
+/** Consume a grant the way the financial services do: inside a telvyn_finance transaction. */
+const consume = (grantId: string, binding: StepUpBinding) => finance.$transaction((tx) => stepUp.consume(grantId, binding, tx));
 
 describe("TOTP replay guard (BA-15)", () => {
   it("a TOTP code is accepted at most once", async () => {
@@ -205,9 +213,9 @@ describe("StepUpService.consume — single-use, fully bound (BA-15)", () => {
   it("consumes once; a replay is refused", async () => {
     const a = await actor();
     const { grantId } = await stepUp.issue(a.binding, codeAt(a.secret));
-    await stepUp.consume(grantId, a.binding);
+    await consume(grantId, a.binding);
     expect((await grantRow(grantId)).consumedAt).not.toBeNull();
-    expect(await stepUpReason(() => stepUp.consume(grantId, a.binding))).toBe("step_up_required");
+    expect(await stepUpReason(() => consume(grantId, a.binding))).toBe("step_up_required");
   });
   it("refuses a wrong actor, session, tenant or purpose — and leaves the grant unconsumed", async () => {
     const a = await actor();
@@ -219,54 +227,54 @@ describe("StepUpService.consume — single-use, fully bound (BA-15)", () => {
       { ...a.binding, tenantId: (await actor()).tenantId },
       { ...a.binding, purpose: "billing_account.close" },
     ]) {
-      expect(await stepUpReason(() => stepUp.consume(grantId, wrong))).toBe("step_up_required");
+      expect(await stepUpReason(() => consume(grantId, wrong))).toBe("step_up_required");
     }
     expect((await grantRow(grantId)).consumedAt).toBeNull();
-    await stepUp.consume(grantId, a.binding); // the rightful holder still can
+    await consume(grantId, a.binding); // the rightful holder still can
   });
   it("refuses an unknown grant id", async () => {
     const a = await actor();
-    expect(await stepUpReason(() => stepUp.consume("01900000-0000-7000-8000-000000000000", a.binding))).toBe("step_up_required");
+    expect(await stepUpReason(() => consume("01900000-0000-7000-8000-000000000000", a.binding))).toBe("step_up_required");
   });
   it("refuses an expired grant", async () => {
     const a = await actor();
     const id = await rawGrant(a, "1 second");
     await new Promise((r) => setTimeout(r, 1_200));
-    expect(await stepUpReason(() => stepUp.consume(id, a.binding))).toBe("step_up_required");
+    expect(await stepUpReason(() => consume(id, a.binding))).toBe("step_up_required");
   });
   it("refuses after the session is revoked, MFA is disabled, or the user is disabled", async () => {
     const r = await actor();
     const g1 = await stepUp.issue(r.binding, codeAt(r.secret));
     await fix.session.update({ where: { id: r.sessionId }, data: { revokedAt: new Date() } });
-    expect(await stepUpReason(() => stepUp.consume(g1.grantId, r.binding))).toBe("step_up_required");
+    expect(await stepUpReason(() => consume(g1.grantId, r.binding))).toBe("step_up_required");
 
     const m = await actor();
     const g2 = await stepUp.issue(m.binding, codeAt(m.secret));
     await fix.user.update({ where: { id: m.userId }, data: { mfaEnabled: false } });
-    expect(await stepUpReason(() => stepUp.consume(g2.grantId, m.binding))).toBe("step_up_required");
+    expect(await stepUpReason(() => consume(g2.grantId, m.binding))).toBe("step_up_required");
 
     const d = await actor();
     const g3 = await stepUp.issue(d.binding, codeAt(d.secret));
     await fix.user.update({ where: { id: d.userId }, data: { status: "DISABLED" } });
-    expect(await stepUpReason(() => stepUp.consume(g3.grantId, d.binding))).toBe("step_up_required");
+    expect(await stepUpReason(() => consume(g3.grantId, d.binding))).toBe("step_up_required");
   });
   it("two concurrent consumers of one grant: exactly one succeeds", async () => {
     const a = await actor();
     const { grantId } = await stepUp.issue(a.binding, codeAt(a.secret));
-    const res = await Promise.allSettled([stepUp.consume(grantId, a.binding), stepUp.consume(grantId, a.binding)]);
+    const res = await Promise.allSettled([consume(grantId, a.binding), consume(grantId, a.binding)]);
     expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   });
   it("consumption inside a rolled-back caller transaction does not spend the grant", async () => {
     const a = await actor();
     const { grantId } = await stepUp.issue(a.binding, codeAt(a.secret));
     await expect(
-      prisma.$transaction(async (tx) => {
+      finance.$transaction(async (tx) => {
         await stepUp.consume(grantId, a.binding, tx);
         throw new Error("protected operation failed");
       }),
     ).rejects.toThrow("protected operation failed");
     expect((await grantRow(grantId)).consumedAt).toBeNull();
-    await stepUp.consume(grantId, a.binding);
+    await consume(grantId, a.binding);
   });
 });
 
@@ -314,13 +322,15 @@ describe("StepUpGrant database guards (raw SQL, owner role — triggers fire for
     expect(await pgCode(() => fix.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = NULL WHERE "id" = $1::uuid`, id))).toBe("SG002");
     expect(await pgCode(() => fix.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, id))).toBe("SG002");
   });
-  it("runtime role cannot delete grants or change binding columns (42501, G2)", async () => {
+  it("no runtime identity can delete grants or change binding columns (42501, G2; 13-3A TB-R5)", async () => {
     const a = await actor();
     const id = await rawGrant(a);
-    expect(await pgCode(() => prisma.$executeRawUnsafe(`DELETE FROM "StepUpGrant" WHERE "id" = $1::uuid`, id))).toBe("42501");
-    expect(
-      await pgCode(() => prisma.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "expiresAt" = now() WHERE "id" = $1::uuid`, id)),
-    ).toBe("42501");
+    for (const db of [prisma, authn, finance]) {
+      expect(await pgCode(() => db.$executeRawUnsafe(`DELETE FROM "StepUpGrant" WHERE "id" = $1::uuid`, id))).toBe("42501");
+      expect(
+        await pgCode(() => db.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "expiresAt" = now() WHERE "id" = $1::uuid`, id)),
+      ).toBe("42501");
+    }
   });
   it("grants are evidence: deleting their user, session or tenant is refused (23001)", async () => {
     const a = await actor();

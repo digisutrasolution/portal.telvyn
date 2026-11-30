@@ -151,6 +151,8 @@ export const LEDGER_CONTEXT_SQLSTATE: Readonly<Record<string, LedgerContextRefus
   LC004: "ACCOUNT_NOT_FOUND",
   LC005: "ACCOUNT_STATUS_NOT_ALLOWED",
   LC006: "LEDGER_ACCOUNT_MISSING",
+  // 13-3A (ADR-0023 TB-R7): the operation is not in the database catalogue.
+  LC007: "UNKNOWN_OPERATION",
   // Lock wait / deadlock / serialization: the OUTERMOST operation service retries (BA-07, S6-D1).
   "55P03": "ACCOUNT_BUSY",
   "40P01": "ACCOUNT_BUSY",
@@ -196,6 +198,8 @@ export const LedgerContextAuditDetailsSchema = z
     currency: z.string().regex(/^[A-Z]{3}$/),
     accountStatus: z.enum(["ACTIVE", "SUSPENDED", "CLOSING"]),
     ledgerAccountCount: z.number().int().min(1).max(100),
+    // 13-3A (TB-R8): the same-transaction LedgerPostingAuthorization it created.
+    authorizationId: z.string().uuid(),
   })
   .strict();
 export const LedgerContextDeniedDetailsSchema = z

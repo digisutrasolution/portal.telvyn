@@ -118,15 +118,25 @@ jobs:
           # Per-run ephemeral role passwords (hex → URL-safe); masked in logs.
           MIG_PW="$(openssl rand -hex 24)"
           APP_PW="$(openssl rand -hex 24)"
+          AUTHN_PW="$(openssl rand -hex 24)"
+          FINANCE_PW="$(openssl rand -hex 24)"
           echo "::add-mask::$MIG_PW"
           echo "::add-mask::$APP_PW"
+          echo "::add-mask::$AUTHN_PW"
+          echo "::add-mask::$FINANCE_PW"
           # Create the three roles in the verified FRESH ephemeral CI database.
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=telvyn \
             -f scripts/db/ci-bootstrap-roles.sql
-          # Set per-run passwords on the two login roles.
+          # Phase 13-3A (ADR-0023 TB-R1): the authentication-trust and financial
+          # runtime identities (restricted, no memberships) - before the migration.
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v confirm_target=1 -v db_name=telvyn \
+            -f scripts/db/trust-roles-bootstrap.sql
+          # Set per-run passwords on the four login roles.
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 \
             -c "ALTER ROLE telvyn_migrator PASSWORD '$MIG_PW'" \
-            -c "ALTER ROLE telvyn_app PASSWORD '$APP_PW'"
+            -c "ALTER ROLE telvyn_app PASSWORD '$APP_PW'" \
+            -c "ALTER ROLE telvyn_authn PASSWORD '$AUTHN_PW'" \
+            -c "ALTER ROLE telvyn_finance PASSWORD '$FINANCE_PW'"
           # Export the restricted connection strings for later steps (masked).
           # No `?schema=public` (see CI_PG_ADMIN_URL note): APP_DATABASE_URL is
           # consumed by BOTH psql (privilege-check) and Prisma (test runtime),
@@ -134,6 +144,10 @@ jobs:
           {
             echo "MIGRATOR_DATABASE_URL=postgresql://telvyn_migrator:$MIG_PW@localhost:55432/telvyn"
             echo "APP_DATABASE_URL=postgresql://telvyn_app:$APP_PW@localhost:55432/telvyn"
+            # Deliberately NOT named AUTHN_/FINANCE_DATABASE_URL: only the E2E steps
+            # map them onto the application's variables (unit/build never see them).
+            echo "CI_AUTHN_DATABASE_URL=postgresql://telvyn_authn:$AUTHN_PW@localhost:55432/telvyn"
+            echo "CI_FINANCE_DATABASE_URL=postgresql://telvyn_finance:$FINANCE_PW@localhost:55432/telvyn"
           } >> "$GITHUB_ENV"
 
       - name: Typecheck
@@ -182,7 +196,8 @@ jobs:
 
       - name: Verify restricted runtime-role privileges (negatives)
         # Runs as telvyn_app; fails closed if the runtime role is over-privileged
-        # (includes the ledger runtime negatives — EXECUTE ledger_post only).
+        # (includes the ledger runtime negatives and, since 13-3A, the
+        # trust-boundary negatives — no financial EXECUTE, guard refusals).
         env:
           APP_DATABASE_URL: ${{ env.APP_DATABASE_URL }}
         run: |
@@ -196,6 +211,8 @@ jobs:
           TELVYN_E2E_PROFILE: ci-ephemeral
           DATABASE_URL: ${{ env.APP_DATABASE_URL }}
           E2E_FIXTURE_DATABASE_URL: ${{ env.MIGRATOR_DATABASE_URL }}
+          AUTHN_DATABASE_URL: ${{ env.CI_AUTHN_DATABASE_URL }}
+          FINANCE_DATABASE_URL: ${{ env.CI_FINANCE_DATABASE_URL }}
         run: |
           set -euo pipefail
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v db_name=telvyn             -v marker=telvyn-e2e/ci-ephemeral -v ci_ephemeral=1 -f scripts/db/e2e-instance-marker.sql
@@ -218,6 +235,9 @@ jobs:
           TELVYN_E2E_PROFILE: ci-ephemeral
           DATABASE_URL: ${{ env.APP_DATABASE_URL }}
           E2E_FIXTURE_DATABASE_URL: ${{ env.MIGRATOR_DATABASE_URL }}
+          # Phase 13-3A (ADR-0023): authentication-trust and financial identities.
+          AUTHN_DATABASE_URL: ${{ env.CI_AUTHN_DATABASE_URL }}
+          FINANCE_DATABASE_URL: ${{ env.CI_FINANCE_DATABASE_URL }}
         run: pnpm --filter @telvyn/api test:e2e
 
       - name: Web production build

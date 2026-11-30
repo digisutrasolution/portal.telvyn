@@ -7,28 +7,50 @@
  * distinct backend (pg_backend_pid) blocked specifically BY the holder
  * (pg_blocking_pids), observed via bounded polling — never by `bDone===false`
  * timing alone; success is then asserted by committed-state invariants.
- * Fixtures/verification use the privileged
- * migrator connection; posts run as telvyn_app. No migrations; immutable history
- * preserved (run-unique namespaces, nothing deleted).
+ * Fixtures/verification use the privileged migrator connection. No migrations;
+ * immutable history preserved (run-unique namespaces, nothing deleted).
+ *
+ * Phase 13-3A (ADR-0023 TB-R8..R11): a posting commits only with a same-transaction
+ * LedgerPostingAuthorization and an ALLOWED audit row, which only the schema owner
+ * can create outside the (not yet posting-capable) authorized path. The two
+ * independent writers are therefore two separate schema-owner connections running
+ * the REAL adapter (`postInTransaction`) under owner-fixture authorizations
+ * (test/ledger-authorization-fixture.ts); postings are tenant-owned (a platform-owned
+ * posting cannot be authorized). The contention, replay and connection-isolation
+ * properties under test are those of ledger_post itself and are identity-independent.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Currency, PrismaClient } from "@prisma/client";
 import { fixturePrisma } from "./fixture-db";
-import { PrismaService } from "@/infra/prisma.service";
+import type { FinancePrismaService } from "@/infra/trust-prisma.service";
 import { parseDecimalToMicros } from "@/billing/money";
-import { type LedgerOwner, type LedgerPostInput, createTrustedLedgerContext } from "@/billing/ledger-contract";
+import type { LedgerPostInput } from "@/billing/ledger-contract";
 import { LedgerPostingService } from "@/billing/ledger-posting.service";
+import {
+  type FixtureAuthorization,
+  ensureFixtureOperation,
+  fixtureActor,
+  fixtureBillingAccount,
+  ownerAuthorizedPost,
+  ownerAuthorizedPostInTx,
+} from "./ledger-authorization-fixture";
 
 const fix = fixturePrisma;
-const appA = new PrismaService();
-const appB = new PrismaService(); // independent connection/pool
-const svcA = new LedgerPostingService(appA);
-const svcB = new LedgerPostingService(appB);
+// Two independent schema-owner connections/pools (see header: owner-fixture authorization).
+const ownerUrl = process.env.E2E_FIXTURE_DATABASE_URL as string;
+const dbA = new PrismaClient({ datasources: { db: { url: ownerUrl } } });
+const dbB = new PrismaClient({ datasources: { db: { url: ownerUrl } } });
+const svcA = new LedgerPostingService(dbA as unknown as FinancePrismaService);
+const svcB = new LedgerPostingService(dbB as unknown as FinancePrismaService);
 
 const RUN = `131e-${Date.now().toString(36)}`;
+const OP = "e2e_fixture.ledger_concurrency";
 const ACC: Record<string, string> = {};
 let TA = "";
 let TB = "";
+let ACTOR = "";
+let BA_A = "";
+let BA_B = "";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function deferred<T = void>() {
@@ -36,8 +58,10 @@ function deferred<T = void>() {
   const promise = new Promise<T>((res) => (resolve = res));
   return { promise, resolve };
 }
-const platformCtx = () => createTrustedLedgerContext({ owner: { kind: "platform" } as LedgerOwner, actorId: null, operation: "fund" });
-const tenantCtx = (tid: string) => createTrustedLedgerContext({ owner: { kind: "tenant", tenantId: tid }, actorId: null, operation: "fund" });
+const authFor = (tenant: "A" | "B"): FixtureAuthorization =>
+  tenant === "A"
+    ? { operation: OP, actorUserId: ACTOR, actorTenantId: TA, tenantId: TA, billingAccountId: BA_A, currency: Currency.USD, ledgerAccountIds: [ACC.taA, ACC.taL] }
+    : { operation: OP, actorUserId: ACTOR, actorTenantId: TB, tenantId: TB, billingAccountId: BA_B, currency: Currency.USD, ledgerAccountIds: [ACC.tbA, ACC.tbL] };
 
 /**
  * Build the F04 single-physical-connection Prisma URL by setting connection_limit=1
@@ -56,20 +80,22 @@ function singleConnectionUrl(databaseUrl: string | undefined): string {
   return parsed.toString();
 }
 
-function pInput(key: string, decimal = "1"): LedgerPostInput {
+/** A balanced posting between the two accounts of tenant A (or B). */
+function tInput(key: string, tenant: "A" | "B" = "A", decimal = "1"): LedgerPostInput {
+  const [debit, credit] = tenant === "A" ? [ACC.taA, ACC.taL] : [ACC.tbA, ACC.tbL];
   return {
     currency: Currency.USD, effectiveAt: new Date("2026-11-25T00:00:00Z"), idempotencyKey: key,
     legs: [
-      { accountId: ACC.platCash, amountMicros: parseDecimalToMicros(decimal) },
-      { accountId: ACC.platRev, amountMicros: parseDecimalToMicros(`-${decimal}`) },
+      { accountId: debit, amountMicros: parseDecimalToMicros(decimal) },
+      { accountId: credit, amountMicros: parseDecimalToMicros(`-${decimal}`) },
     ],
   };
 }
-async function mk(key: string, tenantId: string | null, code: string, type: "ASSET" | "LIABILITY" | "REVENUE", nb: "DEBIT" | "CREDIT") {
+async function mk(key: string, tenantId: string, code: string, type: "ASSET" | "LIABILITY", nb: "DEBIT" | "CREDIT") {
   ACC[key] = (await fix.ledgerAccount.create({ data: { tenantId, currency: Currency.USD, code, name: code, type, normalBalance: nb } })).id;
 }
 async function completedClaims(key: string): Promise<number> {
-  const r = (await fix.$queryRawUnsafe(`SELECT count(*)::int n FROM "IdempotencyKey" WHERE "operation"='fund' AND "key"=$1 AND "resultTransactionId" IS NOT NULL`, key)) as Array<{ n: number }>;
+  const r = (await fix.$queryRawUnsafe(`SELECT count(*)::int n FROM "IdempotencyKey" WHERE "operation"=$1 AND "key"=$2 AND "resultTransactionId" IS NOT NULL`, OP, key)) as Array<{ n: number }>;
   return r[0].n;
 }
 async function legCount(txId: string): Promise<{ n: number; s: string }> {
@@ -106,34 +132,36 @@ async function waitForBlockedBy(blockerPid: number, timeoutMs = 8000): Promise<{
 beforeAll(async () => {
   TA = (await fix.tenant.create({ data: { slug: `${RUN}-ta`, name: `${RUN}-ta`, type: "CUSTOMER" } })).id;
   TB = (await fix.tenant.create({ data: { slug: `${RUN}-tb`, name: `${RUN}-tb`, type: "CUSTOMER" } })).id;
-  await mk("platCash", null, `${RUN}-PCASH`, "ASSET", "DEBIT");
-  await mk("platRev", null, `${RUN}-PREV`, "REVENUE", "CREDIT");
   await mk("taA", TA, `${RUN}-TAA`, "ASSET", "DEBIT");
   await mk("taL", TA, `${RUN}-TAL`, "LIABILITY", "CREDIT");
   await mk("tbA", TB, `${RUN}-TBA`, "ASSET", "DEBIT");
   await mk("tbL", TB, `${RUN}-TBL`, "LIABILITY", "CREDIT");
+  await ensureFixtureOperation(fix, OP);
+  ACTOR = await fixtureActor(fix, RUN);
+  BA_A = await fixtureBillingAccount(fix, TA, RUN);
+  BA_B = await fixtureBillingAccount(fix, TB, RUN);
 }, 60_000);
 
 afterAll(async () => {
-  await Promise.all([appA.$disconnect(), appB.$disconnect()]);
+  await Promise.all([dbA.$disconnect(), dbB.$disconnect()]);
 });
 
-describe("F03-A — concurrent platform duplicates resolve to ONE transaction", () => {
+describe("F03-A — concurrent duplicates resolve to ONE transaction", () => {
   it("B is a distinct backend blocked BY A (pg_blocking_pids), then replays A's committed transaction", async () => {
     const key = `${RUN}-ccdup`;
     const claimed = deferred<number>(); // resolves with A's backend pid
     const release = deferred();
     let aPid = 0;
-    const aRun = appA.$transaction(async (tx) => {
-      const r = await svcA.postInTransaction(tx, platformCtx(), pInput(key));
+    const aRun = dbA.$transaction(async (tx) => {
+      const id = await ownerAuthorizedPostInTx(tx, svcA, authFor("A"), tInput(key));
       aPid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid;
       claimed.resolve(aPid);
       await release.promise; // hold the claim open, then commit when the callback returns
-      return r.transactionId;
+      return id;
     }, { timeout: 20_000 });
     await claimed.promise;
     let bDone = false;
-    const bRun = svcB.post(platformCtx(), pInput(key)).then((r) => { bDone = true; return r; });
+    const bRun = ownerAuthorizedPost(dbB, svcB, authFor("A"), tInput(key)).then((id) => { bDone = true; return id; });
     // DIRECT contention evidence: a distinct backend is blocked specifically BY A.
     const blocked = await waitForBlockedBy(aPid);
     expect(blocked.pid).not.toBe(aPid); // B is an independent physical connection
@@ -143,7 +171,7 @@ describe("F03-A — concurrent platform duplicates resolve to ONE transaction", 
     release.resolve(); // A commits
     const aId = await aRun;
     const bRes = await bRun;
-    expect(bRes.transactionId).toBe(aId); // both resolve the same UUID
+    expect(bRes).toBe(aId); // both resolve the same UUID
     expect(await completedClaims(key)).toBe(1); // exactly one completed claim
     expect(await legCount(aId)).toEqual({ n: 2, s: "0" }); // exactly one balanced leg set
   }, 40_000);
@@ -152,12 +180,12 @@ describe("F03-A — concurrent platform duplicates resolve to ONE transaction", 
 describe("F03-B — uncertain-commit recovery (simulated result loss, NOT a real network partition)", () => {
   it("reissuing the same key+payload after a committed post returns the original transaction", async () => {
     const key = `${RUN}-uncertain`;
-    const r1 = await svcA.post(platformCtx(), pInput(key));
+    const r1 = await ownerAuthorizedPost(dbA, svcA, authFor("A"), tInput(key));
     // simulate the caller losing r1 (no automatic retry performed by the service)
-    const r2 = await svcA.post(platformCtx(), pInput(key));
-    expect(r2.transactionId).toBe(r1.transactionId);
+    const r2 = await ownerAuthorizedPost(dbA, svcA, authFor("A"), tInput(key));
+    expect(r2).toBe(r1);
     expect(await completedClaims(key)).toBe(1);
-    expect(await legCount(r1.transactionId)).toEqual({ n: 2, s: "0" });
+    expect(await legCount(r1)).toEqual({ n: 2, s: "0" });
   });
 });
 
@@ -167,9 +195,9 @@ describe("F03-C — waiting-writer rollback (the blocked writer then succeeds)",
     const claimed = deferred<number>();
     const release = deferred();
     let aPid = 0;
-    const aRun = appA
+    const aRun = dbA
       .$transaction(async (tx) => {
-        await svcA.postInTransaction(tx, platformCtx(), pInput(key));
+        await ownerAuthorizedPostInTx(tx, svcA, authFor("A"), tInput(key));
         aPid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid;
         claimed.resolve(aPid);
         await release.promise;
@@ -178,7 +206,7 @@ describe("F03-C — waiting-writer rollback (the blocked writer then succeeds)",
       .then(() => "committed", (e: Error) => (e.message.includes("rollback-A") ? "rolledback" : Promise.reject(e)));
     await claimed.promise;
     let bDone = false;
-    const bRun = svcB.post(platformCtx(), pInput(key)).then((r) => { bDone = true; return r; });
+    const bRun = ownerAuthorizedPost(dbB, svcB, authFor("A"), tInput(key)).then((id) => { bDone = true; return id; });
     const blocked = await waitForBlockedBy(aPid); // B is blocked specifically BY A
     expect(blocked.pid).not.toBe(aPid); // independent physical connection
     expect(blocked.blockers).toContain(aPid);
@@ -187,64 +215,59 @@ describe("F03-C — waiting-writer rollback (the blocked writer then succeeds)",
     expect(await aRun).toBe("rolledback");
     const bRes = await bRun;
     expect(await completedClaims(key)).toBe(1); // exactly one completed claim (B's)
-    expect(await legCount(bRes.transactionId)).toEqual({ n: 2, s: "0" }); // balanced, no orphans
+    expect(await legCount(bRes)).toEqual({ n: 2, s: "0" }); // balanced, no orphans
   }, 40_000);
 });
 
 describe("F04 — transaction-local context isolation on connection reuse", () => {
   it("uses one physical connection and never leaks a stale GUC into a later posting", async () => {
-    const url = singleConnectionUrl(process.env.DATABASE_URL);
+    const url = singleConnectionUrl(process.env.E2E_FIXTURE_DATABASE_URL);
     const single = new PrismaClient({ datasources: { db: { url } } });
-    const svc = new LedgerPostingService(single as unknown as PrismaService);
+    const svc = new LedgerPostingService(single as unknown as FinancePrismaService);
+    const ownerOf = async (key: string, tenant: "A" | "B") => txnOwner(await ownerAuthorizedPost(single, svc, authFor(tenant), tInput(key, tenant)));
+    const gucs = async () =>
+      (await single.$queryRaw<Array<{ t: string | null; p: string | null; a: string | null; pid: number }>>`SELECT current_setting('app.tenant_id', true) AS t, current_setting('app.is_platform', true) AS p, current_setting('app.actor_id', true) AS a, pg_backend_pid() AS pid`)[0];
+    const unset = (v: string | null) => v === null || v === "";
     try {
       const pid0 = (await single.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid;
 
-      // tenant post → committed; same connection; GUC reverts after the tx
-      const ta = await svc.post(tenantCtx(TA), { currency: Currency.USD, effectiveAt: new Date("2026-11-25T00:00:00Z"), idempotencyKey: `${RUN}-s-ta`, legs: [{ accountId: ACC.taA, amountMicros: parseDecimalToMicros("1") }, { accountId: ACC.taL, amountMicros: parseDecimalToMicros("-1") }] });
-      expect(await txnOwner(ta.transactionId)).toBe(TA);
-      const after1 = (await single.$queryRaw<Array<{ t: string | null; p: string | null; a: string | null; pid: number }>>`SELECT current_setting('app.tenant_id', true) AS t, current_setting('app.is_platform', true) AS p, current_setting('app.actor_id', true) AS a, pg_backend_pid() AS pid`)[0];
+      // tenant A post → committed; same connection; GUCs revert after the tx
+      expect(await ownerOf(`${RUN}-s-ta`, "A")).toBe(TA);
+      const after1 = await gucs();
       expect(after1.pid).toBe(pid0); // single physical connection reused
-      expect(after1.t === null || after1.t === "").toBe(true); // transaction-local → no stale tenant value
+      expect(unset(after1.t)).toBe(true); // transaction-local → no stale tenant value
       expect(after1.p === null || after1.p === "" || after1.p === "off").toBe(true);
+      expect(unset(after1.a)).toBe(true); // no stale actor either
 
-      // platform post on the SAME connection → owner null (no leak from the tenant tx)
-      const p1 = await svc.post(platformCtx(), pInput(`${RUN}-s-p1`));
-      expect(await txnOwner(p1.transactionId)).toBeNull();
-
-      // rollback a tenant-B post, then platform again → still null owner, GUC reverted
+      // roll back a tenant-B post on the SAME connection → GUC reverted, nothing persisted
       await expect(single.$transaction(async (tx) => {
-        await svc.postInTransaction(tx as unknown as import("@prisma/client").Prisma.TransactionClient, tenantCtx(TB), { currency: Currency.USD, effectiveAt: new Date("2026-11-25T00:00:00Z"), idempotencyKey: `${RUN}-s-tb-rb`, legs: [{ accountId: ACC.tbA, amountMicros: parseDecimalToMicros("1") }, { accountId: ACC.tbL, amountMicros: parseDecimalToMicros("-1") }] });
+        await ownerAuthorizedPostInTx(tx, svc, authFor("B"), tInput(`${RUN}-s-tb-rb`, "B"));
         throw new Error("rb");
       })).rejects.toThrow("rb");
-      const afterRb = (await single.$queryRaw<Array<{ t: string | null }>>`SELECT current_setting('app.tenant_id', true) AS t`)[0];
-      expect(afterRb.t === null || afterRb.t === "").toBe(true); // reverted after rollback — no stale value
-      const p2 = await svc.post(platformCtx(), pInput(`${RUN}-s-p2`));
-      expect(await txnOwner(p2.transactionId)).toBeNull();
+      expect(unset((await gucs()).t)).toBe(true); // reverted after rollback — no stale value
+      expect(await completedClaims(`${RUN}-s-tb-rb`)).toBe(0);
 
-      // then a different tenant (B) commits with the correct owner
-      const tb = await svc.post(tenantCtx(TB), { currency: Currency.USD, effectiveAt: new Date("2026-11-25T00:00:00Z"), idempotencyKey: `${RUN}-s-tb`, legs: [{ accountId: ACC.tbA, amountMicros: parseDecimalToMicros("1") }, { accountId: ACC.tbL, amountMicros: parseDecimalToMicros("-1") }] });
-      expect(await txnOwner(tb.transactionId)).toBe(TB);
+      // then tenant A again, and tenant B, each with the correct owner
+      expect(await ownerOf(`${RUN}-s-ta2`, "A")).toBe(TA);
+      expect(await ownerOf(`${RUN}-s-tb`, "B")).toBe(TB);
 
-      // DIRECT tenant A → tenant B adjacency on the SAME connection (no intervening
-      // platform post): proves no stale tenant GUC from A's tx authorizes B's.
-      const taDirect = await svc.post(tenantCtx(TA), { currency: Currency.USD, effectiveAt: new Date("2026-11-25T00:00:00Z"), idempotencyKey: `${RUN}-s-tad`, legs: [{ accountId: ACC.taA, amountMicros: parseDecimalToMicros("1") }, { accountId: ACC.taL, amountMicros: parseDecimalToMicros("-1") }] });
-      expect(await txnOwner(taDirect.transactionId)).toBe(TA);
-      const betweenAB = (await single.$queryRaw<Array<{ t: string | null }>>`SELECT current_setting('app.tenant_id', true) AS t`)[0];
-      expect(betweenAB.t === null || betweenAB.t === "").toBe(true); // reverted between A and B
-      const tbDirect = await svc.post(tenantCtx(TB), { currency: Currency.USD, effectiveAt: new Date("2026-11-25T00:00:00Z"), idempotencyKey: `${RUN}-s-tbd`, legs: [{ accountId: ACC.tbA, amountMicros: parseDecimalToMicros("1") }, { accountId: ACC.tbL, amountMicros: parseDecimalToMicros("-1") }] });
-      expect(await txnOwner(tbDirect.transactionId)).toBe(TB); // owner is B, never a stale A
+      // DIRECT tenant A → tenant B adjacency on the SAME connection: no stale tenant
+      // GUC from A's tx reaches B's.
+      expect(await ownerOf(`${RUN}-s-tad`, "A")).toBe(TA);
+      expect(unset((await gucs()).t)).toBe(true); // reverted between A and B
+      expect(await ownerOf(`${RUN}-s-tbd`, "B")).toBe(TB); // owner is B, never a stale A
     } finally {
       await single.$disconnect();
     }
   }, 30_000);
 
   it("rejects a forged context (missing provenance) with no DB effect", async () => {
-    await expect(svcA.post({ owner: { kind: "platform" }, actorId: null, operation: "fund" } as never, pInput(`${RUN}-forged`))).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
+    await expect(svcA.post({ owner: { kind: "tenant", tenantId: TA }, actorId: ACTOR, operation: OP, authorizationId: "01930000-0000-7000-8000-00000000a0b1" } as never, tInput(`${RUN}-forged`))).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
   });
 
   it("rejects a missing context (null / undefined) with no DB effect", async () => {
-    await expect(svcA.post(null as never, pInput(`${RUN}-null`))).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
-    await expect(svcA.post(undefined as never, pInput(`${RUN}-undef`))).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
+    await expect(svcA.post(null as never, tInput(`${RUN}-null`))).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
+    await expect(svcA.post(undefined as never, tInput(`${RUN}-undef`))).rejects.toMatchObject({ kind: "MISSING_AUTHORIZATION_CONTEXT" });
   });
 });
 

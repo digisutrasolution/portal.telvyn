@@ -47,6 +47,8 @@ model User {
   stepUpGrants   StepUpGrant[]
   // Financial audit (Phase 13-2B S2, BA-14): events this user performed (FK RESTRICT).
   financialAuditEvents FinancialAuditEvent[]
+  // Phase 13-3A: posting authorizations this user obtained (FK RESTRICT).
+  ledgerPostingAuthorizations LedgerPostingAuthorization[]
   // Billing accounts this user provisioned (Phase 13-2B S5).
   provisionedBillingAccounts BillingAccount[] @relation("BillingAccountProvisionedBy")
   // S6: lifecycle transitions this user performed (append-only history).
@@ -122,6 +124,9 @@ model Tenant {
   // only — no new column on Tenant. FKs are ON DELETE RESTRICT (audit is evidence).
   financialAuditEventsOwned FinancialAuditEvent[] @relation("FinancialAuditOwnerTenant")
   financialAuditEventsActed FinancialAuditEvent[] @relation("FinancialAuditActorTenant")
+  // Phase 13-3A posting authorizations (owner tenant / actor tenant).
+  ledgerPostingAuthorizationsOwned LedgerPostingAuthorization[] @relation("LedgerPostingAuthorizationOwnerTenant")
+  ledgerPostingAuthorizationsActed LedgerPostingAuthorization[] @relation("LedgerPostingAuthorizationActorTenant")
   // S6: lifecycle transitions performed from this (platform) tenant.
   billingAccountTransitionsActed BillingAccountTransition[] @relation("BillingAccountTransitionActorTenant")
 
@@ -1326,6 +1331,8 @@ model LedgerTransaction {
   idempotencyKey IdempotencyKey? // 1:1 via IdempotencyKey.resultTransactionId (unique)
   // Financial audit back-relation (Phase 13-2B S2) — no column on this table.
   financialAuditEvents FinancialAuditEvent[]
+  // Phase 13-3A: the authorization consumed by this posting.
+  postingAuthorizations LedgerPostingAuthorization[]
 
   @@index([ownerTenantId, effectiveAt])
   @@index([correlationId])
@@ -1451,6 +1458,8 @@ model BillingAccount {
   ledgerAccounts LedgerAccount[]
   // Lifecycle history (Phase 13-2B S6) — written only by billing.billing_account_transition.
   transitions BillingAccountTransition[]
+  // Phase 13-3A posting authorizations — written only by billing.ledger_context_authorize.
+  postingAuthorizations LedgerPostingAuthorization[]
 
   @@unique([id, tenantId]) // composite-FK target for same-tenant lineage (and S2 audit attribution)
   @@unique([id, tenantId, currency]) // composite-FK target for LedgerAccount links (S4, BA-04)
@@ -1485,6 +1494,8 @@ model StepUpGrant {
 
   // Financial audit back-relation (Phase 13-2B S2) — no column on this table.
   financialAuditEvents FinancialAuditEvent[]
+  // Phase 13-3A posting authorizations bound to this grant.
+  postingAuthorizations LedgerPostingAuthorization[]
 
   @@index([userId, sessionId])
   @@index([tenantId])
@@ -1583,4 +1594,63 @@ model BillingAccountTransition {
   @@index([billingAccountId, createdAt])
   @@index([actorUserId])
   @@index([actorTenantId])
+}
+
+/// Phase 13-3A (ADR-0023 TB-R7) — database operation catalogue. One row per
+/// approved posting-capable operation (BA-11). Written ONLY by the schema owner
+/// through a reviewed migration (guard trigger AZ011; no runtime privilege);
+/// EMPTY until an operation is approved. billing.ledger_context_authorize derives
+/// permission, actor scopes, step-up purpose (= key) and allowed account statuses
+/// from this row, never from the caller. CHECKs (raw SQL): key format and not
+/// `ledger_context.mint`; permission billing.<resource>.<action>; 1-2 scopes in
+/// {TENANT, PLATFORM}; at least one status, never CLOSED.
+model FinancialOperation {
+  id              String                 @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  key             String                 @unique
+  permission      String
+  actorScopes     String[]
+  allowedStatuses BillingAccountStatus[]
+  createdAt       DateTime               @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime               @default(now()) @updatedAt @db.Timestamptz(6)
+  deletedAt       DateTime?              @db.Timestamptz(6)
+
+  postingAuthorizations LedgerPostingAuthorization[]
+}
+
+/// Phase 13-3A (ADR-0023 TB-R8/R9) — single-use posting authorization bound to
+/// the database transaction that created it (transactionXid = pg_current_xact_id(),
+/// stamped by the guard). Created only by billing.ledger_context_authorize
+/// (definer owner) and consumed exactly once by billing.ledger_post (LG040
+/// otherwise); binding immutable (LP003), never deleted (LP004). No runtime
+/// identity holds any privilege on it.
+model LedgerPostingAuthorization {
+  id                  String             @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  transactionXid      Unsupported("xid8")
+  operation           String
+  financialOperation  FinancialOperation @relation(fields: [operation], references: [key], onDelete: Restrict, onUpdate: Restrict)
+  actorUserId         String             @db.Uuid
+  actorUser           User               @relation(fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actorTenantId       String             @db.Uuid
+  actorTenant         Tenant             @relation("LedgerPostingAuthorizationActorTenant", fields: [actorTenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  tenantId            String             @db.Uuid
+  tenant              Tenant             @relation("LedgerPostingAuthorizationOwnerTenant", fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  billingAccountId    String             @db.Uuid
+  billingAccount      BillingAccount     @relation(fields: [billingAccountId, tenantId, currency], references: [id, tenantId, currency], onDelete: Restrict, onUpdate: Restrict)
+  currency            Currency
+  ledgerAccountIds    String[]           @db.Uuid
+  stepUpGrantId       String?            @db.Uuid
+  stepUpGrant         StepUpGrant?       @relation(fields: [stepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  ledgerTransactionId String?            @db.Uuid
+  ledgerTransaction   LedgerTransaction? @relation(fields: [ledgerTransactionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  consumedAt          DateTime?          @db.Timestamptz(6)
+  createdAt           DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt           DateTime           @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@index([operation])
+  @@index([actorUserId, createdAt])
+  @@index([actorTenantId])
+  @@index([tenantId])
+  @@index([billingAccountId, createdAt])
+  @@index([stepUpGrantId])
+  @@index([ledgerTransactionId])
 }

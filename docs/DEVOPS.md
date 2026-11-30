@@ -258,6 +258,34 @@ PUBLIC`, `GRANT EXECUTE TO telvyn_app`) as the owner. The `WITH SET TRUE`
 membership is established just-in-time for the migration window and removed by the
 bootstrap admin afterward; the runtime role (`telvyn_app`) never holds it.
 
+## Financial trust-boundary identities (Phase 13-3A, ADR-0023) — EXISTING
+
+Two more least-privilege runtime LOGIN roles join `telvyn_app`: **`telvyn_authn`** (MFA state +
+step-up issuance) and **`telvyn_finance`** (financial functions, grant consumption, financial
+audit). They are created by the admin script `scripts/db/trust-roles-bootstrap.sql` (never by a
+migration) **before** `prisma migrate deploy` reaches `20261130190000_financial_trust_boundary`,
+which fails closed (`ledger-migration-pre.sql` too) if they are missing or elevated. All table,
+column and function privileges are granted by that migration and drift-checked
+(`TRUST_BOUNDARY_DRIFT_OK`). The API refuses to boot without `AUTHN_DATABASE_URL` and
+`FINANCE_DATABASE_URL` (one Prisma client per identity — three connection pools, OPS-POOL-001).
+
+- **CI** (`.github/workflows/ci.yml`): after the restricted-role bootstrap, the workflow generates
+  masked per-run `AUTHN_PW` / `FINANCE_PW`, runs `trust-roles-bootstrap.sql`
+  (`-v confirm_target=1 -v db_name=telvyn`), sets the passwords and exports
+  `CI_AUTHN_DATABASE_URL` / `CI_FINANCE_DATABASE_URL`. They are mapped to
+  `AUTHN_DATABASE_URL` / `FINANCE_DATABASE_URL` **only** in the E2E-marker and E2E steps; the unit
+  lane and the build never see a data-plane credential.
+- **Guarded E2E lane:** Gate A additionally parses `AUTHN_DATABASE_URL` / `FINANCE_DATABASE_URL`
+  (same host/port/database as `DATABASE_URL`, users `telvyn_authn` / `telvyn_finance`;
+  `SPLIT_TARGET` otherwise) and Gate B verifies both identities are the expected restricted roles
+  on the same server (`SPLIT_SERVER`, `RUNTIME_ROLE_NOT_RESTRICTED`). `scripts/test/e2e-local.ps1`
+  reads them from `.env.ledger-dev.roles` (local-isolated) or builds them from `AUTHN_PASSWORD` /
+  `FINANCE_PASSWORD` (verify profiles), never prints them and clears them afterwards.
+- **Ledger fixtures:** positive ledger-invariant tests run as the schema owner with operation keys
+  in the reserved `e2e_fixture.` namespace (`test/ledger-authorization-fixture.ts`); the drift
+  check accepts such catalogue rows only on a database carrying the admin-set
+  `telvyn.e2e_instance` marker.
+
 ## To fill in as they land
 
 Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod hosting

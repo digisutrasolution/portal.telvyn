@@ -11,13 +11,16 @@ import {
   isTrustedLedgerContext,
 } from "./ledger-contract";
 
+/** 13-3A: a syntactically valid posting-authorization id (unit tests never reach the database). */
+const TEST_AUTHORIZATION_ID = "01930000-0000-7000-8000-00000000a001";
+
 const A1 = "01a21242-0000-7000-8000-00000000a001";
 const A2 = "01a21242-0000-7000-8000-00000000a002";
 const TENANT = "01a21242-0000-7000-8000-0000000d0001";
 const ACTOR = "01a21242-0000-7000-8000-00000000c001";
 
-const platformCtx = createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "fund" });
-const tenantCtx = createTrustedLedgerContext({ owner: { kind: "tenant", tenantId: TENANT }, actorId: ACTOR, operation: "fund" });
+const platformCtx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "fund" });
+const tenantCtx = createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "tenant", tenantId: TENANT }, actorId: ACTOR, operation: "fund" });
 
 function input(overrides: Partial<LedgerPostInput> = {}): LedgerPostInput {
   return {
@@ -39,9 +42,9 @@ describe("trusted context", () => {
     expect(isTrustedLedgerContext(null)).toBe(false);
   });
   it("rejects an invalid tenant/actor uuid and an empty operation", () => {
-    expect(() => createTrustedLedgerContext({ owner: { kind: "tenant", tenantId: "not-a-uuid" }, actorId: null, operation: "fund" })).toThrow(LedgerError);
-    expect(() => createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: "bad", operation: "fund" })).toThrow(LedgerError);
-    expect(() => createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "  " })).toThrow(LedgerError);
+    expect(() => createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "tenant", tenantId: "not-a-uuid" }, actorId: null, operation: "fund" })).toThrow(LedgerError);
+    expect(() => createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: "bad", operation: "fund" })).toThrow(LedgerError);
+    expect(() => createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "  " })).toThrow(LedgerError);
   });
 });
 
@@ -67,7 +70,7 @@ describe("canonical fingerprint", () => {
     expect(computeFingerprint(platformCtx, input({ effectiveAt: new Date("2026-11-26T00:00:00Z") }))).not.toBe(base);
     expect(computeFingerprint(platformCtx, input({ currency: Currency.EUR }))).not.toBe(base);
     expect(computeFingerprint(tenantCtx, input())).not.toBe(base); // owner + actor differ
-    expect(computeFingerprint(createTrustedLedgerContext({ owner: { kind: "platform" }, actorId: null, operation: "adjust" }), input())).not.toBe(base);
+    expect(computeFingerprint(createTrustedLedgerContext({ authorizationId: TEST_AUTHORIZATION_ID, owner: { kind: "platform" }, actorId: null, operation: "adjust" }), input())).not.toBe(base);
   });
 });
 

@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
-import { PrismaService } from "@/infra/prisma.service";
+import { AuthnPrismaService } from "@/infra/trust-prisma.service";
 import { MfaService } from "./mfa.service";
 
 /**
@@ -45,8 +45,6 @@ export interface StepUpBinding {
   purpose: string;
 }
 
-type Db = PrismaService | Prisma.TransactionClient;
-
 /**
  * Server-side financial step-up (ADR-0022 Amendment 5 BA-15, Phase 13-2B S1).
  *
@@ -63,13 +61,16 @@ type Db = PrismaService | Prisma.TransactionClient;
  * run inside the caller's transaction (so the protected change and the grant
  * consumption commit or roll back together).
  *
- * INERT in S1: no controller exposes it and no operation requires it yet. The
- * client never supplies identity, timestamps or authorization claims.
+ * Identities (Phase 13-3A, ADR-0023 TB-R5): `issue` runs as telvyn_authn — the
+ * only runtime identity that may INSERT a grant (guard AZ011); `consume` runs on
+ * the caller's FINANCIAL transaction (telvyn_finance — the only runtime identity
+ * that may stamp "consumedAt"). The general runtime role can do neither.
+ * The client never supplies identity, timestamps or authorization claims.
  */
 @Injectable()
 export class StepUpService {
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly prisma: AuthnPrismaService,
     private readonly mfa: MfaService,
   ) {}
 
@@ -86,7 +87,7 @@ export class StepUpService {
     return { grantId: rows[0].id, expiresAt: rows[0].expiresAt };
   }
 
-  async consume(grantId: string, binding: StepUpBinding, db: Db = this.prisma): Promise<void> {
+  async consume(grantId: string, binding: StepUpBinding, db: Prisma.TransactionClient): Promise<void> {
     const rows = await db.$queryRaw<Array<{ id: string }>>`
       UPDATE "StepUpGrant" g SET "consumedAt" = now()
       FROM "Session" s, "User" u
