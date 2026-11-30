@@ -930,6 +930,11 @@ database:
   history is never modified. Platform reads write an `AuditLog` entry with filter metadata only.
 - **No write side effects:** READ ONLY transaction + 5 s statement timeout; E2E proves no financial row
   changes and consistent reads during concurrent S6 transitions.
+- **Capacity (follow-up 2026-11-30):** when reads cannot get a connection or transaction slot in time, or hit
+  the statement timeout, the API returns 503 (generic message; only the error code is logged) instead of a
+  500. Authorization, tenant scope and integrity are unaffected — nothing is read or written on that path,
+  and a failed platform read writes no `AuditLog` row. No per-caller rate limit exists on the read routes;
+  rate limiting and pool sizing are activation items.
 - **Honest limits:** the database re-verifies the *claimed* actor's authority but cannot authenticate the
   caller; code already running as the runtime role could name a real reader (same runtime-trust class as
   the open `StepUpGrant` insertion weakness — S8 does not rely on step-up and adds no grant path). Not a

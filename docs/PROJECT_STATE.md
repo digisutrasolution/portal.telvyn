@@ -172,7 +172,8 @@ Endpoints: tenant `GET /v1/billing-accounts`, `/{id}`, `/{id}/transitions` (own 
 (25 / 100); READ ONLY + 5 s statement timeout. **Metadata only:** balances / statements (before 13-3) and
 exports are not part of S8. Merged as PR #37 (`c36d84f`); its post-merge CI
 (job 141723682366) failed one S8 E2E test on a test-harness connection reset (`ECONNRESET`, concurrent
-supertest requests against a non-listening server); fixed test-only in the follow-up PR (the suite listens once).
+supertest requests against a non-listening server); fixed test-only in the follow-up PR (the suite listens once). A second follow-up maps read capacity
+exhaustion (P2024 / P2028 / 57014 / 53300) to 503 instead of 500.
 Evidence: EXECUTED 2026-11-30 on `verify-clean`: 24/24 migration checksums match the committed migration files; every drift block incl. `FINANCIAL_READ_DRIFT_OK` and `PRIV_CHECK_OK`; S8 E2E 27/27; full E2E lane 36 files passed / 3 skipped, 419 tests passed / 3 skipped (no lease abort); API unit 51 files / 622 passed; web 39 / 257 passed; typecheck, lint, production build and `prisma validate` green.
 **Tracked security gates:** financial-permission assignment/delegation governance (provision, suspend,
 close and the three S8 read keys — no real-user assignment); runtime-role `StepUpGrant` insertion weakness;

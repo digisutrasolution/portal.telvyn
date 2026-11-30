@@ -16,13 +16,14 @@ import { fixturePrisma } from "./fixture-db";
  *   - keyset pagination (default 25, max 100), allowlisted filters, no sort;
  *   - platform reads recorded in the operational audit log;
  *   - no write side effects; consistent reads under concurrent S6 transitions;
- *   - the runtime role reads only through the SECURITY DEFINER functions.
+ *   - the runtime role reads only through the SECURITY DEFINER functions;
+ *   - capacity exhaustion (real P2028 / 57014 errors) is a 503, never a 500.
  * Balances are NOT part of S8 (BA-12: balance/statement functions before 13-3),
  * so currency-aggregation and exact-money serialization are not applicable here.
  * Fixture accounts are inserted by the table owner; readers receive the keys via
  * fixture custom roles only (no runtime assignment path). Nothing is deleted.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { authenticator } from "otplib";
 import { PrismaClient } from "@prisma/client";
@@ -36,6 +37,7 @@ import { createApp } from "../src/main";
 import { TokenService } from "../src/auth/token.service";
 import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
+import { PrismaService } from "../src/infra/prisma.service";
 import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billing-fixtures";
 
 const fix = fixturePrisma;
@@ -500,6 +502,91 @@ describe("no write side effects; consistent reads under concurrent transitions",
     const final = await get(readerA, `/v1/billing-accounts/${target}/transitions`);
     expect(final.body.items.map((t: { toStatus: string }) => t.toStatus)).toEqual(["ACTIVE", "SUSPENDED"]);
     expect((await get(readerA, `/v1/billing-accounts/${target}`)).body.status).toBe("ACTIVE");
+  });
+});
+
+describe("capacity exhaustion → 503 (real PostgreSQL / Prisma errors, restricted role)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** A runtime-role client with ONE pooled connection (same verified target as DATABASE_URL). */
+  function singleConnectionClient(): PrismaClient {
+    const u = new URL(process.env.DATABASE_URL as string);
+    u.searchParams.set("connection_limit", "1");
+    u.searchParams.set("application_name", "s8-overload-probe");
+    return new PrismaClient({ datasources: { db: { url: u.toString() } } });
+  }
+
+  /** P2028: a second read transaction cannot start while the only connection is held. */
+  async function realTransactionStartTimeout(): Promise<unknown> {
+    const db = singleConnectionClient();
+    await db.$connect();
+    try {
+      const holder = db.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe("SELECT pg_sleep(1.5)");
+      }, { timeout: 10_000, maxWait: 5_000 });
+      await new Promise((r) => setTimeout(r, 200));
+      let captured: unknown;
+      try {
+        await db.$transaction(async (tx) => tx.$executeRawUnsafe("SELECT 1"), { timeout: 5_000, maxWait: 200 });
+      } catch (e) {
+        captured = e;
+      }
+      await holder;
+      return captured;
+    } finally {
+      await db.$disconnect();
+    }
+  }
+
+  /** 57014: the statement timeout cancels a read on the restricted runtime role. */
+  async function realStatementTimeout(): Promise<unknown> {
+    try {
+      await runtime.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe("SET TRANSACTION READ ONLY");
+        await tx.$executeRawUnsafe("SET LOCAL statement_timeout = 50");
+        await tx.$executeRawUnsafe("SELECT pg_sleep(1)");
+      }, TX);
+    } catch (e) {
+      return e;
+    }
+    return undefined;
+  }
+
+  it("the captured errors are the genuine overload codes", async () => {
+    expect((await realTransactionStartTimeout()) as { code?: string }).toMatchObject({ code: "P2028" });
+    expect((await realStatementTimeout()) as { code?: string; meta?: { code?: string } }).toMatchObject({ code: "P2010", meta: { code: "57014" } });
+  });
+
+  it.each([
+    ["transaction could not start (P2028)", realTransactionStartTimeout],
+    ["statement timeout (57014)", realStatementTimeout],
+  ])("a %s on a tenant or platform read is a 503 without internals", async (_label, capture) => {
+    const err = await capture();
+    expect(err).toBeDefined();
+    const prisma = app.get(PrismaService);
+    const spy = vi.spyOn(prisma, "$transaction").mockRejectedValue(err);
+    for (const path of [`/v1/billing-accounts`, `/v1/billing-accounts/${fx.a1}`, `/v1/billing-accounts/${fx.a1}/transitions`]) {
+      const res = await get(readerA, path);
+      expect(res.status, path).toBe(503);
+      expect(JSON.stringify(res.body), path).not.toMatch(/P20\d\d|57014|prisma|pg_sleep|statement|transaction API/i);
+    }
+    const pr = await actor({ tenantId: fx.P, perms: [READ, AUDIT] });
+    expect((await get(pr, `/v1/platform/billing-accounts/${fx.a1}`)).status).toBe(503);
+    expect((await get(pr, "/v1/platform/financial-audit-events")).status).toBe(503);
+    expect(spy).toHaveBeenCalled();
+    // Nothing was read, so nothing is recorded as a platform read.
+    expect(await fix.auditLog.count({ where: { actorId: pr.userId } })).toBe(0);
+  });
+
+  it("authority and input errors keep their status; an unrelated fault stays a 500", async () => {
+    const prisma = app.get(PrismaService);
+    vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("unexpected"));
+    expect((await get(readerA, "/v1/billing-accounts")).status).toBe(500);
+    vi.restoreAllMocks();
+    expect((await get(readerA, "/v1/billing-accounts")).status).toBe(200);
+    expect((await get(readerB, `/v1/billing-accounts/${fx.a1}`)).status).toBe(404);
   });
 });
 
