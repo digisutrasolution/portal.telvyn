@@ -871,3 +871,50 @@ END
 $$;
 
 \echo 'FINANCIAL_READ_DRIFT_OK: read functions, scope/MFA checks, masked projections, ACLs and runtime table denials verified.'
+
+-- =============================================================================
+-- Trusted ledger-context authorization (Phase 13-2B S7; ADR-0022 BA-09,
+-- Amendment 8). billing.ledger_context_authorize is raw SQL - this block is its
+-- drift authority: security mode, owner, hardened config, ACL, the authority
+-- checks it must keep and the statements it must never gain.
+-- =============================================================================
+DO $$
+DECLARE
+  v int; v_txt text;
+  v_sig text := 'billing.ledger_context_authorize(uuid,uuid,text,text,text,uuid,uuid,"BillingAccountStatus"[])';
+BEGIN
+  IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
+  SELECT count(*) INTO v FROM pg_proc p
+   WHERE p.oid = to_regprocedure(v_sig) AND p.prosecdef AND p.provolatile = 'v'
+     AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+     AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, VOLATILE, owned by telvyn_ledger_fn, hardened', v_sig; END IF;
+
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
+  IF v_txt NOT LIKE '%financial_read_actor_scope%'
+     OR v_txt NOT LIKE '%"consumedAt" = transaction_timestamp()%'
+     OR v_txt NOT LIKE '%billing_account_lock_ordered%'
+     OR v_txt NOT LIKE '%''CLOSED''%'
+     OR v_txt NOT LIKE '%"billingAccountId" = p_billing_account_id%'
+     OR v_txt NOT LIKE '%v_lock.tenant_id <> p_actor_tenant_id%' THEN
+    RAISE EXCEPTION 'DRIFT: ledger_context_authorize lost an authority, step-up, lock, lifecycle or scope check';
+  END IF;
+  IF v_txt ILIKE '%EXECUTE %' OR v_txt ~* '\m(INSERT|UPDATE|DELETE|TRUNCATE)\M' OR v_txt LIKE '%ledger_post%' THEN
+    RAISE EXCEPTION 'DRIFT: ledger_context_authorize gained dynamic SQL, a write or a posting call';
+  END IF;
+
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+    RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
+  END IF;
+
+  -- S7 adds no runtime path around the function: still no lock primitive and no
+  -- direct financial table access for the runtime.
+  IF has_function_privilege('telvyn_app', 'billing.billing_account_lock_ordered(uuid[])', 'EXECUTE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app must NOT execute billing_account_lock_ordered';
+  END IF;
+END
+$$;
+
+\echo 'LEDGER_CONTEXT_DRIFT_OK: ledger_context_authorize security mode, authority checks, ACL and runtime boundary verified.'

@@ -947,6 +947,28 @@ database:
   activation gate); Node 20 CI maintenance (OPEN); S2 review register (`BILLING.md`; X-R03 now resolved,
   X-R06 open for S7, M-R02 owner decision).
 
+## Trusted ledger-context minting — IMPLEMENTED, INERT (Phase 13-2B S7, 2026-11-30; NOT deployed)
+
+ADR-0022 BA-09, Amendment 8.
+- **Boundary:** one production module mints contexts (`FinancialAuthorizationService`); an architecture test
+  and an ESLint import rule fail the build otherwise. A plain, spread, cloned or brand-copied object is never
+  a context (WeakSet registry, 13-1). Contexts are single-use and, when minted, bound to their transaction,
+  BillingAccount, currency and ledger accounts through a module-private map.
+- **Authority is server-derived and re-verified:** scope from the session's tenant, permissions from the S1
+  effective set (wildcard-excluded keys need explicit assignment and MFA), a step-up grant consumed in the
+  same transaction, then the SECURITY DEFINER `billing.ledger_context_authorize` re-checks the claimed actor,
+  key, MFA, grant, scope, lifecycle and linked ledger accounts under the account lock. Forged client-side
+  claims (permission set, tenant type, foreign session or purpose grants) are refused — E2E-proven through
+  the restricted runtime role.
+- **Step-up insertion weakness (OPEN, Amendment 8 S7-R8):** the runtime role can INSERT `StepUpGrant` rows
+  and set `consumedAt`, so a holder of the runtime credential could fabricate a consumed grant without TOTP;
+  the database cannot verify TOTP. S7 does not widen this — that holder can already call
+  `billing.ledger_post` directly — but it remains an activation prerequisite needing its own trust-boundary
+  design. Not resolved here.
+- **Governance:** no new permission; no assignment or delegation path for any financial key.
+- **Limit:** in-process provenance does not defend against a compromised runtime; only database privileges,
+  structural constraints and future RLS (ADR-0005) do.
+
 ## QA-LEASE-001 — E2E run-lease false detection (OPEN, reliability)
 
 - **Evidence (EXECUTED/OBSERVED, `local-verify`, 2026-11-27/28):** 5 full E2E attempts — 3 passed, 2 aborted

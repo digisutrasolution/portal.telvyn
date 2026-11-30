@@ -5,6 +5,20 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Added
+- 2026-11-30 — **Phase 13-2B S7: trusted ledger-context minting boundary (inert).** ADR-0022 Amendment 8
+  (S7-R1..R9). `FinancialAuthorizationService.mintLedgerContext` is the only producer of trusted ledger
+  contexts (architecture test + ESLint import rule). It mints inside the caller's tracked transaction after
+  catalog, scope, explicit permission + MFA and same-transaction step-up checks, and after the new SECURITY
+  DEFINER `billing.ledger_context_authorize` (migration `20261130150000`) re-verifies the actor, grant,
+  scope, lifecycle and linked ledger accounts under the BA-07 account lock. Contexts are single-use and bound
+  to their transaction, BillingAccount, currency and ledger accounts; `LedgerPostingService` enforces both.
+  The decision is audited as `ledger_context.mint` (ALLOWED same-transaction, DENIED own-transaction). The
+  production operation catalog is empty — no posting operation, posting permission or matrix entry exists,
+  and nothing calls the service. Drift block `LEDGER_CONTEXT_DRIFT_OK`, runtime privilege negatives, unit
+  and E2E tests through the restricted runtime role. The runtime `StepUpGrant` insertion weakness is assessed
+  (does not widen S7) and stays OPEN.
+
 ### Fixed
 - 2026-11-30 — **S8 financial reads: capacity exhaustion is a 503, not a 500.** Under heavy concurrent load
   a read could not start its interactive transaction within 5 s (Prisma P2028) and surfaced as an HTTP 500.

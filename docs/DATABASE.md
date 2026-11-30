@@ -582,3 +582,23 @@ schema-qualified names, contain no dynamic SQL, are STABLE and have PUBLIC revok
   date filter (≈1 ms); history → sequential scan of 109 rows (≈0.06 ms; the `(billingAccountId, createdAt)`
   index exists for larger sets). **No new index** — the plans do not justify one at this size; revisit with
   production-scale data.
+
+## Ledger-context authorization — IMPLEMENTED (Phase 13-2B S7, 2026-11-30, ADR-0022 Amendment 8)
+
+Migration `20261130150000_ledger_context_authorization` adds one function and no table.
+
+- `billing.ledger_context_authorize(actor uuid, actor_tenant uuid, scope text, permission text,
+  step_up_purpose text, step_up_grant uuid, billing_account uuid, allowed_statuses "BillingAccountStatus"[])`
+  → `(billing_account_id, tenant_id, currency, mode, status, ledger_account_ids uuid[])`.
+  SECURITY DEFINER, owner `telvyn_ledger_fn`, `search_path = pg_catalog, pg_temp`, VOLATILE (it locks), no
+  dynamic SQL, no writes. Checks: arguments (`billing.<r>.<a>` key, CLOSED never allowed) → LC003; actor via
+  `financial_read_actor_scope` (active user + MFA, active membership + tenant, exact key through an explicit
+  role) and scope vs tenant type → LC001; grant for this actor / tenant / purpose with
+  `consumedAt = transaction_timestamp()` → LC002; `billing_account_lock_ordered` (2 s `lock_timeout`, 55P03);
+  unknown or (tenant scope) foreign account → LC004; status not allowed → LC005; no linked ledger account in
+  the account currency → LC006.
+- **ACL:** EXECUTE `{telvyn_ledger_fn, telvyn_app}`; no PUBLIC. Uses existing function-owner column grants
+  only. The runtime still cannot execute the lock primitive or read any financial table.
+- **Drift / privilege:** `LEDGER_CONTEXT_DRIFT_OK` (security mode, owner, config, ACL, required checks, no
+  write / dynamic SQL / posting call) and runtime negatives in `ci-privilege-check.sql` (forged actor → LC001;
+  lock primitive, DROP and ALTER → 42501).

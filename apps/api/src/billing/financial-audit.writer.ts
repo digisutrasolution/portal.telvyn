@@ -24,6 +24,14 @@ import {
   TransitionAuditDetailsSchema,
   TransitionDeniedDetailsSchema,
 } from "./billing-account-lifecycle.contract";
+import { WILDCARD_EXCLUDED_KEYS } from "@/authz/permission-catalog";
+import {
+  LEDGER_CONTEXT_MINT_OPERATION,
+  LEDGER_CONTEXT_MINTED_REASON,
+  LEDGER_CONTEXT_REFUSALS,
+  LedgerContextAuditDetailsSchema,
+  LedgerContextDeniedDetailsSchema,
+} from "./financial-authorization.contract";
 
 /**
  * Financial audit writer — ADR-0022 Amendment 5 BA-14, Phase 13-2B S2 (owner
@@ -65,7 +73,8 @@ export interface FinancialAuditOperationSpec {
   denied: { details: ZodTypeAny | null; reasonCodes: readonly string[] };
 }
 
-/** The approved financial operation catalog (F1; provisioning named in S5, lifecycle transitions in S6). */
+/** The approved financial operation catalog (F1; provisioning named in S5, lifecycle transitions in S6,
+ *  the ledger-context minting decision in S7 — its permission is the minted operation's explicit key). */
 export const FINANCIAL_AUDIT_OPERATIONS: ReadonlyMap<string, FinancialAuditOperationSpec> = new Map([
   [
     BILLING_ACCOUNT_PROVISION_OPERATION,
@@ -91,6 +100,14 @@ export const FINANCIAL_AUDIT_OPERATIONS: ReadonlyMap<string, FinancialAuditOpera
         reasonCodes: TRANSITION_ALLOWED_REASON_CODES,
       },
       denied: { details: TransitionDeniedDetailsSchema, reasonCodes: TRANSITION_DENIED_REASON_CODES },
+    },
+  ],
+  [
+    LEDGER_CONTEXT_MINT_OPERATION,
+    {
+      permission: [...WILDCARD_EXCLUDED_KEYS],
+      allowed: { before: null, after: null, details: LedgerContextAuditDetailsSchema, reasonCodes: [LEDGER_CONTEXT_MINTED_REASON] },
+      denied: { details: LedgerContextDeniedDetailsSchema, reasonCodes: LEDGER_CONTEXT_REFUSALS },
     },
   ],
 ]);

@@ -856,6 +856,28 @@ name a real reader. That is the same runtime-trust class as the open `StepUpGran
 not widened by S8 while no real user holds a read key; production RLS (ADR-0005) and governed assignment
 remain prerequisites.
 
+## Phase 13-2B S7 ledger-context minting decisions (Amendment 8, 2026-11-30)
+
+Implementation decisions taken under the owner's S7 authorization (2026-11-30), within BA-09 / BA-11. They
+add no posting operation, no posting permission and no posting-matrix entry, and `billing.ledger_post` is
+unchanged.
+
+| # | Decision |
+|---|---|
+| S7-R1 | **Single minting module.** `FinancialAuthorizationService.mintLedgerContext` is the only production module that calls `createTrustedLedgerContext`. Enforced by an architecture test (`ledger-context-boundary.test.ts`: exactly one production user, no wholesale re-export, no production test-catalog provider, no production minting or posting caller) and an ESLint `no-restricted-imports` rule. Tests may still build unbound 13-1 contexts. |
+| S7-R2 | **Operation catalog.** Each descriptor states operation, explicit permission, actor scopes (TENANT / PLATFORM), allowed account statuses and a fixed floor: MFA, a fresh single-use step-up grant whose purpose is the operation name, an Idempotency-Key and a same-transaction audit event. Descriptors are validated and frozen at construction: the permission must be a wildcard-excluded `billing.<resource>.<action>` key, CLOSED is never allowed, the floor cannot be switched off. **The production catalog is empty** — no BA-11 entry is approved, so every request is refused as `UNKNOWN_OPERATION`. A test catalog is injectable only through a DI token that no production module provides. |
+| S7-R3 | **Order of checks**, all inside the caller's tracked, live interactive transaction: catalog → transaction provenance → request shape → server-derived scope → S1 effective permission (explicit, MFA-only) → step-up grant consumed in this transaction → `billing.ledger_context_authorize` → ALLOWED audit → mint. |
+| S7-R4 | **Bound, single-use context.** The minted context's owner is the BillingAccount's tenant, its actor the caller, its operation the descriptor's. A module-private binding (not a property of the context) ties it to the minting transaction client, the BillingAccount, its currency and its linked ledger accounts in that currency. `LedgerPostingService` consumes a context before touching the database (a second or failed use is refused) and, for a bound context, refuses another or finished transaction, another currency and any leg outside the bound ledger accounts. Counterparty (platform) accounts arrive with their approved matrix entries (13-3), which will extend the binding explicitly. |
+| S7-R5 | **Database re-verification.** `billing.ledger_context_authorize` (SECURITY DEFINER, owner `telvyn_ledger_fn`, hardened `search_path`, no dynamic SQL, no writes) re-checks the claimed actor (active user with MFA, active membership and tenant, the exact key via an explicit role), the scope against the actor tenant's type, the grant consumed in this transaction for this actor / tenant / purpose, then locks the account with the BA-07 primitive (2 s `lock_timeout`), checks scope (tenant actors: own tenant only; unknown and foreign ids are the same refusal), lifecycle and linked ledger accounts. SQLSTATEs LC001–LC006; runtime EXECUTE only. |
+| S7-R6 | **Audit.** The decision is its own financial audit operation, `ledger_context.mint`: ALLOWED in the caller's transaction (rolls back with it; records the minted operation's explicit key, the grant, the account and its tenant), DENIED in its own transaction with the refusal reason. |
+| S7-R7 | **Refusals.** Typed `LedgerContextRefusedError` reasons with an HTTP mapping for future callers: 400 unknown operation / invalid request, 403 scope / permission / step-up, 404 account not found, 409 status not allowed / no ledger account, 503 account busy (`55P03` / `40P01` / `40001`; the outermost operation service retries per S6-D1). The caller's transaction must roll back after a refusal. |
+| S7-R8 | **Step-up assessment (runtime `StepUpGrant` insertion).** The runtime role can INSERT grants and UPDATE `consumedAt`, so a holder of the runtime credential can fabricate a "consumed" grant without TOTP; the database cannot verify TOTP (the secret is application-encrypted). This does **not** widen S7: the same holder can already execute `billing.ledger_post` directly with any context settings (13-1 §19), and minting is in-process. On the normal application path a grant exists only after `StepUpService` verified TOTP. The finding stays **OPEN** (not resolved by S7); a database-side issuance function would not prove TOTP either, so a real fix needs a separate trust-boundary design (e.g. a narrow issuance service identity or RLS) — an activation prerequisite. |
+| S7-R9 | **Governance unchanged.** No new permission; no assignment or delegation path for any financial key (S1 G4 fail-closed and the P1 role-assignment lock stay); holding a key never authorizes delegating it. X-R06 (linked ledger transaction ownership) moves to the first posting caller (13-3): bound contexts guarantee that a posting touches only the authorized account's ledger accounts, but the audit writer still cannot verify a supplied `ledgerTransactionId`. |
+
+**Honest limit.** In-process provenance (WeakSet registry and binding) protects the normal application path;
+it does not defend against a compromised runtime. Only database privileges, structural constraints and future
+RLS (ADR-0005) do.
+
 ## Status rationale (now Accepted)
 
 This ADR records an **owner-approved product decision** (hybrid + the five

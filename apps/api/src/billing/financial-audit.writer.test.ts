@@ -5,6 +5,7 @@
  * without RETURNING), P5 (tracked transaction provenance). Database behaviour is covered by
  * test/financial-audit-foundation.e2e.test.ts.
  */
+import { WILDCARD_EXCLUDED_KEYS } from "@/authz/permission-catalog";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -49,8 +50,10 @@ function reason(fn: () => unknown): string {
 }
 
 describe("operation catalog (F1, S5)", () => {
-  it("the production catalog names exactly the S5 provisioning and S6 lifecycle operations", () => {
-    expect([...FINANCIAL_AUDIT_OPERATIONS.keys()]).toEqual(["billing_account.provision", "billing_account.transition"]);
+  it("the production catalog names exactly the S5 provisioning, S6 lifecycle and S7 minting-decision operations", () => {
+    expect([...FINANCIAL_AUDIT_OPERATIONS.keys()]).toEqual(["billing_account.provision", "billing_account.transition", "ledger_context.mint"]);
+    // S7: a minted context records the minted operation's explicit key — always a wildcard-excluded one.
+    expect(FINANCIAL_AUDIT_OPERATIONS.get("ledger_context.mint")?.permission).toEqual([...WILDCARD_EXCLUDED_KEYS]);
     expect(FINANCIAL_AUDIT_OPERATIONS.get("billing_account.provision")?.permission).toBe("billing.account.provision");
     expect(FINANCIAL_AUDIT_OPERATIONS.get("billing_account.transition")?.permission).toEqual([
       "billing.account.suspend",
@@ -176,7 +179,7 @@ describe("metadata (F5)", () => {
 });
 
 describe("caller boundary (S2 → S5)", () => {
-  it("only BillingModule and the S5 provisioning / S6 lifecycle services import the writer", () => {
+  it("only BillingModule, the S5 provisioning / S6 lifecycle services and the S7 minting service import the writer", () => {
     const root = join(__dirname, "..");
     const files: string[] = [];
     const walk = (d: string) => {
@@ -195,6 +198,7 @@ describe("caller boundary (S2 → S5)", () => {
       "billing/billing-account-lifecycle.service.ts",
       "billing/billing-account-provisioning.service.ts",
       "billing/billing.module.ts",
+      "billing/financial-authorization.service.ts",
     ]);
   });
 });

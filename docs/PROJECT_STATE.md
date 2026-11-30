@@ -180,7 +180,13 @@ close and the three S8 read keys — no real-user assignment); runtime-role `Ste
 runtime-trust limit of the S8 read functions (claimed actor re-verified, caller not authenticated);
 QA-LEASE-001; SEC-DEP-001; production RLS (ADR-0005); commercial closure obligations; LIFECYCLE-POLICY-001
 (transition-specific reason codes — proposed commercial activation gate); Node 20 CI maintenance.
-**NEXT (owner-gated, not started):** S7 private ledger-context minting boundary (separate authorization); then S9.
+**Phase 13-2B S7 — trusted ledger-context minting (2026-11-30, ADR-0022 Amendment 8):** implemented and
+verified under the owner's S7 authorization; inert (empty production operation catalog, no posting caller,
+no endpoint); NOT deployed. See `BILLING.md` / `SECURITY.md` / `DATABASE.md`. The runtime `StepUpGrant`
+insertion weakness was assessed (S7-R8: does not widen S7; stays OPEN). X-R06 moves to the first posting
+caller (13-3).
+Evidence: EXECUTED 2026-11-30 on `verify-clean`: migration `20261130150000` applied (checksum equals the committed file); every drift block incl. `LEDGER_CONTEXT_DRIFT_OK` and `PRIV_CHECK_OK`; S7 E2E 20/20 through the restricted runtime role; full E2E lane 37 files passed / 3 skipped, 443 tests passed / 3 skipped (no lease abort); API unit 54 files / 686 passed; web 39 / 257 passed; typecheck, lint (incl. the new import rule, probe-verified), production build and `prisma validate` green.
+**NEXT (owner-gated, not started):** S9 closure verification (separate authorization).
 **SEC-DEP-001 (mandatory before commercial Beta):** CI dependency audit reports 44 advisories (4 critical,
 18 high); unresolved exploitable critical/high production vulnerabilities block commercial deployment.
 **CI maintenance (separate, not S1):** CI #58 shows a GitHub Actions Node.js 20 deprecation warning

@@ -41,6 +41,21 @@ const TRUSTED = Symbol("telvyn.billing.trustedLedgerContext");
  */
 const REGISTRY = new WeakSet<object>();
 
+/**
+ * S7 (ADR-0022 BA-09, Amendment 8): what an AUTHORIZED context was minted for.
+ * Held in a module-private WeakMap, never on the context object, so the
+ * transaction client is not exposed and the binding cannot be replaced.
+ */
+export interface LedgerContextBinding {
+  /** The exact interactive-transaction client the context was minted in. */
+  readonly tx: object;
+  readonly billingAccountId: string;
+  readonly currency: Currency;
+  /** The ledger accounts linked to the BillingAccount in its currency (sorted, frozen). */
+  readonly ledgerAccountIds: readonly string[];
+}
+const BINDINGS = new WeakMap<object, LedgerContextBinding>();
+
 /** Ownership of a ledger transaction: a specific tenant, or the platform. */
 export type LedgerOwner = { readonly kind: "tenant"; readonly tenantId: string } | { readonly kind: "platform" };
 
@@ -78,6 +93,8 @@ export function createTrustedLedgerContext(params: {
   owner: LedgerOwner;
   actorId: string | null;
   operation: string;
+  /** S7: present on every context FinancialAuthorizationService mints. */
+  binding?: LedgerContextBinding;
 }): TrustedLedgerContext {
   if (params.owner.kind === "tenant") assertUuid(params.owner.tenantId, "owner.tenantId");
   if (params.actorId !== null) assertUuid(params.actorId, "actorId");
@@ -90,8 +107,40 @@ export function createTrustedLedgerContext(params: {
     params.owner.kind === "tenant" ? { kind: "tenant" as const, tenantId: params.owner.tenantId } : { kind: "platform" as const },
   );
   const ctx: TrustedLedgerContext = Object.freeze({ [TRUSTED]: true as const, owner, actorId: params.actorId, operation: params.operation });
+  if (params.binding !== undefined) {
+    const b = params.binding;
+    if (typeof b.tx !== "object" || b.tx === null) throw new LedgerError("MISSING_AUTHORIZATION_CONTEXT", "a bound context needs its transaction");
+    assertUuid(b.billingAccountId, "binding.billingAccountId");
+    if (!Array.isArray(b.ledgerAccountIds) || b.ledgerAccountIds.length === 0) {
+      throw new LedgerError("MISSING_AUTHORIZATION_CONTEXT", "a bound context needs at least one ledger account");
+    }
+    for (const id of b.ledgerAccountIds) assertUuid(id, "binding.ledgerAccountIds");
+    BINDINGS.set(
+      ctx,
+      Object.freeze({
+        tx: b.tx,
+        billingAccountId: b.billingAccountId,
+        currency: b.currency,
+        ledgerAccountIds: Object.freeze([...b.ledgerAccountIds].sort()),
+      }),
+    );
+  }
   REGISTRY.add(ctx);
   return ctx;
+}
+
+/** The S7 binding of a genuine context, or undefined for an unbound (13-1, test-only) context. */
+export function ledgerContextBinding(ctx: TrustedLedgerContext): LedgerContextBinding | undefined {
+  return BINDINGS.get(ctx);
+}
+
+/**
+ * Single use (S7-R4): removes a genuine context from the registry and returns
+ * true exactly once. The posting service consumes the context BEFORE it touches
+ * the database, so a failed, replayed or concurrent second use is refused.
+ */
+export function consumeTrustedLedgerContext(value: unknown): value is TrustedLedgerContext {
+  return typeof value === "object" && value !== null && REGISTRY.delete(value);
 }
 
 /** True ONLY for a genuine context this module minted (WeakSet provenance) — a
