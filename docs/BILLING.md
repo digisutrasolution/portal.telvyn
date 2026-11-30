@@ -102,7 +102,7 @@ overwritten; every item of each maps below. Nothing here closes an outstanding f
 |---|---|---|---|
 | X-R01 FA004 tenant attribution | M-R03 (FA004/FA005 stricter than the F-text) | RESOLVED — ratified by the owner (O2, 2026-11-28); platform→customer attribution preserved | before S5 |
 | X-R02 FA005 semantics | M-R03, M-R04 (owner checked, not expiry/consumption) | RESOLVED in S5 — the grant is consumed in the provisioning transaction; the DB function requires `consumedAt = transaction_timestamp()` (BP003) | S5 |
-| X-R03 runtime SELECT before S8 | M-R08 (no audit read API) | OPEN — F6 grants SELECT; with no RLS any runtime code could read every tenant's audit rows. Decide in S8 whether to narrow SELECT to SECURITY DEFINER read functions | S8 (RLS: ADR-0005) |
+| X-R03 runtime SELECT before S8 | M-R08 (no audit read API) | **RESOLVED** — runtime SELECT revoked in S5 (O7, INSERT only); S8 adds the only read path, the platform-only SECURITY DEFINER `billing.financial_audit_read` (`billing.audit.read`, masked projection, audited). RLS stays a production prerequisite | S8 (RLS: ADR-0005) |
 | X-R04 sensitive values / denylist bypass | M-R09 (key names only, not values) | RESOLVED in S5 — strict typed per-operation schemas (O6); every value is server-derived | S5 |
 | X-R05 transaction-client provenance | — (new) | RESOLVED in S5 — `runInTrackedTransaction` (in-process WeakSet provenance) + a database probe proving an open transaction block (`assertLiveTransaction`) | S5 |
 | X-R06 linked ledger transaction ownership | M-R07 | OPEN — needs ledger read access the runtime lacks | S7 |
@@ -154,6 +154,29 @@ is not activated.
   destructive retention job exists.
 - **Deferred:** lifecycle transitions + locking (S6), reads (S8), wallet/reservations (S7), any money
   movement (13-3+), UI.
+
+## Restricted financial metadata reads — IMPLEMENTED (Phase 13-2B S8, 2026-11-30; NOT deployed)
+
+ADR-0022 BA-01 / BA-12, Amendment 7 (S8-R1..R8). **Metadata only — no balances, statements, exports,
+wallets, payments or UI.**
+
+| Read | Tenant path (own tenant) | Platform path (PLATFORM member) | Key |
+|---|---|---|---|
+| Billing accounts (list / one) + ledger-account identities | `GET /v1/billing-accounts`, `/{id}` | `GET /v1/platform/billing-accounts`, `/{id}` | `billing.account.read` |
+| Lifecycle history | `GET /v1/billing-accounts/{id}/transitions` (no actor ids) | `GET /v1/platform/billing-accounts/{id}/transitions` (with actors) | `billing.lifecycle.read` |
+| Financial audit trail | — (none) | `GET /v1/platform/financial-audit-events` | `billing.audit.read` |
+
+- **Visibility:** a CUSTOMER or RESELLER member sees its own tenant's accounts only; a reseller never sees
+  another tenant (no reseller→customer hierarchy exists; sub-customer visibility stays open, BA-12). Foreign
+  and unknown ids are the same 404. Cross-tenant reads need the PLATFORM tenant + the key and are audited.
+- **Keys:** wildcard-excluded and MFA-only; assigned to no system role (owner, admin, operator and auditor
+  are all refused); no runtime assignment path — governed assignment is an activation prerequisite.
+- **Balance semantics:** not exposed. Accounting vs available balance, sign convention and exact
+  micro-unit serialization are defined with the balance / statement functions before 13-3; S8 returns only
+  `normalBalance` (DEBIT / CREDIT) as a ledger-account attribute.
+- **LIFECYCLE-POLICY-001 (PROPOSED commercial activation gate, owner 2026-11-30):** the eight approved
+  reason codes are accepted on any allowed edge; whether codes must be transition-specific (a per-edge
+  mapping) is to be decided before commercial lifecycle activation. Codes confer no authority either way.
 
 ## Principles — PLANNED (locked by constitution)
 

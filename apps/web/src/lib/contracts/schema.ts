@@ -1310,6 +1310,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's own tenant's billing accounts (metadata only)
+         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). Requires the explicitly assigned, wildcard-excluded `billing.account.read` permission (never conferred by `*`, effective only with MFA). Returns the caller's OWN tenant's accounts only — a reseller sees its own accounts, never another tenant's. No tenant filter and no sort parameter are accepted (400). Masked projection: no provisioning key, fingerprint or provisioning actor; no balances (balance/statement reads are a 13-3 prerequisite, not part of S8). Keyset pagination, newest first.
+         */
+        get: operations["listOwnBillingAccounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing-accounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one of the caller's own billing accounts with its ledger-account identities
+         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). Permission `billing.account.read`. An unknown id and another tenant's id are the same 404. Ledger accounts are identities only — no legs, no balances.
+         */
+        get: operations["getOwnBillingAccount"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing-accounts/{id}/transitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lifecycle history of one of the caller's own billing accounts
+         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). Permission `billing.lifecycle.read` (wildcard-excluded, MFA). Actor identities are omitted on the tenant path. An unknown or foreign account id is a 404.
+         */
+        get: operations["listOwnBillingAccountTransitions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/platform/billing-accounts": {
         parameters: {
             query?: never;
@@ -1317,13 +1377,37 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List billing accounts across tenants (platform, audited)
+         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). The only cross-tenant read path: an active PLATFORM member holding `billing.account.read` (wildcard-excluded, MFA). Optional explicit `tenantId` filter; without it, all tenants. Every call is recorded in the operational audit log.
+         */
+        get: operations["listPlatformBillingAccounts"];
         put?: never;
         /**
          * Provision a zero-balance PREPAID billing account for a customer tenant (platform)
          * @description Phase 13-2B S5 (ADR-0022 Amendment 5 BA-03/08/14/15; owner decisions O1-O7). Requires an active PLATFORM tenant, the explicitly assigned `billing.account.provision` permission (never conferred by `*`, never effective without MFA) and a fresh step-up grant for purpose `billing_account.provision`. Creates the BillingAccount, its `customer_funds` ledger account and an ALLOWED financial audit event in one transaction; no money moves and no opening balance is posted. The account number (`BA-YYYY-XXXXXXXXXXXX`) is server-generated. Every refused attempt by an authenticated member is recorded as a DENIED financial audit event. Idempotency-Key is mandatory: the same key with the same request (and a fresh grant) replays the original result with 200; the same key with a different request is refused with 409. Keys never expire.
          */
         post: operations["provisionBillingAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/billing-accounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read any tenant's billing account (platform, audited)
+         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). PLATFORM member + `billing.account.read`. Recorded in the operational audit log.
+         */
+        get: operations["getPlatformBillingAccount"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1337,13 +1421,37 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Lifecycle history of any billing account, with actors (platform, audited)
+         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). PLATFORM member + `billing.lifecycle.read`. Includes the acting user and tenant. Recorded in the operational audit log.
+         */
+        get: operations["listPlatformBillingAccountTransitions"];
         put?: never;
         /**
          * Change a billing account's lifecycle status (platform)
          * @description Phase 13-2B S6 (ADR-0022 Amendment 5 BA-06/07, Amendment 6; owner decisions S6-D1..D4). Allowed edges: ACTIVE<->SUSPENDED (permission `billing.account.suspend`); ACTIVE->CLOSING, SUSPENDED->CLOSING, CLOSING->ACTIVE and CLOSING->CLOSED (permission `billing.account.close`). CLOSED is terminal. Both permissions are wildcard-excluded and need MFA; the caller must be an active PLATFORM member and present a fresh single-use step-up grant for purpose `billing_account.transition` and an approved reason code on every request. Closing (CLOSING->CLOSED) is refused while any linked ledger account has a non-zero balance. The status change, its append-only history row and an ALLOWED financial audit event commit together; every refused attempt by an authenticated member is recorded as a DENIED financial audit event. The account row is locked (lock_timeout 2 s); contention is retried server-side up to 3 times, then refused with 503 — retry with the same Idempotency-Key. Idempotency-Key is mandatory: the same key with the same request (and a fresh grant) replays the original result with 200; the same key with a different request is refused with 409.
          */
         post: operations["transitionBillingAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/financial-audit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the append-only financial audit trail (platform only, audited)
+         * @description Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). PLATFORM member + `billing.audit.read` (wildcard-excluded, MFA); there is no tenant path. Masked projection: never the step-up grant id, idempotency key, ledger transaction id, IP address or user agent. When both bounds are given the window must be positive and at most 92 days. Recorded in the operational audit log. Audit history is never modified.
+         */
+        get: operations["listFinancialAuditEvents"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1431,6 +1539,104 @@ export interface components {
             /** Format: date-time */
             transitionedAt: string;
             replayed: boolean;
+        };
+        BillingAccountSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            tenantId: string;
+            accountNumber: string;
+            label: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            /** @enum {string} */
+            mode: "PREPAID" | "POSTPAID";
+            /** @enum {string} */
+            status: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+            /** Format: date-time */
+            statusChangedAt: string;
+            isDefault: boolean;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        /** @description Identity of a linked ledger account — no legs, no balances. */
+        LedgerAccountIdentity: {
+            /** Format: uuid */
+            id: string;
+            code: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            type: string;
+            /** @enum {string} */
+            normalBalance: "DEBIT" | "CREDIT";
+            status: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        BillingAccountDetail: components["schemas"]["BillingAccountSummary"] & {
+            ledgerAccounts: components["schemas"]["LedgerAccountIdentity"][];
+        };
+        BillingAccountPage: {
+            items: components["schemas"]["BillingAccountSummary"][];
+            /** Format: uuid */
+            nextCursor: string | null;
+        };
+        BillingAccountTransitionRecord: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            fromStatus: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+            /** @enum {string} */
+            toStatus: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+            reasonCode: string;
+            /** Format: date-time */
+            createdAt: string;
+            /**
+             * Format: uuid
+             * @description Platform path only
+             */
+            actorUserId?: string;
+            /**
+             * Format: uuid
+             * @description Platform path only
+             */
+            actorTenantId?: string;
+        };
+        BillingAccountTransitionPage: {
+            items: components["schemas"]["BillingAccountTransitionRecord"][];
+            /** Format: uuid */
+            nextCursor: string | null;
+        };
+        FinancialAuditEventRecord: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            createdAt: string;
+            operation: string;
+            /** @enum {string} */
+            decision: "ALLOWED" | "DENIED";
+            /** Format: uuid */
+            tenantId: string;
+            /** Format: uuid */
+            billingAccountId: string | null;
+            /** Format: uuid */
+            actorUserId: string;
+            /** Format: uuid */
+            actorTenantId: string;
+            permission: string | null;
+            reasonCode: string;
+            /** @description Approved, writer-sanitized state snapshot */
+            before: unknown;
+            /** @description Approved, writer-sanitized state snapshot */
+            after: unknown;
+            /** @description Approved, writer-sanitized details */
+            details: unknown;
+            correlationId: string | null;
+        };
+        FinancialAuditEventPage: {
+            items: components["schemas"]["FinancialAuditEventRecord"][];
+            /** Format: uuid */
+            nextCursor: string | null;
         };
         Problem: {
             type?: string;
@@ -4970,6 +5176,121 @@ export interface operations {
             429: components["responses"]["Problem"];
         };
     };
+    listOwnBillingAccounts: {
+        parameters: {
+            query?: {
+                status?: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+                currency?: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority: the scope is re-applied on every page. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Billing accounts (newest first) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    getOwnBillingAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Billing account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountDetail"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    listOwnBillingAccountTransitions: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority: the scope is re-applied on every page. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lifecycle transitions (newest first) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountTransitionPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    listPlatformBillingAccounts: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                status?: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+                currency?: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority: the scope is re-applied on every page. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Billing accounts (newest first) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
     provisionBillingAccount: {
         parameters: {
             query?: never;
@@ -5010,6 +5331,62 @@ export interface operations {
             409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
             500: components["responses"]["Problem"];
+        };
+    };
+    getPlatformBillingAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Billing account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountDetail"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    listPlatformBillingAccountTransitions: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority: the scope is re-applied on every page. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lifecycle transitions (newest first) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountTransitionPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
         };
     };
     transitionBillingAccount: {
@@ -5055,6 +5432,41 @@ export interface operations {
             409: components["responses"]["Problem"];
             500: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
+        };
+    };
+    listFinancialAuditEvents: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                billingAccountId?: string;
+                operation?: string;
+                decision?: "ALLOWED" | "DENIED";
+                /** @description Inclusive lower bound (with offset). */
+                from?: string;
+                /** @description Exclusive upper bound (with offset). */
+                to?: string;
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority: the scope is re-applied on every page. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Financial audit events (newest first) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinancialAuditEventPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
         };
     };
 }

@@ -550,3 +550,35 @@ privilege**.
   grant scripts), no EXECUTE on the lock primitive or helpers.
 - Drift authority: `BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK` in `scripts/db/ledger-drift-check.sql` (the S4
   function-owner column list is extended accordingly); runtime negatives in `scripts/db/ci-privilege-check.sql`.
+
+## Restricted financial metadata reads — IMPLEMENTED (Phase 13-2B S8, 2026-11-30, ADR-0022 Amendment 7)
+
+Migration `20261130090000_financial_read_foundation` (additive, replayable; no table, column or index
+change). All functions are owned by `telvyn_ledger_fn`, `SET search_path = pg_catalog, pg_temp`, use
+schema-qualified names, contain no dynamic SQL, are STABLE and have PUBLIC revoked.
+
+| Function | Mode | EXECUTE | Purpose |
+|---|---|---|---|
+| `billing.financial_read_actor_scope(user, tenant, key)` | INVOKER, SQL | owner only | Active tenant + active membership + active MFA user + exact key (`billing_account_actor_has_permission`) → tenant type |
+| `billing.financial_read_authorize(user, tenant, key, scope, limit)` | INVOKER | owner only | RD003 invalid scope / limit (1..101); RD001 no authority or PLATFORM scope from a non-PLATFORM tenant |
+| `billing.billing_account_read_list(...)` | DEFINER | `telvyn_app` | Own tenant (TENANT) or all / one tenant (PLATFORM); status / currency filters; `id < cursor ORDER BY id DESC LIMIT n`; RD002 tenant filter on TENANT scope |
+| `billing.billing_account_read(...)` | DEFINER | `telvyn_app` | One account within scope (empty = 404) |
+| `billing.billing_account_ledger_accounts_read(...)` | DEFINER | `telvyn_app` | Linked ledger-account identities (same-tenant join), no legs or balances |
+| `billing.billing_account_transitions_read(...)` | DEFINER | `telvyn_app` | History within scope; one `found = false` sentinel row when the account is unknown / out of scope; actor ids only for PLATFORM |
+| `billing.financial_audit_read(...)` | DEFINER | `telvyn_app` | PLATFORM only (`billing.audit.read`); tenant / account / operation / decision / date filters (window ≤ 92 days) |
+
+- **Grants:** `telvyn_ledger_fn` gains column SELECT on `FinancialAuditEvent` (`id`, `createdAt`,
+  `tenantId`, `actorTenantId`, `permission`, `reasonCode`, `before`, `after`, `details`, `correlationId`) —
+  never `ipAddress`, `userAgent` or `stepUpGrantId`. `telvyn_app` gains EXECUTE on the five entry points
+  only and still holds no SELECT / UPDATE / DELETE / TRUNCATE on any financial table. EXECUTE grants are
+  issued by the owner after the ownership transfer (S4 ACL note).
+- **Drift / privilege checks:** `FINANCIAL_READ_DRIFT_OK` (security mode, owner, config, ACLs, authority
+  conditions, masked projections, function-owner audit columns, runtime table denials) and new runtime
+  negatives in `ci-privilege-check.sql` (direct SELECT and helper EXECUTE → 42501; forged actor → RD001).
+- **Query plans (OBSERVED on `verify-clean`, 2026-11-30; 814 tenants, 452 billing accounts, 109
+  transitions, 494 financial audit events, 183 ledger accounts — small test data, no benchmark claimed):**
+  tenant list → bitmap index scan on the `tenantId`-leading unique index + top-N sort (≈1.5 ms); platform
+  list → backward index-only scan on the primary key (≈2 ms); audit list → backward primary-key scan with a
+  date filter (≈1 ms); history → sequential scan of 109 rows (≈0.06 ms; the `(billingAccountId, createdAt)`
+  index exists for larger sets). **No new index** — the plans do not justify one at this size; revisit with
+  production-scale data.

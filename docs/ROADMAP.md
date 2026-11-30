@@ -116,7 +116,7 @@ work merged with 13-2A (PR #26).
 | S4 | Chart-of-accounts foundation: `LedgerAccount.billingAccountId` + `billing.ledger_account_open` | S3 | **IMPLEMENTED + VERIFIED** (disposable `local-verify` env + CI); released through the S4 PR; **inert** (no runtime EXECUTE); NOT deployed |
 | S5 | Atomic idempotent platform provisioning (via SECURITY DEFINER `billing.billing_account_provision`; the proposed direct BillingAccount grant was rejected) | S1, S2, S3, S4; account-number format + step-up TTLs (O1–O7) | Implemented + verified (S5 PR); not deployed |
 | S6 | Ordered account locking + full lifecycle transition matrix (via SECURITY DEFINER `billing.billing_account_transition`; the column-level runtime UPDATE grant was superseded by ADR-0022 Amendment 6) | S5; lock timeout/retry values (S6-D1..D4) | Merged (PR #35, `cd06bb3`); not deployed |
-| S8 | Restricted metadata reads (SECURITY DEFINER read functions, masked projections) | S5 | Not started |
+| S8 | Restricted metadata reads (SECURITY DEFINER read functions, masked projections; ADR-0022 Amendment 7) | S5 | Implemented + verified (`verify-clean` + CI); released through the S8 PR; balances / statements / exports deferred; NOT deployed |
 | S7 | Private ledger-context minting boundary (`FinancialAuthorizationService`) | S1, S6 | Not started |
 | S9 | 13-2 closure verification | all | Not started |
 

@@ -5,6 +5,22 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Added
+- 2026-11-30 — **Phase 13-2B S8 — restricted financial metadata reads** (ADR-0022 Amendment 7; NOT
+  deployed; commercial billing not activated; metadata only — no balances, statements or exports):
+  - Tenant `GET /v1/billing-accounts`, `/{id}`, `/{id}/transitions` (own tenant only) and platform
+    `GET /v1/platform/billing-accounts`, `/{id}`, `/{id}/transitions`, `/v1/platform/financial-audit-events`
+    (cross-tenant, audited in `AuditLog`).
+  - Wildcard-excluded, MFA-only keys `billing.account.read`, `billing.lifecycle.read`, `billing.audit.read`
+    (catalog 38 permissions; assigned to no role).
+  - Migration `20261130090000_financial_read_foundation`: five SECURITY DEFINER read functions + two
+    owner-only helpers; runtime EXECUTE only; no table SELECT restored (X-R03 resolved); masked projections;
+    keyset pagination (25 / 100); READ ONLY + 5 s statement timeout.
+  - `FINANCIAL_READ_DRIFT_OK` drift block and runtime privilege negatives; S8 E2E + contract unit tests.
+  - Docs: ADR-0022 Amendment 7, BILLING (visibility table, LIFECYCLE-POLICY-001), SECURITY (permission
+    model, tenant visibility matrix, honest limits, register), DATABASE (functions, grants, query plans),
+    API, ROADMAP, PROJECT_STATE.
+
 ### Changed
 - 2026-11-30 — **S6 merge reconciliation (docs only):** S6 MERGED (`main`, PR #35, merge `cd06bb3`, 2026-11-30; PR CI job 141675546414 and post-merge CI job 141678520853 green). PROJECT_STATE, ROADMAP, BILLING and
   SECURITY status lines updated from "PR open, merge not authorized" to merged. No code or schema change.

@@ -8,6 +8,8 @@ import { BillingAccountProvisioningService } from "./billing-account-provisionin
 import { BillingAccountController } from "./billing-account.controller";
 import { BillingAccountLifecycleService } from "./billing-account-lifecycle.service";
 import { BillingAccountLifecycleController } from "./billing-account-lifecycle.controller";
+import { FinancialReadService } from "./financial-read.service";
+import { PlatformFinancialReadController, TenantFinancialReadController } from "./financial-read.controller";
 
 /**
  * Billing module — internal financial infrastructure plus the first governed
@@ -24,10 +26,18 @@ import { BillingAccountLifecycleController } from "./billing-account-lifecycle.c
  * - `BillingAccountLifecycleService` + `BillingAccountLifecycleController` (S6):
  *   platform-only, step-up-protected, idempotent lifecycle transitions under the
  *   ordered account lock (ADR-0022 Amendment 6).
+ * - `FinancialReadService` + the tenant / platform read controllers (S8):
+ *   restricted metadata reads through SECURITY DEFINER read functions
+ *   (ADR-0022 BA-12, Amendment 7).
  */
 @Module({
   imports: [AuthModule, AuthzModule],
-  controllers: [BillingAccountController, BillingAccountLifecycleController],
+  controllers: [
+    BillingAccountController,
+    BillingAccountLifecycleController,
+    TenantFinancialReadController,
+    PlatformFinancialReadController,
+  ],
   providers: [
     PrismaService,
     LedgerPostingService,
@@ -35,6 +45,7 @@ import { BillingAccountLifecycleController } from "./billing-account-lifecycle.c
     FinancialAuditDenialRecorder,
     BillingAccountProvisioningService,
     BillingAccountLifecycleService,
+    FinancialReadService,
   ],
   exports: [LedgerPostingService, FinancialAuditWriter],
 })

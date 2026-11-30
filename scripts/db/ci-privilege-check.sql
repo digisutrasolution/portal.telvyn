@@ -368,4 +368,47 @@ BEGIN
 END
 $$;
 
+-- ---- Financial read runtime negatives (Phase 13-2B S8) ---------------------
+-- BA-12 / X-R03: the runtime reads financial data ONLY through the SECURITY
+-- DEFINER read functions; every direct table read and every helper is denied.
+DO $$
+DECLARE
+  stmt text;
+  forbidden text[] := ARRAY[
+    'SELECT 1 FROM "BillingAccount" LIMIT 1',
+    'SELECT 1 FROM "BillingAccountTransition" LIMIT 1',
+    'SELECT "id" FROM "FinancialAuditEvent" LIMIT 1',
+    'SELECT 1 FROM "LedgerAccount" LIMIT 1',
+    'SELECT 1 FROM "LedgerLeg" LIMIT 1',
+    'SELECT 1 FROM "LedgerTransaction" LIMIT 1',
+    'SELECT billing.financial_read_actor_scope(uuidv7(), uuidv7(), ''billing.account.read'')',
+    'SELECT billing.financial_read_authorize(uuidv7(), uuidv7(), ''billing.account.read'', ''PLATFORM'', 1)',
+    'DROP FUNCTION billing.financial_audit_read(uuid,uuid,uuid,uuid,text,"FinancialAuditDecision",timestamptz,timestamptz,uuid,integer)'
+  ];
+BEGIN
+  IF to_regprocedure('billing.billing_account_read(uuid,uuid,text,uuid)') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: billing.billing_account_read missing (S8 migration not applied)';
+  END IF;
+  IF NOT has_function_privilege(current_user, 'billing.billing_account_read(uuid,uuid,text,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: runtime role must EXECUTE billing.billing_account_read';
+  END IF;
+  -- A forged, non-existent actor is refused by the function itself (RD001).
+  BEGIN
+    PERFORM * FROM billing.billing_account_read(uuidv7(), uuidv7(), 'PLATFORM', uuidv7());
+    RAISE EXCEPTION 'PRIV_FAIL: read function accepted a non-existent actor';
+  EXCEPTION WHEN SQLSTATE 'RD001' THEN NULL;
+  END;
+  FOREACH stmt IN ARRAY forbidden LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on financial read surface: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: financial read op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+END
+$$;
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

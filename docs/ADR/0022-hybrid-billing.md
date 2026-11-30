@@ -47,6 +47,12 @@
     role holds no `BillingAccount` privilege), and records the lifecycle
     permissions (S6-D3) and the transition matrix (S6-D4). BA-06 refund vs forfeit
     at closure stays open (13-8 / Phase 15).
+  - **Amendment 7 (2026-11-30)** — **Phase 13-2B S8 restricted financial metadata reads**
+    (§"Phase 13-2B S8 financial read decisions"). Implements BA-01 / BA-12 for metadata
+    only (accounts, ledger-account identities, lifecycle history, financial audit) through
+    SECURITY DEFINER read functions; closes X-R03 (function-only audit reads). Technical
+    decisions taken under the owner's S8 authorization, within BA-12 — no new commercial
+    policy. Balances / statements (before 13-3) and export rules stay open.
 
 > **Status note.** **Accepted.** The **five owner billing decisions**
 > (§"Owner decision") are **OWNER-APPROVED**; the technical architecture (**D1–D4**
@@ -827,6 +833,28 @@ land (BA-06 unchanged). Refund vs forfeit of remaining prepaid funds stays open 
 closes zero-balance accounts only. **Zero-balance closure is NOT commercial account-closure readiness.** Before commercial closure is activated, checks for active reservations, open invoices, unsettled usage and every other financial obligation remain mandatory (BA-06), as does the refund-vs-forfeit decision (13-8 / Phase 15).
 
 Reason codes (owner-approved 2026-11-30): `CUSTOMER_REQUEST`, `NON_PAYMENT`, `FRAUD_SUSPECTED`, `COMPLIANCE_HOLD`, `OPERATIONAL_HOLD`, `CONTRACT_ENDED`, `ISSUE_RESOLVED`, `ERROR_CORRECTION`. They are validated against this list (application) and the format (database) and recorded in the history and the financial audit; they are **not scoped per edge** (any approved code is accepted on any allowed edge) and carry **no authority**: they never relax authorization, step-up, the matrix, the closure checks or any fraud/compliance control. A per-edge reason mapping, if wanted, is a separate owner decision.
+
+## Phase 13-2B S8 financial read decisions (Amendment 7, 2026-11-30)
+
+Recorded under the owner's S8 authorization (2026-11-30). They implement the accepted BA-01 / BA-12 text
+and add no commercial requirement; any of them may be revisited by a later owner decision.
+
+| # | Decision |
+|---|---|
+| S8-R1 | **Metadata only.** Reads cover billing accounts, their ledger-account identities (no legs, no balances), lifecycle history and the financial audit trail. Balance / statement functions are a 13-3 prerequisite (BA-12) and are **not** part of S8; exports stay open (BA-12). |
+| S8-R2 | **Three read permissions**, all wildcard-excluded (never via `*`, `billing.*`, `billing.account.*`, `billing.lifecycle.*`, `billing.audit.*`) and MFA-only: `billing.account.read` (accounts + ledger-account identities), `billing.lifecycle.read` (transition history), `billing.audit.read` (financial audit, platform only). Account visibility is separate from lifecycle and audit visibility. Assigned to **no** system role; no runtime assignment path (G4 / P1 unchanged); governed assignment is an activation prerequisite. Reads need no step-up (BA-15 covers high-risk operations); platform reads are audited instead. |
+| S8-R3 | **Two paths.** Tenant path `/v1/billing-accounts…`: the caller's own tenant only, whatever its type — a reseller sees its own accounts only (the schema has no reseller→customer hierarchy; sub-customer visibility stays open, BA-12); no tenant filter is accepted. Platform path `/v1/platform/…`: an active PLATFORM member holding the key reads across tenants (optional explicit tenant filter); every platform read is written to the operational audit log (`AuditLog`). The financial audit trail has no tenant path. |
+| S8-R4 | **Database boundary.** Five SECURITY DEFINER read functions owned by `telvyn_ledger_fn` (hardened `search_path`, qualified names, no dynamic SQL, STABLE, PUBLIC revoked), runtime EXECUTE on those only; two owner-only INVOKER helpers re-verify the actor (active tenant, membership and MFA user + the exact key) and the scope. No table SELECT is restored to `telvyn_app`; the function owner's new `FinancialAuditEvent` read is column-level and excludes network data and step-up grant ids. **Closes X-R03.** |
+| S8-R5 | **Masked projections** (fixed column lists): accounts never expose `provisioningKey`, `provisioningFingerprint`, `provisionedByUserId` or `successorOfId`; lifecycle never exposes idempotency keys or fingerprints, and actor ids only on the platform path; financial audit never exposes `stepUpGrantId`, `idempotencyKey`, `ledgerTransactionId`, `ipAddress` or `userAgent`. |
+| S8-R6 | **Pagination** follows the project convention: keyset on the UUIDv7 id, newest first, unique tie-breaker by construction; limit default 25, max 100 (the function accepts at most 101 for the next-page probe); allowlisted enum / uuid filters only; no client sort; audit window positive and ≤ 92 days when both bounds are given. A cursor carries no authority — scope is re-applied on every page. |
+| S8-R7 | **Execution.** Each read runs in a `READ ONLY` transaction with `statement_timeout` 5 s; reads never write financial rows (only the platform-read `AuditLog` entry). |
+| S8-R8 | **Errors.** `RD001` → 403, `RD002` / `RD003` → 400; an unknown id and an out-of-scope id return the same 404 (no existence leak). |
+
+**Honest limit.** The database re-verifies that the *claimed* actor holds the authority; it cannot
+authenticate the caller (no setting or GUC authenticates). Code already running as the runtime role could
+name a real reader. That is the same runtime-trust class as the open `StepUpGrant` insertion weakness and is
+not widened by S8 while no real user holds a read key; production RLS (ADR-0005) and governed assignment
+remain prerequisites.
 
 ## Status rationale (now Accepted)
 

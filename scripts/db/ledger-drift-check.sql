@@ -770,3 +770,104 @@ END
 $$;
 
 \echo 'BILLING_ACCOUNT_LIFECYCLE_DRIFT_OK: transition history, guards, deferred completeness, lifecycle functions, lock_timeout, ACLs and owner grants verified.'
+
+-- =============================================================================
+-- Restricted financial metadata reads (Phase 13-2B S8; ADR-0022 BA-12,
+-- Amendment 7). The read functions, their security mode, hardened config, ACLs
+-- and the masked projections are raw SQL - this block is their drift authority.
+-- =============================================================================
+DO $$
+DECLARE
+  v int; v_txt text; v_sig text;
+  v_entry text[] := ARRAY[
+    'billing.billing_account_read_list(uuid,uuid,text,uuid,"BillingAccountStatus","Currency",uuid,integer)',
+    'billing.billing_account_read(uuid,uuid,text,uuid)',
+    'billing.billing_account_ledger_accounts_read(uuid,uuid,text,uuid)',
+    'billing.billing_account_transitions_read(uuid,uuid,text,uuid,uuid,integer)',
+    'billing.financial_audit_read(uuid,uuid,uuid,uuid,text,"FinancialAuditDecision",timestamp with time zone,timestamp with time zone,uuid,integer)'];
+  v_helper text[] := ARRAY[
+    'billing.financial_read_actor_scope(uuid,uuid,text)',
+    'billing.financial_read_authorize(uuid,uuid,text,text,integer)'];
+BEGIN
+  -- Entry points: SECURITY DEFINER, STABLE, owner telvyn_ledger_fn, hardened,
+  -- authorize first, no dynamic SQL, no write statement.
+  FOREACH v_sig IN ARRAY v_entry LOOP
+    IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
+    SELECT count(*) INTO v FROM pg_proc p
+     WHERE p.oid = to_regprocedure(v_sig) AND p.prosecdef AND p.provolatile = 's'
+       AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+       AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, STABLE, owned by telvyn_ledger_fn, hardened', v_sig; END IF;
+    SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
+    IF v_txt NOT LIKE '%financial_read_authorize%' OR v_txt ILIKE '%EXECUTE %'
+       OR v_txt ~* '\m(INSERT|UPDATE|DELETE|TRUNCATE)\M' THEN
+      RAISE EXCEPTION 'DRIFT: % lost its authorization call or gained dynamic SQL / a write', v_sig;
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+      FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
+    IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+      RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
+    END IF;
+  END LOOP;
+
+  -- Helpers: SECURITY INVOKER, owner-only EXECUTE (no PUBLIC, no runtime).
+  FOREACH v_sig IN ARRAY v_helper LOOP
+    IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
+    SELECT count(*) INTO v FROM pg_proc p
+     WHERE p.oid = to_regprocedure(v_sig) AND NOT p.prosecdef AND p.proacl IS NOT NULL
+       AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+       AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY INVOKER, owned by telvyn_ledger_fn, hardened, explicit ACL', v_sig; END IF;
+    IF EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a
+                WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE'
+                  AND pg_get_userbyid(a.grantee) <> 'telvyn_ledger_fn') THEN
+      RAISE EXCEPTION 'DRIFT: % must be EXECUTE-able by its owner only', v_sig;
+    END IF;
+  END LOOP;
+
+  -- The actor check requires MFA, ACTIVE user/membership/tenant and the explicit key.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.financial_read_actor_scope(uuid,uuid,text)');
+  IF v_txt NOT LIKE '%"mfaEnabled"%' OR v_txt NOT LIKE '%billing_account_actor_has_permission%'
+     OR v_txt NOT LIKE '%''ACTIVE''%' THEN
+    RAISE EXCEPTION 'DRIFT: financial_read_actor_scope lost an authority condition';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.financial_read_authorize(uuid,uuid,text,text,integer)');
+  IF v_txt NOT LIKE '%RD001%' OR v_txt NOT LIKE '%''PLATFORM''%' OR v_txt NOT LIKE '%101%' THEN
+    RAISE EXCEPTION 'DRIFT: financial_read_authorize lost the scope / limit check';
+  END IF;
+
+  -- Masked projections: the audit read never selects the step-up grant id,
+  -- idempotency key, ledger transaction id, IP address or user agent; account
+  -- reads never select provisioning keys / fingerprints / provisioning actor.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_entry[5]);
+  IF v_txt ~ '"(stepUpGrantId|idempotencyKey|ledgerTransactionId|ipAddress|userAgent)"' OR v_txt NOT LIKE '%''PLATFORM''%' THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_read projection widened or lost its platform-only scope';
+  END IF;
+  FOR v IN 1..2 LOOP
+    SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_entry[v]);
+    IF v_txt ~ '"(provisioningKey|provisioningFingerprint|provisionedByUserId)"' THEN
+      RAISE EXCEPTION 'DRIFT: % projects a provisioning secret/attribution column', v_entry[v];
+    END IF;
+  END LOOP;
+
+  -- Function-owner audit read is column-scoped and excludes network data.
+  IF has_column_privilege('telvyn_ledger_fn','public."FinancialAuditEvent"','ipAddress','SELECT')
+     OR has_column_privilege('telvyn_ledger_fn','public."FinancialAuditEvent"','userAgent','SELECT')
+     OR has_column_privilege('telvyn_ledger_fn','public."FinancialAuditEvent"','stepUpGrantId','SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn must not read FinancialAuditEvent network data or step-up grant ids';
+  END IF;
+
+  -- The runtime still holds NO table privilege on any financial table (X-R03 / BA-12).
+  FOR v_txt IN SELECT unnest(ARRAY['BillingAccount','BillingAccountTransition','FinancialAuditEvent',
+                                   'LedgerAccount','LedgerTransaction','LedgerLeg','IdempotencyKey']) LOOP
+    IF has_any_column_privilege('telvyn_app', format('public.%I', v_txt), 'SELECT')
+       OR has_any_column_privilege('telvyn_app', format('public.%I', v_txt), 'UPDATE')
+       OR has_table_privilege('telvyn_app', format('public.%I', v_txt), 'DELETE')
+       OR has_table_privilege('telvyn_app', format('public.%I', v_txt), 'TRUNCATE') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_app must hold no SELECT/UPDATE/DELETE/TRUNCATE on % (S8 reads are function-only)', v_txt;
+    END IF;
+  END LOOP;
+END
+$$;
+
+\echo 'FINANCIAL_READ_DRIFT_OK: read functions, scope/MFA checks, masked projections, ACLs and runtime table denials verified.'

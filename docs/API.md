@@ -614,3 +614,30 @@ No read, list, update or close endpoint exists yet (S6/S8).
   `tenantId`, `accountNumber`, `fromStatus`, `toStatus`, `reasonCode`, `transitionedAt`, `replayed`.
 - Every refusal by an authenticated member is recorded as a DENIED financial audit event; no IP or user
   agent is stored there (security telemetry goes to `AuditLog`).
+
+## Restricted financial metadata reads — IMPLEMENTED (Phase 13-2B S8, 2026-11-30; not deployed)
+
+Contract operations in `packages/contracts/openapi/telvyn.v1.yaml`: `listOwnBillingAccounts`,
+`getOwnBillingAccount`, `listOwnBillingAccountTransitions`, `listPlatformBillingAccounts`,
+`getPlatformBillingAccount`, `listPlatformBillingAccountTransitions`, `listFinancialAuditEvents`.
+
+- **Auth:** bearer JWT, MFA enabled, the explicit wildcard-excluded key — `billing.account.read` (accounts),
+  `billing.lifecycle.read` (transitions), `billing.audit.read` (financial audit). Platform routes also
+  require an active PLATFORM tenant. No step-up.
+- **Tenant routes** `GET /v1/billing-accounts[?status&currency&limit&cursor]`, `GET /v1/billing-accounts/{id}`,
+  `GET /v1/billing-accounts/{id}/transitions[?limit&cursor]` — the caller's own tenant only; `tenantId`,
+  `sort` or any unknown parameter → 400.
+- **Platform routes** `GET /v1/platform/billing-accounts[?tenantId&status&currency&limit&cursor]`,
+  `GET /v1/platform/billing-accounts/{id}`, `GET /v1/platform/billing-accounts/{id}/transitions`,
+  `GET /v1/platform/financial-audit-events[?tenantId&billingAccountId&operation&decision&from&to&limit&cursor]`
+  — every call is recorded in the operational audit log.
+- **Pages:** `{ "items": [...], "nextCursor": "<uuid>|null" }`, newest first; `limit` 1–100 (default 25);
+  pass `nextCursor` back as `cursor`.
+- **Projections:** account `id, tenantId, accountNumber, label, currency, mode, status, statusChangedAt,
+  isDefault, createdAt` (+ `ledgerAccounts[]` of `id, code, currency, type, normalBalance, status, createdAt`
+  on the single read); transition `id, fromStatus, toStatus, reasonCode, createdAt` (+ `actorUserId,
+  actorTenantId` on the platform route); audit event `id, createdAt, operation, decision, tenantId,
+  billingAccountId, actorUserId, actorTenantId, permission, reasonCode, before, after, details,
+  correlationId`. No balances.
+- **Errors:** 400 invalid query (incl. audit window > 92 days or `to` ≤ `from`); 401; 403 missing key / MFA
+  / platform; 404 unknown or out-of-scope account (identical).

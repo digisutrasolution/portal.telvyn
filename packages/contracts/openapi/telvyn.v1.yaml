@@ -1881,7 +1881,103 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Problem" }
+  /v1/billing-accounts:
+    get:
+      tags: [billing]
+      summary: List the caller's own tenant's billing accounts (metadata only)
+      description: >-
+        Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). Requires the explicitly assigned, wildcard-excluded
+        `billing.account.read` permission (never conferred by `*`, effective only
+        with MFA). Returns the caller's OWN tenant's accounts only — a reseller
+        sees its own accounts, never another tenant's. No tenant filter and no
+        sort parameter are accepted (400). Masked projection: no provisioning
+        key, fingerprint or provisioning actor; no balances (balance/statement
+        reads are a 13-3 prerequisite, not part of S8). Keyset pagination,
+        newest first.
+      operationId: listOwnBillingAccounts
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] } }
+        - { name: currency, in: query, required: false, schema: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority: the scope is re-applied on every page." }
+      responses:
+        "200":
+          description: Billing accounts (newest first)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+  /v1/billing-accounts/{id}:
+    get:
+      tags: [billing]
+      summary: Read one of the caller's own billing accounts with its ledger-account identities
+      description: >-
+        Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). Permission `billing.account.read`. An unknown id and another
+        tenant's id are the same 404. Ledger accounts are identities only — no
+        legs, no balances.
+      operationId: getOwnBillingAccount
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Billing account
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountDetail" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /v1/billing-accounts/{id}/transitions:
+    get:
+      tags: [billing]
+      summary: Lifecycle history of one of the caller's own billing accounts
+      description: >-
+        Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). Permission `billing.lifecycle.read` (wildcard-excluded, MFA).
+        Actor identities are omitted on the tenant path. An unknown or foreign
+        account id is a 404.
+      operationId: listOwnBillingAccountTransitions
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority: the scope is re-applied on every page." }
+      responses:
+        "200":
+          description: Lifecycle transitions (newest first)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountTransitionPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
   /v1/platform/billing-accounts:
+    get:
+      tags: [billing]
+      summary: List billing accounts across tenants (platform, audited)
+      description: >-
+        Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). The only cross-tenant read path: an active PLATFORM member holding
+        `billing.account.read` (wildcard-excluded, MFA). Optional explicit
+        `tenantId` filter; without it, all tenants. Every call is recorded in
+        the operational audit log.
+      operationId: listPlatformBillingAccounts
+      parameters:
+        - { name: tenantId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] } }
+        - { name: currency, in: query, required: false, schema: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority: the scope is re-applied on every page." }
+      responses:
+        "200":
+          description: Billing accounts (newest first)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
     post:
       tags: [billing]
       summary: Provision a zero-balance PREPAID billing account for a customer tenant (platform)
@@ -1930,7 +2026,48 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
         "500": { $ref: "#/components/responses/Problem" }
+  /v1/platform/billing-accounts/{id}:
+    get:
+      tags: [billing]
+      summary: Read any tenant's billing account (platform, audited)
+      description: >-
+        Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). PLATFORM member + `billing.account.read`. Recorded in the
+        operational audit log.
+      operationId: getPlatformBillingAccount
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Billing account
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountDetail" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
   /v1/platform/billing-accounts/{id}/transitions:
+    get:
+      tags: [billing]
+      summary: Lifecycle history of any billing account, with actors (platform, audited)
+      description: >-
+        Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). PLATFORM member + `billing.lifecycle.read`. Includes the acting
+        user and tenant. Recorded in the operational audit log.
+      operationId: listPlatformBillingAccountTransitions
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority: the scope is re-applied on every page." }
+      responses:
+        "200":
+          description: Lifecycle transitions (newest first)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountTransitionPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
     post:
       tags: [billing]
       summary: Change a billing account's lifecycle status (platform)
@@ -1989,6 +2126,35 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "500": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/financial-audit-events:
+    get:
+      tags: [billing]
+      summary: Read the append-only financial audit trail (platform only, audited)
+      description: >-
+        Phase 13-2B S8 (ADR-0022 BA-01/BA-12, Amendment 7). PLATFORM member + `billing.audit.read` (wildcard-excluded, MFA);
+        there is no tenant path. Masked projection: never the step-up grant id,
+        idempotency key, ledger transaction id, IP address or user agent. When
+        both bounds are given the window must be positive and at most 92 days.
+        Recorded in the operational audit log. Audit history is never modified.
+      operationId: listFinancialAuditEvents
+      parameters:
+        - { name: tenantId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: billingAccountId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: operation, in: query, required: false, schema: { type: string, maxLength: 64, pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" } }
+        - { name: decision, in: query, required: false, schema: { type: string, enum: [ALLOWED, DENIED] } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time }, description: "Inclusive lower bound (with offset)." }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time }, description: "Exclusive upper bound (with offset)." }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority: the scope is re-applied on every page." }
+      responses:
+        "200":
+          description: Financial audit events (newest first)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialAuditEventPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -2069,6 +2235,88 @@ components:
         reasonCode: { type: string }
         transitionedAt: { type: string, format: date-time }
         replayed: { type: boolean }
+    BillingAccountSummary:
+      type: object
+      required: [id, tenantId, accountNumber, label, currency, mode, status, statusChangedAt, isDefault, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        accountNumber: { type: string }
+        label: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        mode: { type: string, enum: [PREPAID, POSTPAID] }
+        status: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] }
+        statusChangedAt: { type: string, format: date-time }
+        isDefault: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    LedgerAccountIdentity:
+      type: object
+      description: Identity of a linked ledger account — no legs, no balances.
+      required: [id, code, currency, type, normalBalance, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        type: { type: string }
+        normalBalance: { type: string, enum: [DEBIT, CREDIT] }
+        status: { type: string }
+        createdAt: { type: string, format: date-time }
+    BillingAccountDetail:
+      allOf:
+        - { $ref: "#/components/schemas/BillingAccountSummary" }
+        - type: object
+          required: [ledgerAccounts]
+          properties:
+            ledgerAccounts:
+              type: array
+              items: { $ref: "#/components/schemas/LedgerAccountIdentity" }
+    BillingAccountPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/BillingAccountSummary" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
+    BillingAccountTransitionRecord:
+      type: object
+      required: [id, fromStatus, toStatus, reasonCode, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        fromStatus: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] }
+        toStatus: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] }
+        reasonCode: { type: string }
+        createdAt: { type: string, format: date-time }
+        actorUserId: { type: string, format: uuid, description: "Platform path only" }
+        actorTenantId: { type: string, format: uuid, description: "Platform path only" }
+    BillingAccountTransitionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/BillingAccountTransitionRecord" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
+    FinancialAuditEventRecord:
+      type: object
+      required: [id, createdAt, operation, decision, tenantId, billingAccountId, actorUserId, actorTenantId, permission, reasonCode, before, after, details, correlationId]
+      properties:
+        id: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        operation: { type: string }
+        decision: { type: string, enum: [ALLOWED, DENIED] }
+        tenantId: { type: string, format: uuid }
+        billingAccountId: { type: string, format: uuid, nullable: true }
+        actorUserId: { type: string, format: uuid }
+        actorTenantId: { type: string, format: uuid }
+        permission: { type: string, nullable: true }
+        reasonCode: { type: string }
+        before: { nullable: true, description: "Approved, writer-sanitized state snapshot" }
+        after: { nullable: true, description: "Approved, writer-sanitized state snapshot" }
+        details: { nullable: true, description: "Approved, writer-sanitized details" }
+        correlationId: { type: string, nullable: true }
+    FinancialAuditEventPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/FinancialAuditEventRecord" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
     Problem:
       type: object
       required: [title, status]

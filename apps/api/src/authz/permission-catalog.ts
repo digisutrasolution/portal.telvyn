@@ -16,7 +16,8 @@ export interface PermissionDef {
    * by `*` or `x.*`, effective only with MFA enabled, and not assignable until
    * the governed assignment path exists (S1 fails closed). First key:
    * `billing.account.provision` (S5); then `billing.account.suspend` /
-   * `billing.account.close` (S6).
+   * `billing.account.close` (S6); the read keys `billing.account.read`,
+   * `billing.lifecycle.read` and `billing.audit.read` (S8).
    */
   wildcardExcluded?: true;
 }
@@ -94,6 +95,32 @@ export const PERMISSIONS: PermissionDef[] = [
     resource: "billing.account",
     action: "close",
     description: "Start, cancel or complete billing-account closure (platform only)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  // S8 restricted financial metadata reads (ADR-0022 BA-12, Amendment 7): explicit
+  // assignment only — never via `*`/`billing.*`, MFA-only, assigned to no system role.
+  {
+    key: "billing.account.read",
+    resource: "billing.account",
+    action: "read",
+    description: "View billing-account metadata and linked ledger-account identities (no balances)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.lifecycle.read",
+    resource: "billing.lifecycle",
+    action: "read",
+    description: "View billing-account lifecycle history",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.audit.read",
+    resource: "billing.audit",
+    action: "read",
+    description: "View the financial audit trail (platform only)",
     group: "billing",
     wildcardExcluded: true,
   },
