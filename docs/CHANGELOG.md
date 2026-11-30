@@ -6,6 +6,13 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-11-30 — **Phase 13-2B S9: financial foundation closure.** `docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md`
+  (requirements-to-evidence matrix, S7 reconciliation, trust-boundary assessments, activation register, Phase
+  13-3 plan) and ADR-0022 Amendment 9. New `test/financial-trust-boundary.e2e.test.ts` records the runtime-role
+  privilege inventory and proves, with rolled-back probes, FIN-TRUST-001 (direct `ledger_post`), FIN-TRUST-002
+  (step-up grant manufacture) and FIN-TRUST-003 (runtime-writable authority tables) — all OPEN activation gates.
+  S7 suite gains a concurrent-lifecycle-change test. Verdicts: foundation ACCEPTED WITH CONDITIONS; commercial
+  activation NOT READY. No migration, no product-code change.
 - 2026-11-30 — **Phase 13-2B S7: trusted ledger-context minting boundary (inert).** ADR-0022 Amendment 8
   (S7-R1..R9). `FinancialAuthorizationService.mintLedgerContext` is the only producer of trusted ledger
   contexts (architecture test + ESLint import rule). It mints inside the caller's tracked transaction after

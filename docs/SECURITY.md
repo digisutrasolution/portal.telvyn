@@ -947,6 +947,27 @@ database:
   activation gate); Node 20 CI maintenance (OPEN); S2 review register (`BILLING.md`; X-R03 now resolved,
   X-R06 open for S7, M-R02 owner decision).
 
+## Financial trust boundary — S9 findings (OPEN, 2026-11-30)
+
+Proven with rolled-back probes as `telvyn_app` (`test/financial-trust-boundary.e2e.test.ts`); full assessment
+and remediation architecture in `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4.
+- **FIN-TRUST-001 (critical for activation):** the runtime role executes `billing.ledger_post` directly, so a
+  compromised application or runtime credential can post balanced, single-tenant ledger transactions with no
+  permission, MFA, step-up, minted context or audit.
+- **FIN-TRUST-002 (high):** the runtime role can INSERT `StepUpGrant` rows and set `consumedAt` — a grant
+  without TOTP. Supersedes the "step-up insertion weakness" entry (same finding).
+- **FIN-TRUST-003 (high, new):** the runtime role has full DML on `User` (incl. `mfaEnabled`), `Session`,
+  `Membership`, `MembershipRole`, `Role`, `RolePermission`, `Permission` — the tables every SECURITY DEFINER
+  re-verification reads — and INSERT on `FinancialAuditEvent`. A probe completed a full S6 suspension with
+  self-assigned authority, a manufactured grant and a self-written audit event; every commit-time invariant
+  passed.
+- **Not affected:** ordinary authenticated users (HTTP only; TOTP-backed step-up, server-derived authority).
+- **Not mitigations:** WeakSet provenance, TypeScript, ESLint, caller-settable GUCs, DEFINER re-checks, or RLS
+  while the runtime can write the tables policies read.
+- **Status:** OPEN; mandatory gates before any commercial posting. Remediation (separate financial DB identity,
+  step-up issuance outside the runtime role, governed assignment, then RLS) is a proposed trust-boundary
+  redesign awaiting owner approval.
+
 ## Trusted ledger-context minting — IMPLEMENTED, INERT (Phase 13-2B S7, 2026-11-30; NOT deployed)
 
 ADR-0022 BA-09, Amendment 8.

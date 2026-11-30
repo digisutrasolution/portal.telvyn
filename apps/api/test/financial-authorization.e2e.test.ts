@@ -389,6 +389,23 @@ describe("lifecycle, ledger linkage and locking", () => {
     expect((await mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: await grant(fx.platform) })).status).toBe("SUSPENDED");
   });
 
+  it("a concurrent lifecycle change waits for the minting transaction; the next mint sees the new status (S9)", async () => {
+    const acct = await account(fx.A);
+    let changed = false;
+    let pending: Promise<unknown> | undefined;
+    await mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: await grant(fx.platform) }, async () => {
+      pending = fix
+        .$executeRawUnsafe(`UPDATE "BillingAccount" SET "status" = 'CLOSING'::"BillingAccountStatus" WHERE "id" = $1::uuid`, acct.id)
+        .then(() => (changed = true));
+      await new Promise((r) => setTimeout(r, 400));
+      expect(changed).toBe(false); // blocked by the account lock held by the minting transaction
+      return undefined;
+    });
+    await pending;
+    expect(changed).toBe(true);
+    expect(await refused(mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: await grant(fx.platform) }))).toBe("ACCOUNT_STATUS_NOT_ALLOWED");
+  });
+
   it("an account without a linked ledger account is refused", async () => {
     const acct = await account(fx.A, { ledger: false });
     expect(await refused(mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: await grant(fx.platform) }))).toBe("LEDGER_ACCOUNT_MISSING");

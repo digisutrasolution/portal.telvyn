@@ -602,3 +602,12 @@ Migration `20261130150000_ledger_context_authorization` adds one function and no
 - **Drift / privilege:** `LEDGER_CONTEXT_DRIFT_OK` (security mode, owner, config, ACL, required checks, no
   write / dynamic SQL / posting call) and runtime negatives in `ci-privilege-check.sql` (forged actor → LC001;
   lock primitive, DROP and ALTER → 42501).
+
+## Runtime-role privilege inventory — S9 (2026-11-30)
+
+No schema change in S9. The effective `telvyn_app` privileges relevant to finance are recorded by
+`test/financial-trust-boundary.e2e.test.ts` and summarised in `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4: EXECUTE on
+`ledger_post` and the financial SECURITY DEFINER functions; INSERT on `FinancialAuditEvent`; INSERT + UPDATE
+(`consumedAt`) on `StepUpGrant`; full DML on the authority tables; no privilege on `BillingAccount`,
+`BillingAccountTransition`, `LedgerAccount`, `LedgerTransaction`, `LedgerLeg`, `IdempotencyKey`. FIN-TRUST-001/002/003
+are open activation gates.

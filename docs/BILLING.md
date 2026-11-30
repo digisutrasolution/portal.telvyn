@@ -195,6 +195,15 @@ calls the service, and no endpoint exists.
 - **Not here:** posting-matrix entries, posting permissions, platform counterparty accounts, wallet funding,
   refunds, payments, credit or charging (13-3 onward, each separately authorized).
 
+## Financial foundation closure — S9 (2026-11-30)
+
+Phase 13-2 (financial foundation) is **closed: ACCEPTED WITH CONDITIONS** (`FINANCIAL_FOUNDATION_ACCEPTANCE.md`).
+It is inert by design: no posting-matrix entry, no posting caller, no money movement. **Commercial activation is
+NOT READY**; the first 13-3 posting operation needs, in order: FIN-TRUST remediation, governed financial-key
+assignment with maker-checker, the owner-approved prepaid matrix entry and platform accounts, a balance read
+function, and a positive end-to-end posting test. Proposed first operation: `prepaid.funding.manual`
+(maker-checker; accounting treatment pending owner approval).
+
 ## Principles — PLANNED (locked by constitution)
 
 - Integer-minor-unit, currency-tagged money — no floats anywhere
