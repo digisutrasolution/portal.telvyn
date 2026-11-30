@@ -5,6 +5,13 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Fixed
+- 2026-11-30 — **S8 E2E harness flake (test-only):** post-merge CI on `main` `c36d84f` (job 141723682366)
+  failed one S8 test — the concurrent-read case ended with `read ECONNRESET` after 39 ms (it had passed on
+  the PR's CI and locally). The suite drove supertest against a non-listening server, so each request opened
+  and closed its own listener while up to 18 requests ran at once. The suite now listens once on an ephemeral
+  loopback port. No product code, schema or contract change.
+
 ### Added
 - 2026-11-30 — **Phase 13-2B S8 — restricted financial metadata reads** (ADR-0022 Amendment 7; NOT
   deployed; commercial billing not activated; metadata only — no balances, statements or exports):
