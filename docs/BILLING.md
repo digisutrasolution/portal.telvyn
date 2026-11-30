@@ -216,6 +216,22 @@ linked ledger account and the authorization requires a tenant, account and actor
 no platform-owned posting — can be authorized until 13-3C approves a counterparty treatment. Next: 13-3B
 maker-checker governance (not started, owner-gated).
 
+## Financial permission governance — Phase 13-3B (2026-11-30, ADR-0024; implemented + verified, NOT deployed)
+
+For billing this means: a financial permission (`billing.account.provision` / `.suspend` / `.close`,
+`billing.audit.read`, `billing.account.read`, `billing.lifecycle.read`) is effective only through an
+ACTIVE `FinancialPermissionAssignment` approved by maker-checker — two different platform governors, each
+with their own governance key and a fresh step-up — and is revoked immediately by the revoke endpoint or
+automatically when the holder's membership / user leaves ACTIVE or disables MFA. Role grants of `billing.*`
+keys confer nothing. Governance keys (`billing.governance.*`) are owner-provisioned only
+(`scripts/db/fin-gov-bootstrap.sql`). OSF-GOV-001 is remediated by this slice **with gate evidence**
+(`FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4B).
+**Still inert:** no financial permission is assigned to a real user, the production posting catalogue is
+empty, no money moves. This is permission-assignment maker-checker only; maker-checker for money-moving
+operations and the dual-control thresholds remain open owner values (BA-08 / BA-11, 13-3C). TB-RR-1 process
+isolation is mandatory before commercial activation; Commercial Beta is NOT READY. Next: 13-3C counterparty
+treatment + first catalogued operation (proposed `prepaid.funding.manual`) — **not authorized**.
+
 ## Principles — PLANNED (locked by constitution)
 
 - Integer-minor-unit, currency-tagged money — no floats anywhere

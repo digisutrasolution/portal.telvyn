@@ -40,6 +40,7 @@ import { StepUpService } from "../src/auth/step-up.service";
 import { transitionFingerprint } from "../src/billing/billing-account-lifecycle.contract";
 import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billing-fixtures";
 import { auditAsOwner, authorizeAsOwner, ensureFixtureOperation, type FixtureAuthorization } from "./ledger-authorization-fixture";
+import { grantFixtureAssignments, grantRoleOnly } from "./financial-permission-fixture";
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
@@ -102,8 +103,12 @@ interface Actor {
   token: string;
 }
 
-/** A member with an ACTIVE membership + live session; `perms` become ONE custom role (fixture assignment — no runtime path, S6-D3). */
-async function actor(o: { tenantId?: string; type?: TType; mfa?: boolean; perms?: string[]; systemRoles?: string[] } = {}): Promise<Actor> {
+/**
+ * A member with an ACTIVE membership + live session; `perms` become owner-inserted FIXTURE assignments
+ * (Phase 13-3B, ADR-0024: the only source of a billing.* key); `rolePerms` become ONE custom role instead
+ * (which confers nothing for billing.* keys).
+ */
+async function actor(o: { tenantId?: string; type?: TType; mfa?: boolean; perms?: string[]; rolePerms?: string[]; systemRoles?: string[] } = {}): Promise<Actor> {
   const secret = authenticator.generateSecret();
   const user = await fix.user.create({
     data: {
@@ -117,14 +122,8 @@ async function actor(o: { tenantId?: string; type?: TType; mfa?: boolean; perms?
   const tenantId = o.tenantId ?? (await tenant(o.type ?? "PLATFORM")).id;
   const m = await fix.membership.create({ data: { userId: user.id, tenantId, status: "ACTIVE" } });
   const perms = o.perms ?? [SUSPEND, CLOSE];
-  if (perms.length) {
-    const ps = await fix.permission.findMany({ where: { key: { in: perms } } });
-    expect(ps).toHaveLength(perms.length);
-    const role = await fix.role.create({
-      data: { tenantId, key: `s6_lc_${++seq}`, name: `S6 lifecycle ${seq}`, isSystem: false, permissions: { create: ps.map((p) => ({ permissionId: p.id })) } },
-    });
-    await fix.membershipRole.create({ data: { membershipId: m.id, roleId: role.id } });
-  }
+  if (perms.length) await grantFixtureAssignments(fix, m.id, perms);
+  if (o.rolePerms?.length) await grantRoleOnly(fix, m.id, tenantId, `s6_lc_${++seq}`, o.rolePerms);
   for (const k of o.systemRoles ?? []) {
     const r = await fix.role.findFirstOrThrow({ where: { tenantId: null, key: k } });
     await fix.membershipRole.create({ data: { membershipId: m.id, roleId: r.id } });
@@ -379,6 +378,23 @@ describe("authorization (S6-D3) — platform, explicit per-edge permission, MFA,
     expect(await statusOf(acc.id)).toBe("ACTIVE");
   });
 
+  it("a custom role holding the lifecycle keys confers NOTHING (403 PERMISSION_DENIED; BL002 in the database) — ADR-0024 G1", async () => {
+    const acc = await account();
+    const roleOnly = await actor({ perms: [], rolePerms: [SUSPEND, CLOSE] });
+    expect((await transition(roleOnly, acc.id, body("SUSPENDED", await grant(roleOnly)), key())).status).toBe(403);
+    expect((await audits(roleOnly.userId, "DENIED"))[0].reasonCode).toBe("PERMISSION_DENIED");
+    const g = await grant(roleOnly);
+    const code = await pgCode(() =>
+      finance.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
+        await platformContext(tx, roleOnly.userId);
+        await callTransition(tx, roleOnly, g, acc.id, "SUSPENDED");
+      }, TX),
+    );
+    expect(code).toBe("BL002");
+    expect(await statusOf(acc.id)).toBe("ACTIVE");
+  });
+
   it("requires a fresh grant for THIS purpose and session; a grant is single-use", async () => {
     const a = await actor();
     const acc = await account();
@@ -610,12 +626,12 @@ describe("restricted runtime role — no bypass (Amendment 6)", () => {
     ).toBe("BL003");
     const probe = (x: { userId: string; tenantId: string }, grantOf: Actor, to: Status = "SUSPENDED") =>
       pgCode(() =>
-        finance.$transaction(async (tx) => {
-          const g = await grant(grantOf);
-          await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
-          await platformContext(tx, x.userId);
-          await callTransition(tx, x, g, acc.id, to);
-        }, TX),
+        grant(grantOf).then((g) =>
+          finance.$transaction(async (tx) => {
+            await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
+            await platformContext(tx, x.userId);
+            await callTransition(tx, x, g, acc.id, to);
+          }, TX)),
       );
     const cust = await tenant("CUSTOMER");
     const nonPlatform = await actor({ tenantId: cust.id });

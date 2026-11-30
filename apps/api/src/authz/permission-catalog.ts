@@ -124,6 +124,41 @@ export const PERMISSIONS: PermissionDef[] = [
     group: "billing",
     wildcardExcluded: true,
   },
+  // Phase 13-3B financial permission governance (ADR-0024). Delegation authority
+  // is separate from every operational billing key; these keys are OWNER_ONLY in
+  // FinancialPermissionPolicy (granted by scripts/db/fin-gov-bootstrap.sql only).
+  {
+    key: "billing.governance.request",
+    resource: "billing.governance",
+    action: "request",
+    description: "Submit or cancel a financial-permission request (maker)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.governance.approve",
+    resource: "billing.governance",
+    action: "approve",
+    description: "Approve or reject another member's financial-permission request (checker)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.governance.revoke",
+    resource: "billing.governance",
+    action: "revoke",
+    description: "Revoke an effective financial-permission assignment immediately",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.governance.read",
+    resource: "billing.governance",
+    action: "read",
+    description: "View financial-permission requests, assignments and governance history",
+    group: "billing",
+    wildcardExcluded: true,
+  },
   // audit
   { key: "audit.read", resource: "audit", action: "read", description: "View the tenant audit log", group: "audit" },
   // telecom control plane (Phase 12). Platform infra = telecom.read/telecom.manage

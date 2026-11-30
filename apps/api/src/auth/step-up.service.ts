@@ -19,7 +19,17 @@ export const STEP_UP_PURPOSE_PATTERN = /^[a-z][a-z0-9_.]{2,63}$/;
  * A grant is bound to exactly one of these and is consumed only by that
  * operation; anything else is refused before the TOTP code is checked.
  */
-export const STEP_UP_PURPOSES: ReadonlySet<string> = new Set(["billing_account.provision", "billing_account.transition"]);
+export const STEP_UP_PURPOSES: ReadonlySet<string> = new Set([
+  "billing_account.provision",
+  "billing_account.transition",
+  // Phase 13-3B financial permission governance (ADR-0024): one purpose per action,
+  // so a grant minted for one governance step can never authorize another.
+  "financial_permission.request",
+  "financial_permission.approve",
+  "financial_permission.reject",
+  "financial_permission.cancel",
+  "financial_permission.revoke",
+]);
 
 export type StepUpFailure = "invalid_purpose" | "not_eligible" | "invalid_code" | "step_up_required";
 

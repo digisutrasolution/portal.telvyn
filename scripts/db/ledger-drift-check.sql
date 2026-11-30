@@ -1006,7 +1006,14 @@ BEGIN
          'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)',
          'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)',
          'billing.ledger_context_authorize(text,uuid,uuid,uuid,uuid)',
-         'billing.ledger_post(jsonb)');
+         'billing.ledger_post(jsonb)',
+         -- Phase 13-3B governance entry points (ADR-0024 G-R4).
+         'billing.fin_gov_request_create(uuid,uuid,uuid,uuid,uuid,text,text,text,text)',
+         'billing.fin_gov_request_approve(uuid,uuid,uuid,uuid,uuid,text)',
+         'billing.fin_gov_request_reject(uuid,uuid,uuid,uuid,uuid,text)',
+         'billing.fin_gov_request_cancel(uuid,uuid,uuid,uuid,uuid)',
+         'billing.fin_gov_assignment_revoke(uuid,uuid,uuid,uuid,uuid,text)',
+         'billing.fin_gov_expire_due(integer)');
     RAISE EXCEPTION 'DRIFT: % may execute % (security definer: %) - not on its allow-list (TB-R2)', r.who, r.sig, r.secdef;
   END LOOP;
   -- ... and the finance allow-list is complete (no silent loss either).
@@ -1196,3 +1203,230 @@ END
 $$;
 
 \echo 'TRUST_BOUNDARY_DRIFT_OK: runtime identities, guard triggers, posting catalogue/authorization, audit-required trigger and split grants verified.'
+
+-- =============================================================================
+-- Phase 13-3B — financial permission governance (ADR-0024). Fails closed on any
+-- drift of the governance owner, tables, guards, functions, ACLs or rows.
+-- =============================================================================
+DO $$
+DECLARE
+  v int;
+  v_txt text;
+  v_marker text;
+  r record;
+BEGIN
+  -- G-R1 governance owner: NOLOGIN, unelevated, no memberships either way, no CREATE.
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_fin_gov' AND NOT rolcanlogin AND NOT rolsuper
+                   AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolbypassrls AND NOT rolreplication) THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_fin_gov missing, LOGIN or elevated (G-R1)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles c ON c.oid = m.member JOIN pg_roles p ON p.oid = m.roleid
+              WHERE c.rolname = 'telvyn_fin_gov' OR p.rolname = 'telvyn_fin_gov') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_fin_gov holds or confers a membership (G-R1; migration window left open?)';
+  END IF;
+  IF has_schema_privilege('telvyn_fin_gov', 'billing', 'CREATE') OR has_schema_privilege('telvyn_fin_gov', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_fin_gov must not hold CREATE on a schema (G-R1)';
+  END IF;
+
+  -- G-R2 governance owner privileges: no ledger, MFA, step-up write, audit or authority-table access.
+  FOR v_txt IN SELECT unnest(ARRAY['BillingAccount','BillingAccountTransition','LedgerAccount','LedgerTransaction','LedgerLeg',
+                                   'IdempotencyKey','LedgerPostingAuthorization','FinancialOperation','FinancialAuditEvent',
+                                   'MfaRecoveryCode','RefreshToken','Role','RolePermission','MembershipRole']) LOOP
+    IF has_any_column_privilege('telvyn_fin_gov', format('public.%I', v_txt), 'SELECT')
+       OR has_any_column_privilege('telvyn_fin_gov', format('public.%I', v_txt), 'INSERT')
+       OR has_any_column_privilege('telvyn_fin_gov', format('public.%I', v_txt), 'UPDATE')
+       OR has_table_privilege('telvyn_fin_gov', format('public.%I', v_txt), 'DELETE') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_fin_gov must hold no privilege on % (G-R2)', v_txt;
+    END IF;
+  END LOOP;
+  FOR v_txt IN SELECT unnest(ARRAY['User','Tenant','Membership','Session','StepUpGrant','Permission']) LOOP
+    IF has_table_privilege('telvyn_fin_gov', format('public.%I', v_txt), 'SELECT')
+       OR has_any_column_privilege('telvyn_fin_gov', format('public.%I', v_txt), 'INSERT')
+       OR has_any_column_privilege('telvyn_fin_gov', format('public.%I', v_txt), 'UPDATE')
+       OR has_table_privilege('telvyn_fin_gov', format('public.%I', v_txt), 'DELETE') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_fin_gov must hold only column-level SELECT on % (G-R2)', v_txt;
+    END IF;
+  END LOOP;
+  IF has_column_privilege('telvyn_fin_gov', 'public."User"', 'passwordHash', 'SELECT')
+     OR has_column_privilege('telvyn_fin_gov', 'public."User"', 'mfaSecretEnc', 'SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_fin_gov must not read credential columns (G-R2)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) <> 'telvyn_fin_gov'
+                AND p.proname IN ('ledger_post','ledger_context_authorize','billing_account_provision','billing_account_transition')
+                AND has_function_privilege('telvyn_fin_gov', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_fin_gov may execute a ledger / provisioning entry point (G-R2)';
+  END IF;
+
+  -- G-R3 tables, guards and deferred audit triggers.
+  FOR r IN SELECT * FROM (VALUES
+      ('FinancialPermissionPolicy',     'financial_permission_policy_writer',             'trust_writer_guard',            false),
+      ('FinancialPermissionRequest',    'financial_permission_request_guard',             'fin_gov_request_guard',         false),
+      ('FinancialPermissionRequest',    'financial_permission_request_truncate',          'fin_gov_truncate_guard',        false),
+      ('FinancialPermissionRequest',    'financial_permission_request_event_required',    'fin_gov_event_required',        true),
+      ('FinancialPermissionAssignment', 'financial_permission_assignment_guard',          'fin_gov_assignment_guard',      false),
+      ('FinancialPermissionAssignment', 'financial_permission_assignment_truncate',       'fin_gov_truncate_guard',        false),
+      ('FinancialPermissionAssignment', 'financial_permission_assignment_event_required', 'fin_gov_event_required',        true),
+      ('FinancialPermissionEvent',      'financial_permission_event_guard',               'fin_gov_event_guard',           false),
+      ('FinancialPermissionEvent',      'financial_permission_event_truncate',            'fin_gov_truncate_guard',        false),
+      ('Membership',                    'financial_permission_membership_revoke',         'fin_gov_membership_revoke_trg', false),
+      ('User',                          'financial_permission_user_revoke',               'fin_gov_user_revoke_trg',       false),
+      ('Tenant',                        'financial_permission_tenant_revoke',             'fin_gov_tenant_revoke_trg',     false),
+      ('Tenant',                        'tenant_type_guard',                              'tenant_type_guard',             false)
+    ) AS x(tbl, trg, fn, deferred) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+                    WHERE t.tgrelid = format('public.%I', r.tbl)::regclass AND t.tgname = r.trg AND t.tgenabled = 'O'
+                      AND p.proname = r.fn AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)
+                      AND (NOT r.deferred OR (t.tgconstraint <> 0 AND t.tgdeferrable AND t.tginitdeferred))) THEN
+      RAISE EXCEPTION 'DRIFT: trigger %.% missing, disabled or changed (G-R3)', r.tbl, r.trg;
+    END IF;
+  END LOOP;
+  SELECT count(*) INTO v FROM pg_constraint
+   WHERE conrelid = 'public."FinancialPermissionRequest"'::regclass AND contype = 'c';
+  IF v < 12 THEN RAISE EXCEPTION 'DRIFT: FinancialPermissionRequest lost a CHECK constraint (found %)', v; END IF;
+  SELECT count(*) INTO v FROM pg_constraint
+   WHERE conrelid = 'public."FinancialPermissionAssignment"'::regclass AND contype = 'c';
+  IF v < 7 THEN RAISE EXCEPTION 'DRIFT: FinancialPermissionAssignment lost a CHECK constraint (found %)', v; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'FinancialPermissionAssignment_one_active'
+                  AND indexdef LIKE '%UNIQUE%' AND indexdef LIKE '%ACTIVE%')
+     OR NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'FinancialPermissionRequest_one_pending'
+                  AND indexdef LIKE '%UNIQUE%' AND indexdef LIKE '%PENDING%') THEN
+    RAISE EXCEPTION 'DRIFT: governance uniqueness index missing (G-R3)';
+  END IF;
+  SELECT count(*) INTO v FROM pg_constraint c
+   WHERE c.conrelid IN ('public."FinancialPermissionRequest"'::regclass, 'public."FinancialPermissionAssignment"'::regclass,
+                        'public."FinancialPermissionEvent"'::regclass)
+     AND c.contype = 'f' AND c.confdeltype = 'r' AND c.confupdtype = 'r';
+  IF v < 27 THEN RAISE EXCEPTION 'DRIFT: governance tables lost a RESTRICT foreign key (found %)', v; END IF;
+
+  -- G-R4 governance functions: owner telvyn_fin_gov, hardened, no dynamic SQL;
+  -- entry points SECURITY DEFINER; EXECUTE = owner (+ telvyn_finance for entry points).
+  SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov'
+     AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)
+     AND p.prosrc !~* '\mexecute\M' AND p.prosrc !~* '\mformat\s*\(';
+  IF v <> 13 THEN RAISE EXCEPTION 'DRIFT: expected 13 hardened telvyn_fin_gov functions (found %) (G-R4)', v; END IF;
+  SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND p.prosecdef
+     AND p.proname IN ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
+                       'fin_gov_assignment_revoke','fin_gov_expire_due','fin_gov_membership_revoke_trg','fin_gov_user_revoke_trg',
+                       'fin_gov_tenant_revoke_trg');
+  IF v <> 9 THEN RAISE EXCEPTION 'DRIFT: governance entry points must be SECURITY DEFINER (found %) (G-R4)', v; END IF;
+  FOR r IN SELECT p.proname, a.grantee
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+            WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND a.privilege_type = 'EXECUTE' LOOP
+    CONTINUE WHEN r.grantee = 'telvyn_fin_gov'::regrole;
+    CONTINUE WHEN r.grantee = 'telvyn_finance'::regrole AND r.proname IN
+      ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
+       'fin_gov_assignment_revoke','fin_gov_expire_due');
+    RAISE EXCEPTION 'DRIFT: % is executable by % (G-R4)', r.proname,
+      CASE WHEN r.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r.grantee) END;
+  END LOOP;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.fin_gov_actor_check(uuid,uuid,uuid,uuid,text,text)'::regprocedure;
+  IF v_txt NOT LIKE '%FG001%' OR v_txt NOT LIKE '%FG002%' OR v_txt NOT LIKE '%FG003%'
+     OR v_txt NOT LIKE '%"consumedAt" = transaction_timestamp()%' OR v_txt NOT LIKE '%"sessionId" = p_session_id%'
+     OR v_txt NOT LIKE '%"revokedAt" IS NULL%' OR v_txt NOT LIKE '%''PLATFORM''%'
+     OR v_txt NOT LIKE '%g."expiresAt" > transaction_timestamp()%' OR v_txt NOT LIKE '%g."expiresAt" > clock_timestamp()%'
+     OR v_txt NOT LIKE '%s."expiresAt" > clock_timestamp()%' OR v_txt NOT LIKE '%g."createdAt" <= transaction_timestamp()%' THEN
+    RAISE EXCEPTION 'DRIFT: fin_gov_actor_check lost an actor / authority / step-up / expiry check (G-R4)';
+  END IF;
+  -- G-R8 (20261130210200): an expired step-up grant can never be consumed (SG004),
+  -- whichever identity stamps consumedAt.
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+                  WHERE t.tgrelid = 'public."StepUpGrant"'::regclass AND t.tgname = 'step_up_grant_expiry_guard'
+                    AND t.tgenabled = 'O' AND NOT p.prosecdef AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)
+                    AND p.prosrc LIKE '%SG004%' AND p.prosrc LIKE '%"expiresAt" <= clock_timestamp()%'
+                    AND p.prosrc LIKE '%transaction_timestamp() < OLD."createdAt"%') THEN
+    RAISE EXCEPTION 'DRIFT: StepUpGrant expiry guard missing, disabled or changed (G-R8)';
+  END IF;
+  -- G-R9 (20261130210300 security-review hardening): subject locks, policy-checked
+  -- helper, database-level FIXTURE marker, one revoke per grant, owner-only tenant type.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.fin_gov_request_approve(uuid,uuid,uuid,uuid,uuid,text)'::regprocedure;
+  IF v_txt NOT LIKE '%pg_advisory_xact_lock(hashtextextended(''telvyn.fin_gov.membership:''%' THEN
+    RAISE EXCEPTION 'DRIFT: fin_gov_request_approve lost its subject locks (G-R9)';
+  END IF;
+  FOR v_txt IN SELECT unnest(ARRAY['fin_gov_membership_revoke_trg','fin_gov_user_revoke_trg','fin_gov_tenant_revoke_trg']) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'billing' AND p.proname = v_txt AND p.prosrc LIKE '%pg_advisory_xact_lock%') THEN
+      RAISE EXCEPTION 'DRIFT: % lost its subject lock (G-R9)', v_txt;
+    END IF;
+  END LOOP;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.billing_account_actor_has_permission(uuid,uuid,text)'::regprocedure;
+  IF v_txt NOT LIKE '%"allowedTenantTypes"%' THEN
+    RAISE EXCEPTION 'DRIFT: effective-authority helper no longer re-checks the policy tenant types (G-R9)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'billing' AND p.proname = 'fin_gov_assignment_guard';
+  IF v_txt NOT LIKE '%pg_db_role_setting%' OR v_txt LIKE '%current_setting(''telvyn.e2e_instance''%' THEN
+    RAISE EXCEPTION 'DRIFT: FIXTURE interlock must read the database-level marker, not the session (G-R9)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'FinancialPermissionEvent_revoke_grant_once'
+                  AND indexdef LIKE '%UNIQUE%' AND indexdef LIKE '%ASSIGNMENT_REVOKED%') THEN
+    RAISE EXCEPTION 'DRIFT: one-revoke-per-grant index missing (G-R9)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'billing' AND p.proname = 'tenant_type_guard';
+  IF v_txt IS NULL OR v_txt NOT LIKE '%AZ012%' THEN
+    RAISE EXCEPTION 'DRIFT: Tenant.type owner-only guard missing (G-R9)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.fin_gov_request_approve(uuid,uuid,uuid,uuid,uuid,text)'::regprocedure;
+  IF v_txt NOT LIKE '%FOR UPDATE%' OR v_txt NOT LIKE '%FG016%' OR v_txt NOT LIKE '%FG020%' OR v_txt NOT LIKE '%FG021%'
+     OR v_txt NOT LIKE '%FG022%' OR v_txt NOT LIKE '%FG012%' OR v_txt NOT LIKE '%''financial_permission.approve''%' THEN
+    RAISE EXCEPTION 'DRIFT: fin_gov_request_approve lost a lock / stale / separation / revalidation check (G-R4)';
+  END IF;
+
+  -- G-R5 effective authority: billing.* keys resolve through ACTIVE assignments only.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.billing_account_actor_has_permission(uuid,uuid,text)'::regprocedure;
+  IF v_txt NOT LIKE '%"FinancialPermissionAssignment"%' OR v_txt NOT LIKE '%p_key LIKE ''billing.\%''%'
+     OR v_txt NOT LIKE '%"mfaEnabled"%' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_actor_has_permission no longer resolves billing.* through governed assignments (G-R5)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc
+   WHERE oid = 'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)'::regprocedure;
+  IF v_txt LIKE '%"RolePermission"%' OR v_txt NOT LIKE '%billing_account_actor_has_permission%' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_provision BP002 bypasses the governed helper (G-R5)';
+  END IF;
+
+  -- G-R6 runtime boundaries: no runtime identity writes governance tables directly;
+  -- telvyn_app reads only the TenantGuard columns; telvyn_authn nothing.
+  FOR r IN SELECT w.who, t.tbl FROM unnest(ARRAY['telvyn_app','telvyn_authn','telvyn_finance']) w(who),
+                  unnest(ARRAY['FinancialPermissionPolicy','FinancialPermissionRequest','FinancialPermissionAssignment',
+                               'FinancialPermissionEvent']) t(tbl) LOOP
+    IF has_any_column_privilege(r.who, format('public.%I', r.tbl), 'INSERT')
+       OR has_any_column_privilege(r.who, format('public.%I', r.tbl), 'UPDATE')
+       OR has_table_privilege(r.who, format('public.%I', r.tbl), 'DELETE')
+       OR has_table_privilege(r.who, format('public.%I', r.tbl), 'TRUNCATE') THEN
+      RAISE EXCEPTION 'DRIFT: % may write % directly (G-R6)', r.who, r.tbl;
+    END IF;
+  END LOOP;
+  SELECT string_agg(column_name, ',' ORDER BY column_name) INTO v_txt FROM information_schema.column_privileges
+   WHERE table_schema = 'public' AND table_name = 'FinancialPermissionAssignment' AND grantee = 'telvyn_app' AND privilege_type = 'SELECT';
+  IF v_txt IS DISTINCT FROM 'id,membershipId,permissionKey,status'
+     OR has_any_column_privilege('telvyn_app', 'public."FinancialPermissionRequest"', 'SELECT')
+     OR has_any_column_privilege('telvyn_app', 'public."FinancialPermissionEvent"', 'SELECT')
+     OR has_any_column_privilege('telvyn_authn', 'public."FinancialPermissionAssignment"', 'SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: runtime read scope on governance tables changed (G-R6): %', coalesce(v_txt, '<none>');
+  END IF;
+
+  -- G-R7 rows: exact policy catalogue; no FIXTURE row without the E2E marker
+  -- (BOOTSTRAP is limited to governance keys by CHECK).
+  SELECT string_agg("permissionKey" || ':' || "grantPath", ',' ORDER BY "permissionKey") INTO v_txt
+    FROM public."FinancialPermissionPolicy";
+  IF v_txt IS DISTINCT FROM 'billing.account.close:GOVERNED,billing.account.provision:GOVERNED,billing.account.read:GOVERNED,'
+                            'billing.account.suspend:GOVERNED,billing.audit.read:GOVERNED,billing.governance.approve:OWNER_ONLY,'
+                            'billing.governance.read:OWNER_ONLY,billing.governance.request:OWNER_ONLY,'
+                            'billing.governance.revoke:OWNER_ONLY,billing.lifecycle.read:GOVERNED' THEN
+    RAISE EXCEPTION 'DRIFT: FinancialPermissionPolicy catalogue changed (G-R7): %', coalesce(v_txt, '<none>');
+  END IF;
+  SELECT substring(c FROM '^telvyn\.e2e_instance=(.*)$') INTO v_marker
+    FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) c
+   WHERE d.datname = current_database() AND s.setrole = 0 AND c LIKE 'telvyn.e2e_instance=%';
+  SELECT count(*) INTO v FROM public."FinancialPermissionAssignment" WHERE "kind" = 'FIXTURE';
+  IF v <> 0 AND v_marker IS NULL THEN
+    RAISE EXCEPTION 'DRIFT: % FIXTURE assignment(s) on a database with no E2E instance marker (G-R7)', v;
+  END IF;
+END
+$$;
+
+\echo 'FIN_GOV_DRIFT_OK: governance owner, tables, guards, deferred audit, functions, ACLs, effective-authority helper, policy catalogue and step-up expiry guard verified.'

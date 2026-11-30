@@ -643,3 +643,46 @@ Contract operations in `packages/contracts/openapi/telvyn.v1.yaml`: `listOwnBill
   / platform; 404 unknown or out-of-scope account (identical); 503 reads temporarily at capacity — no
   connection or transaction slot within 5 s, or the 5 s statement timeout — safe to retry (reads have no side
   effects; no `Retry-After` header).
+
+## Financial permission governance (maker-checker) — IMPLEMENTED + VERIFIED (Phase 13-3B, 2026-11-30, ADR-0024; not deployed)
+
+Contract operations in `packages/contracts/openapi/telvyn.v1.yaml`: `createFinancialPermissionRequest`,
+`listFinancialPermissionRequests`, `getFinancialPermissionRequest`, `approveFinancialPermissionRequest`,
+`rejectFinancialPermissionRequest`, `cancelFinancialPermissionRequest`,
+`listFinancialPermissionAssignments`, `revokeFinancialPermissionAssignment`.
+
+- **Auth (every route):** bearer JWT, active tenant membership; PLATFORM tenant; MFA; the governance key of
+  the action, effective only through an ACTIVE assignment. Actions are authorized inside the service (so
+  every refused attempt by an authenticated member is recorded as a DENIED financial audit event) and again
+  by the `billing.fin_gov_*` definer function; reads also pass `PlatformGuard` + `PermissionGuard`.
+
+| Method + path | Actor | Key | Step-up purpose | Body | Success |
+|---|---|---|---|---|---|
+| `POST /v1/platform/financial-permission-requests` | maker | `billing.governance.request` | `financial_permission.request` | `subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey, stepUpGrantId` | 201 new PENDING request; 200 replay (same `idempotencyKey`, same binding) — `id, status, detailsHash, expiresAt, replayed` |
+| `POST …/financial-permission-requests/{id}/approve` | checker | `billing.governance.approve` | `financial_permission.approve` | `expectedDetailsHash, stepUpGrantId` | 200 `id, status: APPROVED, assignmentId` |
+| `POST …/financial-permission-requests/{id}/reject` | checker | `billing.governance.approve` | `financial_permission.reject` | `reasonCode, stepUpGrantId` | 200 `id, status: REJECTED` |
+| `POST …/financial-permission-requests/{id}/cancel` | maker (own request) | `billing.governance.request` | `financial_permission.cancel` | `stepUpGrantId` | 200 `id, status: CANCELLED` |
+| `POST /v1/platform/financial-permission-assignments/{id}/revoke` | revoker | `billing.governance.revoke` | `financial_permission.revoke` | `reasonCode, stepUpGrantId` | 200 `id, status: REVOKED` |
+| `GET /v1/platform/financial-permission-requests[?status&limit&cursor]`, `GET …/{id}` | reader | `billing.governance.read` | — | — | page / record |
+| `GET /v1/platform/financial-permission-assignments[?status&userId&permissionKey&limit&cursor]` | reader | `billing.governance.read` | — | — | page |
+
+- **Step-up:** obtain the grant with `POST /v1/auth/step-up` (`purpose` = the action's purpose, `code` =
+  current TOTP; recovery codes are not accepted). It is bound to the caller's user, session and tenant,
+  lives 300 s and is consumed once, inside the action's transaction.
+- **Validation:** strict bodies (unknown fields → 400); `permissionKey` `^billing\.[a-z_]+(\.[a-z_]+)+$`;
+  `reasonCode` `^[A-Z][A-Z0-9_]{2,63}$`; `justification` 10–1000 characters, trimmed, no control
+  characters; `idempotencyKey` `^[A-Za-z0-9._:-]{16,128}$`; `expectedDetailsHash` `^v1:[0-9a-f]{64}$`;
+  path ids UUID. The subject's user and tenant are derived from `subjectMembershipId`, never taken from input.
+- **Pages:** `{ "items": [...], "nextCursor": "<uuid>|null" }`, newest first; `limit` 1–100 (default 25).
+  Reads run in a READ ONLY transaction (5 s statement timeout), re-verify the caller's ACTIVE
+  `billing.governance.read` assignment, and are recorded in the operational audit log. Projections never
+  contain step-up grant ids or idempotency keys.
+- **Errors (RFC 7807):** the problem body now has an optional stable `code`
+  (`^[a-z][a-z0-9_]{2,63}$`, set only by the server; `ProblemFilter` change, backward compatible). Refusals
+  carry the reason in lower case: 403 `platform_required`, `permission_denied`, `step_up_required`,
+  `actor_ineligible`, `separation_of_duties`, `reciprocal_grant`, `not_requester`; 400 `invalid_request`;
+  404 `not_found`; 409 `idempotency_conflict`, `already_assigned`, `request_conflict`, `already_decided`,
+  `stale_approval`, `requester_ineligible`, `request_expired` (the EXPIRED transition is committed before
+  the 409); 422 `permission_not_grantable`, `subject_ineligible`; 503 `busy` (lock contention — retry);
+  401 unauthenticated. Database SQLSTATEs FG001–FG023 map to these codes (ADR-0024 §Error codes).
+- **No UI** in 13-3B (UI-GOV-001 — recorded deviation). No financial permission is assigned to a real user.

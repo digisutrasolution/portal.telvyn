@@ -50,8 +50,21 @@ function reason(fn: () => unknown): string {
 }
 
 describe("operation catalog (F1, S5)", () => {
-  it("the production catalog names exactly the S5 provisioning, S6 lifecycle and S7 minting-decision operations", () => {
-    expect([...FINANCIAL_AUDIT_OPERATIONS.keys()]).toEqual(["billing_account.provision", "billing_account.transition", "ledger_context.mint"]);
+  it("the production catalog names exactly the S5 provisioning, S6 lifecycle, S7 minting-decision and 13-3B governance operations", () => {
+    expect([...FINANCIAL_AUDIT_OPERATIONS.keys()]).toEqual([
+      "billing_account.provision",
+      "billing_account.transition",
+      "ledger_context.mint",
+      "financial_permission.request",
+      "financial_permission.approve",
+      "financial_permission.reject",
+      "financial_permission.cancel",
+      "financial_permission.revoke",
+    ]);
+    // 13-3B: governance operations are DENIED-only (no approved ALLOWED reason code).
+    for (const op of ["request", "approve", "reject", "cancel", "revoke"]) {
+      expect(FINANCIAL_AUDIT_OPERATIONS.get(`financial_permission.${op}`)?.allowed.reasonCodes).toEqual([]);
+    }
     // S7: a minted context records the minted operation's explicit key — always a wildcard-excluded one.
     expect(FINANCIAL_AUDIT_OPERATIONS.get("ledger_context.mint")?.permission).toEqual([...WILDCARD_EXCLUDED_KEYS]);
     expect(FINANCIAL_AUDIT_OPERATIONS.get("billing_account.provision")?.permission).toBe("billing.account.provision");
@@ -179,7 +192,7 @@ describe("metadata (F5)", () => {
 });
 
 describe("caller boundary (S2 → S5)", () => {
-  it("only BillingModule, the S5 provisioning / S6 lifecycle services and the S7 minting service import the writer", () => {
+  it("only BillingModule, the S5 provisioning / S6 lifecycle services, the S7 minting service and the 13-3B governance service import the writer", () => {
     const root = join(__dirname, "..");
     const files: string[] = [];
     const walk = (d: string) => {
@@ -199,6 +212,7 @@ describe("caller boundary (S2 → S5)", () => {
       "billing/billing-account-provisioning.service.ts",
       "billing/billing.module.ts",
       "billing/financial-authorization.service.ts",
+      "billing/financial-permission-governance.service.ts",
     ]);
   });
 });

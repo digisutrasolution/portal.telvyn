@@ -109,3 +109,100 @@ describe("fail-closed assignment in S1 (owner decision G4)", () => {
     expect(() => assertNoWildcardExcludedAssignment([], EXCL)).not.toThrow();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Phase 13-3B (ADR-0024) — effective authority: protected `billing.*` keys come
+// only from ACTIVE FinancialPermissionAssignments; role grants confer none.
+// These tests use the PRODUCTION catalog (every billing.* key is excluded).
+// ---------------------------------------------------------------------------
+import { effectiveAuthority } from "./authorization";
+import { WILDCARD_EXCLUDED_KEYS } from "./permission-catalog";
+import { membershipAuthority, type MembershipAuthorityRow } from "./membership-authority";
+
+const PROVISION = "billing.account.provision";
+const GOV_APPROVE = "billing.governance.approve";
+
+describe("effectiveAuthority (ADR-0024)", () => {
+  it("ignores an explicit role grant of a billing key, with or without MFA", () => {
+    expect(effectiveAuthority([PROVISION, "did.read"], [], true).has(PROVISION)).toBe(false);
+    expect(effectiveAuthority([PROVISION], [], false).has(PROVISION)).toBe(false);
+    expect(effectiveAuthority([GOV_APPROVE], [], true).has(GOV_APPROVE)).toBe(false);
+    // the ordinary key on the same role is unaffected
+    expect(effectiveAuthority([PROVISION, "did.read"], [], true).has("did.read")).toBe(true);
+  });
+
+  it("an assigned billing key is effective only with MFA", () => {
+    expect(effectiveAuthority([], [PROVISION], true).has(PROVISION)).toBe(true);
+    expect(effectiveAuthority([], [PROVISION], false).has(PROVISION)).toBe(false);
+    expect(effectiveAuthority(["did.read"], [GOV_APPROVE], false)).toEqual(new Set(["did.read"]));
+  });
+
+  it("wildcards never expand to any billing key", () => {
+    for (const grants of [["*"], ["billing.*"], ["billing.account.*"], ["billing.governance.*"]]) {
+      const keys = effectiveAuthority(grants, [], true);
+      for (const k of keys) expect(k.startsWith("billing.")).toBe(false);
+      for (const k of WILDCARD_EXCLUDED_KEYS) expect(keys.has(k)).toBe(false);
+    }
+    expect(effectiveAuthority(["*"], [], true).has("did.read")).toBe(true);
+  });
+
+  it("ignores an assigned key that is not a catalogued protected financial key", () => {
+    expect(effectiveAuthority([], ["did.read"], true).has("did.read")).toBe(false);
+    expect(effectiveAuthority([], ["billing.unknown.key"], true).has("billing.unknown.key")).toBe(false);
+    expect(effectiveAuthority([], ["*"], true).size).toBe(0);
+  });
+
+  it("assigned and role keys combine: assignment for finance, roles for everything else", () => {
+    const keys = effectiveAuthority(["did.read", PROVISION], [PROVISION, GOV_APPROVE], true);
+    expect([...keys].sort()).toEqual([GOV_APPROVE, PROVISION, "did.read"].sort());
+  });
+});
+
+describe("membershipAuthority (TenantGuard / authorityOf derivation)", () => {
+  const TENANT = "0193b6a0-0000-7000-8000-0000000000a1";
+  const OTHER = "0193b6a0-0000-7000-8000-0000000000b2";
+  const role = (keys: string[], o: { tenantId?: string | null; deletedAt?: Date | null } = {}) => ({
+    role: { tenantId: o.tenantId ?? null, deletedAt: o.deletedAt ?? null, permissions: keys.map((key) => ({ permission: { key } })) },
+  });
+  const row = (o: Partial<Omit<MembershipAuthorityRow, "user">> & { user?: Partial<MembershipAuthorityRow["user"]> } = {}): MembershipAuthorityRow =>
+    ({
+      id: "0193b6a0-0000-7000-8000-0000000000c3",
+      tenantId: TENANT,
+      status: "ACTIVE",
+      deletedAt: null,
+      tenant: { type: "PLATFORM", status: "ACTIVE", deletedAt: null },
+      roles: [role(["did.read"])],
+      financialPermissionAssignments: [],
+      ...o,
+      user: { status: "ACTIVE", deletedAt: null, mfaEnabled: true, ...(o.user ?? {}) },
+    }) as MembershipAuthorityRow;
+
+  it("derives role keys plus assigned billing keys", () => {
+    const keys = membershipAuthority(row({ financialPermissionAssignments: [{ permissionKey: PROVISION }] }));
+    expect(keys && [...keys].sort()).toEqual([PROVISION, "did.read"].sort());
+  });
+
+  it("denies (null) an inactive or soft-deleted user, membership or tenant", () => {
+    expect(membershipAuthority(null)).toBeNull();
+    expect(membershipAuthority(row({ user: { status: "DISABLED" } }))).toBeNull();
+    expect(membershipAuthority(row({ user: { deletedAt: new Date() } }))).toBeNull();
+    expect(membershipAuthority(row({ status: "SUSPENDED" }))).toBeNull();
+    expect(membershipAuthority(row({ deletedAt: new Date() }))).toBeNull();
+    expect(membershipAuthority(row({ tenant: { type: "PLATFORM", status: "SUSPENDED", deletedAt: null } }))).toBeNull();
+    expect(membershipAuthority(row({ tenant: { type: "PLATFORM", status: "ACTIVE", deletedAt: new Date() } }))).toBeNull();
+  });
+
+  it("ignores soft-deleted roles and roles of another tenant", () => {
+    const keys = membershipAuthority(
+      row({ roles: [role(["did.read"]), role(["member.manage"], { deletedAt: new Date() }), role(["audit.read"], { tenantId: OTHER }), role(["cdr.read"], { tenantId: TENANT })] }),
+    );
+    expect(keys && [...keys].sort()).toEqual(["cdr.read", "did.read"]);
+  });
+
+  it("an assigned billing key is dropped without MFA; a role-granted one never counts", () => {
+    const keys = membershipAuthority(
+      row({ user: { mfaEnabled: false }, roles: [role([PROVISION, "did.read"])], financialPermissionAssignments: [{ permissionKey: PROVISION }] }),
+    );
+    expect(keys && [...keys]).toEqual(["did.read"]);
+  });
+});

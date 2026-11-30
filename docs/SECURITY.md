@@ -995,6 +995,62 @@ and remediation architecture in `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4.
   alternate paths), `ci-privilege-check.sql`, `ledger-drift-check.sql` (`TRUST_BOUNDARY_DRIFT_OK`);
   per-finding record in `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4A.
 
+- **Step-up expiry is now enforced by the database (SG004)** — migration `20261130210200_step_up_expiry_enforcement`: a guard refuses consuming an expired `StepUpGrant` for every consumer (provisioning BP003, lifecycle BL003, `ledger_context_authorize`, governance FG003), closing a pre-existing S1 gap where a compromised `telvyn_finance` could consume a grant past its 300 s life (found by the 13-3B governance E2E suite, case 11c).
+- **Security-review hardening (Phase 13-3B)** — migration `20261130210300_financial_permission_governance_hardening` (additive): step-up expiry measured with `clock_timestamp()` and grants issued after the consuming transaction began refused (SG004, M1); approval and the membership/user/tenant revoke triggers serialise on shared advisory locks (M2); `Tenant.type` is owner-only (AZ012), the effective-authority helper re-checks the policy's tenant types, and a tenant leaving ACTIVE revokes its assignments (`TENANT_INACTIVE`, no restoration) (M3); one revoke grant revokes at most one assignment (L1); the FIXTURE interlock reads the database-level marker (L3); PostgreSQL 18 asserted. The bootstrap script re-checks eligibility in its INSERT and records operator and client (L2). Residuals and GOV-RATE-001: ADR-0024 "Security review".
+
+## Financial permission governance + maker-checker — IMPLEMENTED + VERIFIED (Phase 13-3B, 2026-11-30, ADR-0024; NOT deployed)
+
+Remediates OSF-GOV-001 **with gate evidence** (`FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4B). No financial
+permission is assigned to a real user; the production posting catalogue is still empty.
+- **Single source of financial authority (G1):** every `billing.*` key is effective **only** through an
+  ACTIVE `FinancialPermissionAssignment` of a user who is ACTIVE, not deleted and MFA-enabled, in an
+  ACTIVE membership of an ACTIVE tenant. All four evaluators follow this rule: the SQL helper
+  `billing.billing_account_actor_has_permission` (read scope, transitions BL002, `ledger_context_authorize`),
+  provisioning BP002 (its inline role join is removed), API `TenantGuard` and `TenancyService.authorityOf`
+  (shared `membershipAuthority`; they now also ignore soft-deleted and other-tenant roles and require
+  `User.status = ACTIVE`). A `billing.*` key on a role, a wildcard, a custom role or a membership-role change
+  confers **nothing**; the 13-3A owner-only write guards (AZ001–AZ005) stay in place.
+- **Delegation ≠ financial authority (G3):** new wildcard-excluded keys `billing.governance.request`,
+  `.approve`, `.revoke`, `.read`. They are **OWNER_ONLY** in `FinancialPermissionPolicy`: the runtime
+  workflow cannot mint governors. They are provisioned only by `scripts/db/fin-gov-bootstrap.sql` (G4;
+  one assignment per run, asserted database name, owner-approved `change_ref`, ACTIVE MFA PLATFORM
+  membership, `kind = BOOTSTRAP`, OWNER event). **Not authorized for production users in 13-3B.**
+- **Maker-checker (G5/G7):** request → approve / reject (checker) or cancel (maker) → assignment; each
+  action needs its own governance key and a fresh step-up grant for its own purpose
+  (`financial_permission.request|approve|reject|cancel|revoke`), bound to the user, tenant **and
+  session**, consumed in the same transaction (FG003). Separation of duties: no self-request; checker ≠
+  maker ≠ subject (FG020, also CHECKs); no reciprocal approval within 90 days (FG021); the maker is
+  re-validated at approval (FG022); a decided or concurrently decided request fails (FG015, row lock);
+  no duplicate effective assignment (FG012, partial unique). The checker must present the
+  `detailsHash` they reviewed (stale → FG016). Requests expire after 24 h (G6).
+- **Revocation:** emergency revocation by one actor holding `billing.governance.revoke` (+ step-up);
+  automatic, permanent revocation when a membership or user leaves ACTIVE, is soft-deleted, or disables MFA
+  (`MEMBERSHIP_INACTIVE` / `USER_INACTIVE` / `MFA_DISABLED`). Re-activation restores nothing — a new
+  governed request is required. This removes the financial impact of RR-4 re-activation.
+- **Audit (G8):** `FinancialPermissionEvent` is append-only; a deferred constraint trigger refuses COMMIT of
+  any request / assignment state change without its event (FG090). Events never carry TOTP codes,
+  credentials, tokens or session secrets (≤ 2 KB structured details). Denied API attempts are recorded as
+  DENIED `FinancialAuditEvent`s (`financial_permission.*` operations; no ALLOWED code is catalogued for them).
+- **Identities (G10):** new NOLOGIN, unelevated, membership-free owner `telvyn_fin_gov` (created by
+  `trust-roles-bootstrap.sql`; SET membership for the migrator only inside the pre/post window). It owns the
+  twelve `billing.fin_gov_*` functions, reads identity tables through column grants only (never credential
+  columns) and holds nothing on ledger, billing, MFA, step-up issuance, financial audit or role tables.
+  `telvyn_finance`: SELECT on the four governance tables + EXECUTE on the six entry points; `telvyn_app`:
+  SELECT (`id`, `membershipId`, `permissionKey`, `status`) on assignments only; `telvyn_authn`: none.
+- **Recorded defect (corrected before commit):** the function ACL statements of `20261130210000` ran as a
+  non-owner and were ignored; the drift check caught it; `20261130210100` re-issues them as the owner with a
+  fail-closed assertion. No applied migration or checksum was edited; the intervening state was inert.
+- **Residual risks:** **TB-RR-1 unchanged** (one API process holds all three credentials and the MFA key)
+  — design `docs/design/TB-RR-1-process-isolation.md` is **PROPOSED, not implemented**, and is
+  **mandatory before commercial activation** and before any real assignment (G9). **RR-2 now includes
+  governance** (a compromised `telvyn_finance` holding a governor's live grant can act as that governor;
+  completing an assignment needs two governors' live grants for two purposes). RR-3, RR-4 (non-financial),
+  RR-5 / SEC-RLS-001 unchanged. **UI-GOV-001:** no governance web UI (API only) — a recorded deviation from
+  the constitution's definition of done.
+- **Evidence:** drift `FIN_GOV_DRIFT_OK` (G-R1..G-R7) and the extended TB-R2 allow-list in
+  `ledger-drift-check.sql`; `PRIV_CHECK_GOVERNANCE_OK` in `ci-privilege-check.sql`; unit and E2E suites —
+  EXECUTED (verify-clean rebuilt from empty with owner approval, 2026-11-30): 31/31 migrations applied after `trust-roles-bootstrap.sql`, none failed or rolled back; checksums 31/31 byte-exact (no tracked migration modified); 11/11 drift blocks incl. `FIN_GOV_DRIFT_OK` (G-R1..G-R9); `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK`; API unit 56 files / 769 tests; full guarded E2E (run alone): 4 sequential guarded batches (each with its own run lease and Gate A/B, 31 migrations) covering all 42 files: 39 files passed / 3 skipped, 522 tests passed / 3 skipped — single-process full runs aborted fail-closed on run-lease loss (QA-LEASE-001: the pinned lease connection is transparently re-established after a local TCP reset; guard not weakened); governance suite 39/39 (incl. security-review cases SR-M1, SR-M3a, SR-M3b, SR-L1); web 39 files / 257 tests; typecheck, lint, `prisma validate`, production build green; gitleaks 0 findings (53 changed files). An earlier pre-hardening run (30 migrations) lost its run lease while build/unit ran concurrently and aborted fail-closed (QA-LEASE-001; lease not weakened).
+
 ## Trusted ledger-context minting — IMPLEMENTED, INERT (Phase 13-2B S7, 2026-11-30; NOT deployed)
 
 ADR-0022 BA-09, Amendment 8.

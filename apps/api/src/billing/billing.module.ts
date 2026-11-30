@@ -12,6 +12,8 @@ import { BillingAccountLifecycleController } from "./billing-account-lifecycle.c
 import { FinancialReadService } from "./financial-read.service";
 import { FinancialAuthorizationService } from "./financial-authorization.service";
 import { PlatformFinancialReadController, TenantFinancialReadController } from "./financial-read.controller";
+import { FinancialPermissionGovernanceService } from "./financial-permission-governance.service";
+import { FinancialPermissionGovernanceController } from "./financial-permission-governance.controller";
 
 /**
  * Billing module — internal financial infrastructure plus the first governed
@@ -34,6 +36,9 @@ import { PlatformFinancialReadController, TenantFinancialReadController } from "
  * - `FinancialAuthorizationService` (S7): the only producer of trusted ledger
  *   contexts (ADR-0022 BA-09, Amendment 8). Inert: its production operation
  *   catalog is empty and nothing calls it; not exported.
+ * - `FinancialPermissionGovernanceService` + controller (13-3B, ADR-0024):
+ *   platform-only, step-up-protected maker-checker for protected `billing.*`
+ *   permissions — the only runtime path to an effective financial permission.
  */
 @Module({
   imports: [AuthModule, AuthzModule],
@@ -42,6 +47,7 @@ import { PlatformFinancialReadController, TenantFinancialReadController } from "
     BillingAccountLifecycleController,
     TenantFinancialReadController,
     PlatformFinancialReadController,
+    FinancialPermissionGovernanceController,
   ],
   providers: [
     PrismaService,
@@ -54,6 +60,7 @@ import { PlatformFinancialReadController, TenantFinancialReadController } from "
     BillingAccountLifecycleService,
     FinancialReadService,
     FinancialAuthorizationService,
+    FinancialPermissionGovernanceService,
   ],
   exports: [LedgerPostingService, FinancialAuditWriter],
 })

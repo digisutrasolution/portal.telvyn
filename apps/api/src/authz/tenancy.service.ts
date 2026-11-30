@@ -1,12 +1,8 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { PrismaService } from "@/infra/prisma.service";
-import {
-  assertNoWildcardExcludedAssignment,
-  effectivePermissions,
-  expandGrants,
-  WildcardExcludedAssignmentError,
-} from "./authorization";
+import { assertNoWildcardExcludedAssignment, expandGrants, WildcardExcludedAssignmentError } from "./authorization";
+import { MEMBERSHIP_AUTHORITY_SELECT, membershipAuthority } from "./membership-authority";
 import type { TenantContext } from "./tenant-context";
 
 /**
@@ -157,20 +153,16 @@ export class TenancyService {
 
   /**
    * Effective permissions of a membership, read from the database inside `tx`
-   * (same derivation as TenantGuard: expand grants, MFA-for-finance). Null when
-   * the membership or its tenant is no longer active.
+   * (the same derivation as TenantGuard — membershipAuthority: live user,
+   * membership and tenant; tenant-valid live roles; protected `billing.*` keys
+   * only from ACTIVE FinancialPermissionAssignments; MFA-for-finance). Null when
+   * the membership, its tenant or its user is no longer active.
    */
   async authorityOf(tx: Prisma.TransactionClient, membershipId: string, tenantId: string): Promise<Set<string> | null> {
     const m = await tx.membership.findFirst({
       where: { id: membershipId, tenantId, status: "ACTIVE", deletedAt: null },
-      select: {
-        user: { select: { mfaEnabled: true } },
-        tenant: { select: { status: true, deletedAt: true } },
-        roles: { select: { role: { select: { deletedAt: true, permissions: { select: { permission: { select: { key: true } } } } } } } },
-      },
+      select: MEMBERSHIP_AUTHORITY_SELECT,
     });
-    if (!m || m.tenant.deletedAt || m.tenant.status !== "ACTIVE") return null;
-    const grants = m.roles.filter((r) => !r.role.deletedAt).flatMap((r) => r.role.permissions.map((p) => p.permission.key));
-    return effectivePermissions(expandGrants(grants), m.user.mfaEnabled);
+    return membershipAuthority(m);
   }
 }

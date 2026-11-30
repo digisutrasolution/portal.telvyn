@@ -6,6 +6,31 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Security
+- 2026-11-30 — **Phase 13-3B: financial permission governance and maker-checker (ADR-0024; ADR-0022
+  Amendment 11 and ADR-0023 pointers).** Implemented on branch `feat/phase-13-3b-financial-governance`; not
+  merged, not deployed. Every `billing.*` key is now effective **only** through an ACTIVE
+  `FinancialPermissionAssignment` of a live, MFA-enabled member of an ACTIVE tenant — in the SQL helper
+  `billing_account_actor_has_permission`, provisioning BP002, `TenantGuard` and `TenancyService.authorityOf`
+  (shared `membershipAuthority`, which also ignores soft-deleted / other-tenant roles and requires an ACTIVE
+  user); role grants of `billing.*` keys confer nothing. Migration
+  `20261130210000_financial_permission_governance`: `FinancialPermissionPolicy` (10 keys, drift-pinned),
+  `FinancialPermissionRequest`, `FinancialPermissionAssignment`, append-only `FinancialPermissionEvent` with
+  deferred audit atomicity (FG090); guards FG091–FG096; twelve `billing.fin_gov_*` functions owned by the new
+  NOLOGIN role `telvyn_fin_gov` (EXECUTE `telvyn_finance` on the six entry points); automatic, permanent
+  revocation when a membership / user leaves ACTIVE or MFA is disabled. Migration
+  `20261130210100_financial_permission_governance_acl` additively re-issues the function ACLs as the owner (the
+  first migration's ACL statements were ignored as a non-owner; caught by the drift check before commit; no
+  checksum edited). New wildcard-excluded keys `billing.governance.request|approve|revoke|read` (OWNER_ONLY,
+  provisioned only by the new admin script `scripts/db/fin-gov-bootstrap.sql` — not run for any real user) and
+  step-up purposes `financial_permission.request|approve|reject|cancel|revoke`. Scripts:
+  `trust-roles-bootstrap.sql` creates `telvyn_fin_gov`; `ledger-migration-pre/-post.sql` open / close its
+  migration window; grant scripts keep `telvyn_app` to four assignment columns; drift block `FIN_GOV_DRIFT_OK`
+  and TB-R2 allow-list; `PRIV_CHECK_GOVERNANCE_OK`. Denied governance attempts are recorded as DENIED
+  `FinancialAuditEvent`s. OSF-GOV-001 remediated (EXECUTED (verify-clean rebuilt from empty with owner approval, 2026-11-30): 31/31 migrations applied after `trust-roles-bootstrap.sql`, none failed or rolled back; checksums 31/31 byte-exact (no tracked migration modified); 11/11 drift blocks incl. `FIN_GOV_DRIFT_OK` (G-R1..G-R9); `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK`; API unit 56 files / 769 tests; full guarded E2E (run alone): 4 sequential guarded batches (each with its own run lease and Gate A/B, 31 migrations) covering all 42 files: 39 files passed / 3 skipped, 522 tests passed / 3 skipped — single-process full runs aborted fail-closed on run-lease loss (QA-LEASE-001: the pinned lease connection is transparently re-established after a local TCP reset; guard not weakened); governance suite 39/39 (incl. security-review cases SR-M1, SR-M3a, SR-M3b, SR-L1); web 39 files / 257 tests; typecheck, lint, `prisma validate`, production build green; gitleaks 0 findings (53 changed files). An earlier pre-hardening run (30 migrations) lost its run lease while build/unit ran concurrently and aborted fail-closed (QA-LEASE-001; lease not weakened); CI PENDING CI (filled at merge)). No financial permission assigned
+  to a real user; production posting catalogue empty; TB-RR-1 mandatory before commercial activation; Commercial
+  Beta NOT READY.
+- **Step-up expiry is now enforced by the database (SG004)** — migration `20261130210200_step_up_expiry_enforcement`: a guard refuses consuming an expired `StepUpGrant` for every consumer (provisioning BP003, lifecycle BL003, `ledger_context_authorize`, governance FG003), closing a pre-existing S1 gap where a compromised `telvyn_finance` could consume a grant past its 300 s life (found by the 13-3B governance E2E suite, case 11c).
+- **Security-review hardening (Phase 13-3B)** — migration `20261130210300_financial_permission_governance_hardening` (additive): step-up expiry measured with `clock_timestamp()` and grants issued after the consuming transaction began refused (SG004, M1); approval and the membership/user/tenant revoke triggers serialise on shared advisory locks (M2); `Tenant.type` is owner-only (AZ012), the effective-authority helper re-checks the policy's tenant types, and a tenant leaving ACTIVE revokes its assignments (`TENANT_INACTIVE`, no restoration) (M3); one revoke grant revokes at most one assignment (L1); the FIXTURE interlock reads the database-level marker (L3); PostgreSQL 18 asserted. The bootstrap script re-checks eligibility in its INSERT and records operator and client (L2). Residuals and GOV-RATE-001: ADR-0024 "Security review".
 - 2026-11-30 — **Phase 13-3A: financial trust-boundary remediation (ADR-0023; ADR-0022 Amendment 10).**
   FIN-TRUST-001/002/003 remediated for credential compromise. New runtime identities `telvyn_authn` (MFA
   state, recovery codes, step-up issuance) and `telvyn_finance` (financial functions, grant consumption,
@@ -24,6 +49,14 @@ Format: Keep a Changelog; SemVer once releases begin.
   refund or wallet activation; nothing deployed.
 
 ### Added
+- 2026-11-30 — **Phase 13-3B: financial permission governance API (contract-first).** Eight operations under
+  `/v1/platform/financial-permission-requests` (create, list, get, approve with `expectedDetailsHash`, reject,
+  cancel) and `/v1/platform/financial-permission-assignments` (list, emergency revoke); generated web contract
+  types updated. RFC 7807 problem bodies gain an optional stable `code` (`^[a-z][a-z0-9_]{2,63}$`, server-set,
+  backward compatible), e.g. `request_expired`, `step_up_required`. No governance web UI (UI-GOV-001, recorded
+  deviation). Docs: ADR-0024, `docs/design/TB-RR-1-process-isolation.md` (PROPOSED, not implemented),
+  `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4B, SECURITY / DATABASE / BILLING / API / DEVOPS / RUNBOOK / ROADMAP /
+  PROJECT_STATE.
 - 2026-11-30 — **Phase 13-2B S9: financial foundation closure.** `docs/FINANCIAL_FOUNDATION_ACCEPTANCE.md`
   (requirements-to-evidence matrix, S7 reconciliation, trust-boundary assessments, activation register, Phase
   13-3 plan) and ADR-0022 Amendment 9. New `test/financial-trust-boundary.e2e.test.ts` records the runtime-role

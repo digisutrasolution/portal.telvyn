@@ -647,3 +647,82 @@ Migrations (additive, applied after the admin role bootstrap `scripts/db/trust-r
 Verification: `ledger-drift-check.sql` → `TRUST_BOUNDARY_DRIFT_OK` (role attributes, memberships, ownership,
 CREATE, SECURITY DEFINER inventory across non-system schemas, guard triggers and bodies, catalogue emptiness
 except `e2e_fixture.%` on a marked E2E database, ACLs); `ci-privilege-check.sql` → `PRIV_CHECK_OK`.
+
+## Financial permission governance — IMPLEMENTED + VERIFIED (Phase 13-3B, 2026-11-30, ADR-0024; not deployed)
+
+Precondition: the admin script `scripts/db/trust-roles-bootstrap.sql` has created the NOLOGIN role
+`telvyn_fin_gov`, and `ledger-migration-pre.sql` has opened the migration window (temporary `SET`
+membership of `telvyn_migrator` in `telvyn_fin_gov`, removed by `-post.sql`). The migration fails closed
+otherwise. Migrations (additive; no existing row modified or deleted, no historical migration edited):
+- `20261130210000_financial_permission_governance`
+  - **`FinancialPermissionPolicy`** — PK `permissionKey` (`^billing\.[a-z_]+(\.[a-z_]+)+$`),
+    `allowedTenantTypes` (`TenantType[]`, non-empty), `grantPath` ∈ {GOVERNED, OWNER_ONLY};
+    `billing.governance.%` keys must be OWNER_ONLY + PLATFORM. Seeded with 10 rows (ADR-0024 G2);
+    owner-written only (`trust_writer_guard`); drift-pinned (G-R7).
+  - **`FinancialPermissionRequest`** — UUIDv7; requester user / tenant / membership and step-up grant;
+    subject membership / user / tenant (derived from the membership); permission id + key; `reasonCode`
+    (`^[A-Z][A-Z0-9_]{2,63}$`); `justification` (10–1000, trimmed, no control characters);
+    `idempotencyKey` (unique per requester); `detailsHash` (`^v1:[0-9a-f]{64}$`); `expiresAt` (≤ 72 h after
+    creation; functions set 24 h); decision columns; `assignmentId`. CHECKs: status set, no self-request,
+    checker ≠ subject, checker ≠ maker (except CANCELLED), state coherence. Uniques: requester +
+    idempotency key, each step-up grant, assignment, and **one PENDING per (subject membership, key)**.
+  - **`FinancialPermissionAssignment`** — membership / user / tenant, permission id + key, `kind` ∈
+    {GOVERNED, BOOTSTRAP, FIXTURE}, `requestId` (iff GOVERNED), `status` ∈ {ACTIVE, REVOKED}, `grantedAt`,
+    revocation columns (`revocationKind` ∈ {MANUAL, MEMBERSHIP_INACTIVE, USER_INACTIVE, MFA_DISABLED}).
+    BOOTSTRAP only for `billing.governance.%` (CHECK). Partial unique `FinancialPermissionAssignment_one_active`
+    (one ACTIVE row per membership + key). Indexes on (userId, status), (tenantId, status).
+  - **`FinancialPermissionEvent`** — append-only audit: `eventType` (REQUEST_CREATED / APPROVED /
+    REJECTED / CANCELLED / EXPIRED, ASSIGNMENT_GRANTED / REVOKED), `actorKind` ∈ {USER, SYSTEM, OWNER}
+    (USER rows carry actor user, tenant and step-up grant), request and/or assignment, permission key,
+    subject membership, reason code, `details` (jsonb object ≤ 2048 bytes). No `updatedAt` / `deletedAt`.
+  - **Foreign keys:** every reference RESTRICT / RESTRICT (User, Tenant, Membership, StepUpGrant,
+    Permission, Policy, Request ↔ Assignment); drift requires ≥ 27.
+  - **Guards (SECURITY INVOKER):** `fin_gov_request_guard` (writer `telvyn_fin_gov` only; binding immutable
+    FG094; legal transitions only FG093; no delete FG091), `fin_gov_assignment_guard` (GOVERNED by
+    `telvyn_fin_gov` with its PENDING request; BOOTSTRAP / FIXTURE by the schema owner; FIXTURE only with the
+    `telvyn.e2e_instance` marker FG095; binding match FG096; ACTIVE → REVOKED only), `fin_gov_event_guard`
+    (append-only; USER / SYSTEM by `telvyn_fin_gov`, OWNER by the schema owner), TRUNCATE refused on all
+    three, and the deferred constraint triggers `*_event_required` (FG090 — no state change commits without
+    its event).
+  - **Effective authority:** `billing.billing_account_actor_has_permission` resolves `billing.*` keys only
+    from ACTIVE assignments of a live, MFA-enabled member of an ACTIVE tenant; `billing_account_provision`
+    BP002 now calls it (its inline role join is removed; the rest of the S5 body is unchanged).
+  - **Functions (owner `telvyn_fin_gov`, `search_path = pg_catalog, pg_temp`, no dynamic SQL):** helpers
+    `fin_gov_actor_check`, `fin_gov_subject_valid`, `fin_gov_expire_locked`, `fin_gov_revoke_for`;
+    SECURITY DEFINER entry points `fin_gov_request_create`, `_approve`, `_reject`, `_cancel`,
+    `fin_gov_assignment_revoke`, `fin_gov_expire_due(limit 1..1000)`; SECURITY DEFINER triggers
+    `financial_permission_membership_revoke` (AFTER UPDATE OF status, deletedAt ON Membership) and
+    `financial_permission_user_revoke` (AFTER UPDATE OF status, deletedAt, mfaEnabled ON User).
+  - **Privileges:** `telvyn_fin_gov` — column SELECT on User (`id, status, deletedAt, mfaEnabled`), Tenant,
+    Membership, Session, StepUpGrant, Permission; SELECT on Policy; SELECT / INSERT / UPDATE on requests and
+    assignments; SELECT / INSERT on events; USAGE on schema `billing`; no CREATE. `telvyn_finance` —
+    SELECT on the four tables. `telvyn_app` — SELECT (`id, membershipId, permissionKey, status`) on
+    assignments only. `telvyn_ledger_fn` — SELECT (`membershipId, permissionKey, status`) on assignments.
+    `telvyn_authn` — none. PUBLIC — none.
+- `20261130210100_financial_permission_governance_acl` — re-issues the function `REVOKE … FROM PUBLIC` /
+  `GRANT EXECUTE … TO telvyn_finance` statements as the owner (the first migration had issued them after
+  `RESET ROLE`, where PostgreSQL ignores them) and asserts, fail closed, that no governance function is
+  executable beyond its allow-list.
+- `20261130210300_financial_permission_governance_hardening` — security-review fixes (ADR-0024 "Security
+  review"): SG004 guard on `clock_timestamp()` + refusal of grants created after the transaction began;
+  `fin_gov_actor_check` checks grant/session expiry on `clock_timestamp()`; subject advisory locks in
+  approval and the revoke triggers; `tenant_type_guard` (AZ012) on `Tenant.type`; new trigger
+  `financial_permission_tenant_revoke` (revocationKind `TENANT_INACTIVE`); unique index
+  `FinancialPermissionEvent_revoke_grant_once`; helper joins `FinancialPermissionPolicy`
+  (`telvyn_ledger_fn` SELECT on `permissionKey, allowedTenantTypes`); FIXTURE guard reads
+  `pg_db_role_setting`.
+
+Admin scripts: `trust-roles-bootstrap.sql` creates `telvyn_fin_gov` (`NOLOGIN NOINHERIT`, no elevated
+attribute, no membership; `USAGE ON SCHEMA public`); `ledger-migration-pre.sql` / `-post.sql` open and
+close its `SET` membership for the migrator with the same assertions as `telvyn_ledger_fn`;
+`ci-bootstrap-grants.sql` / `ledger-dev-grants.sql` revoke all governance-table privileges from
+`telvyn_app` except the four assignment columns; `fin-gov-bootstrap.sql` inserts one BOOTSTRAP governance
+assignment + its OWNER event (runbook).
+
+Verification: `ledger-drift-check.sql` → `FIN_GOV_DRIFT_OK` (G-R1 owner attributes / memberships / CREATE;
+G-R2 owner privilege negatives and no ledger or provisioning EXECUTE; G-R3 triggers, CHECK counts,
+uniqueness indexes, RESTRICT FKs; G-R4 12 hardened functions, 8 SECURITY DEFINER, EXECUTE allow-list,
+required checks in `fin_gov_actor_check` / `_approve`; G-R5 effective-authority helper and BP002; G-R6
+runtime read / write scope; G-R7 exact policy catalogue, FIXTURE rows only with the E2E marker) and the
+TB-R2 definer allow-list extended with the six entry points; `ci-privilege-check.sql` →
+`PRIV_CHECK_GOVERNANCE_OK`. Results: EXECUTED (verify-clean rebuilt from empty with owner approval, 2026-11-30): 31/31 migrations applied after `trust-roles-bootstrap.sql`, none failed or rolled back; checksums 31/31 byte-exact (no tracked migration modified); 11/11 drift blocks incl. `FIN_GOV_DRIFT_OK` (G-R1..G-R9); `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK`; API unit 56 files / 769 tests; full guarded E2E (run alone): 4 sequential guarded batches (each with its own run lease and Gate A/B, 31 migrations) covering all 42 files: 39 files passed / 3 skipped, 522 tests passed / 3 skipped — single-process full runs aborted fail-closed on run-lease loss (QA-LEASE-001: the pinned lease connection is transparently re-established after a local TCP reset; guard not weakened); governance suite 39/39 (incl. security-review cases SR-M1, SR-M3a, SR-M3b, SR-L1); web 39 files / 257 tests; typecheck, lint, `prisma validate`, production build green; gitleaks 0 findings (53 changed files). An earlier pre-hardening run (30 migrations) lost its run lease while build/unit ran concurrently and aborted fail-closed (QA-LEASE-001; lease not weakened).
