@@ -35,7 +35,6 @@ import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
 import { operationDigest } from "../src/common/operation-digest";
 import { CONFIRMATION_REQUIRED_PURPOSES } from "../src/billing/prepaid-funding.contract";
-import { transitionFingerprint } from "../src/billing/billing-account-lifecycle.contract";
 import { grantFixtureAssignments, grantRoleOnly, revokeFixtureAssignments } from "./financial-permission-fixture";
 import { bindStepUp } from "./step-up-attestation-fixture";
 
@@ -679,27 +678,31 @@ describe("funding definers re-verify everything (ADR-0026 F5/F8/F10)", () => {
     const r = await dbCreate(maker, requestDetails(acct.id, { amountMinor: "500" }));
     expect((await dbApprove(checker, r.value!.request_id, r.value!.details_hash)).code).toBe("OK");
     const closer = await member({ keys: ["billing.account.close"] });
+    // Through the real lifecycle API (it writes the mandatory ALLOWED audit event, BL010).
     const step = async (to: "CLOSING" | "CLOSED") => {
       const key = idem();
-      const details = { billingAccountId: acct.id, toStatus: to, reasonCode: "CUSTOMER_REQUEST", idempotencyKey: key };
-      const g = await boundGrant(closer, "billing_account.transition", details);
-      const fp = transitionFingerprint({ actorUserId: closer.userId, actorTenantId: closer.tenantId, billingAccountId: acct.id, toStatus: to, reasonCode: "CUSTOMER_REQUEST" });
-      return asFinance(g, async (tx) => {
-        await tx.$queryRawUnsafe(`SELECT set_config('app.tenant_id','',true), set_config('app.is_platform','on',true), set_config('app.actor_id',$1,true)`, closer.userId);
-        return tx.$queryRawUnsafe(
-          `SELECT * FROM billing.billing_account_transition($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::"BillingAccountStatus",'CUSTOMER_REQUEST',$6,$7)`,
-          closer.userId,
-          closer.tenantId,
-          g,
-          acct.id,
-          to,
-          key,
-          fp,
-        );
+      const g = await fix.$queryRawUnsafe<Array<{ id: string }>>(
+        `INSERT INTO "StepUpGrant" ("userId","sessionId","tenantId","purpose","expiresAt") VALUES ($1::uuid,$2::uuid,$3::uuid,'billing_account.transition', now() + interval '300 seconds') RETURNING "id"`,
+        closer.userId,
+        closer.sessionId,
+        closer.tenantId,
+      );
+      const att = await bindStepUp(fix, closer, "billing_account.transition", g[0].id, {
+        billingAccountId: acct.id,
+        toStatus: to,
+        reasonCode: "CUSTOMER_REQUEST",
+        idempotencyKey: key,
       });
+      return request(http)
+        .post(`/v1/platform/billing-accounts/${acct.id}/transitions`)
+        .set("Authorization", `Bearer ${closer.token}`)
+        .set("Idempotency-Key", key)
+        .send({ toStatus: to, reasonCode: "CUSTOMER_REQUEST", stepUpGrantId: g[0].id, stepUpAttestation: att });
     };
-    expect((await step("CLOSING")).code).toBe("OK");
-    expect((await step("CLOSED")).code).toBe("BL008");
+    const closing = await step("CLOSING");
+    expect(closing.status, JSON.stringify(closing.body)).toBe(201);
+    // BL008: CLOSING -> CLOSED is refused while customer_funds holds the funded balance (409).
+    expect((await step("CLOSED")).status).toBe(409);
     expect((await fix.billingAccount.findUniqueOrThrow({ where: { id: acct.id } })).status).toBe("CLOSING");
   });
 });
