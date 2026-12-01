@@ -271,7 +271,10 @@ Accepted residuals (owner-visible):
   row-level restriction is tracked under SEC-RLS-001.
 - A narrow checker-versus-revoke ordering race remains between two governance calls that
   hold different grants. It cannot produce an assignment for an ineligible subject (M2
-  locks) and is recorded as residual.
+  locks) and is recorded as residual. **Closed 2026-12-01 by ADR-0025 I13**
+  (`20261201090100_governance_actor_serialization`: the actor check takes the revocation
+  locks, locks the actor's assignment FOR SHARE and re-reads; proved with
+  `pg_blocking_pids` evidence in both orderings — governance E2E RACE-1..4).
 
 **Verification-environment note.** The first apply of `210300` failed with 42501:
 `CREATE TRIGGER` needs EXECUTE on the trigger function, and the migration revoked PUBLIC

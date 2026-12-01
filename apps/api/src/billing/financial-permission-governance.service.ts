@@ -4,16 +4,19 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
-  NotFoundException,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import type { RequestContext } from "@/common/request-context";
 import type { TenantContext } from "@/authz/tenant-context";
-import { AuditService } from "@/authz/audit.service";
 import { FinancePrismaService } from "@/infra/trust-prisma.service";
 import { runInTrackedTransaction } from "@/infra/tracked-transaction";
-import { StepUpError, StepUpService } from "@/auth/step-up.service";
+import { StepUpError } from "@/common/step-up";
+import { tryOperationDigest } from "@/common/operation-digest";
+import { AttestationError } from "@/common/internal/step-up-attestation";
+import type { TelemetryRecord } from "@/common/internal/operations";
+import { StepUpConsumer } from "@/finance/step-up-consumer";
+import { StepUpAttestationVerifier } from "@/finance/finance-actor";
 import { FinancialAuditDenialRecorder } from "./financial-audit.writer";
 import { financialReadErrorKind, financialReadHttpError } from "./financial-read.errors";
 import { pageOf, type Page } from "./financial-read.contract";
@@ -57,6 +60,21 @@ export interface GovernanceCaller {
   sessionId: string;
   req: RequestContext;
   correlationId?: string | null;
+}
+
+/**
+ * A governance result plus the operational audit record (security telemetry) the
+ * general API writes for it — the financial service holds no telvyn_app identity.
+ */
+export interface GovernanceOutcome<T> {
+  result: T;
+  telemetry: TelemetryRecord;
+}
+
+/** The step-up evidence presented with a governance action (ADR-0025 I4). */
+export interface GovernanceStepUp {
+  stepUpGrantId: string;
+  stepUpAttestation: string;
 }
 
 type CreateRow = { request_id: string; status: string; details_hash: string; expires_at: Date; replayed: boolean };
@@ -216,19 +234,29 @@ export class FinancialPermissionGovernanceService {
 
   constructor(
     private readonly prisma: FinancePrismaService,
-    private readonly stepUp: StepUpService,
+    private readonly stepUp: StepUpConsumer,
+    private readonly attestations: StepUpAttestationVerifier,
     private readonly denials: FinancialAuditDenialRecorder,
-    private readonly audit: AuditService,
   ) {}
 
   // ---- maker ------------------------------------------------------------------------
 
-  async createRequest(caller: GovernanceCaller, input: CreateFinancialPermissionRequestInput): Promise<FinancialPermissionRequestCreated> {
+  async createRequest(
+    caller: GovernanceCaller,
+    input: CreateFinancialPermissionRequestInput,
+  ): Promise<GovernanceOutcome<FinancialPermissionRequestCreated>> {
     const { ctx } = caller;
     const row = await this.execute<CreateRow>(
       caller,
       FIN_PERM_REQUEST_OPERATION,
-      input.stepUpGrantId,
+      input,
+      {
+        subjectMembershipId: input.subjectMembershipId,
+        permissionKey: input.permissionKey,
+        reasonCode: input.reasonCode,
+        justification: input.justification,
+        idempotencyKey: input.idempotencyKey,
+      },
       { subjectMembershipId: input.subjectMembershipId, permissionKey: input.permissionKey },
       input.idempotencyKey,
       (tx) => tx.$queryRaw<CreateRow[]>`
@@ -244,30 +272,32 @@ export class FinancialPermissionGovernanceService {
       expiresAt: iso(row.expires_at),
       replayed: row.replayed,
     };
-    await this.audit.log({
-      ctx,
-      req: caller.req,
-      action: result.replayed ? "financial_permission.request_replayed" : "financial_permission.requested",
-      resource: "financial_permission_request",
-      resourceId: result.id,
-      metadata: { permissionKey: input.permissionKey, subjectMembershipId: input.subjectMembershipId, reasonCode: input.reasonCode },
-    });
-    return result;
+    return {
+      result,
+      telemetry: {
+        action: result.replayed ? "financial_permission.request_replayed" : "financial_permission.requested",
+        resource: "financial_permission_request",
+        resourceId: result.id,
+        metadata: { permissionKey: input.permissionKey, subjectMembershipId: input.subjectMembershipId, reasonCode: input.reasonCode },
+      },
+    };
   }
 
   async cancelRequest(
     caller: GovernanceCaller,
     requestId: string,
     input: CancelFinancialPermissionRequestInput,
-  ): Promise<FinancialPermissionRequestDecision> {
+  ): Promise<GovernanceOutcome<FinancialPermissionRequestDecision>> {
     const { ctx } = caller;
-    const row = await this.execute<DecisionRow>(caller, FIN_PERM_CANCEL_OPERATION, input.stepUpGrantId, { requestId }, null, (tx) =>
+    const row = await this.execute<DecisionRow>(caller, FIN_PERM_CANCEL_OPERATION, input, { requestId }, { requestId }, null, (tx) =>
       tx.$queryRaw<DecisionRow[]>`
         SELECT * FROM billing.fin_gov_request_cancel(
           ${ctx.userId}::uuid, ${ctx.tenantId}::uuid, ${caller.sessionId}::uuid, ${input.stepUpGrantId}::uuid, ${requestId}::uuid)`,
     );
-    await this.log(caller, "financial_permission.request_cancelled", "financial_permission_request", row.request_id, {});
-    return { id: row.request_id, status: row.status as FinancialPermissionRequestStatus };
+    return {
+      result: { id: row.request_id, status: row.status as FinancialPermissionRequestStatus },
+      telemetry: telemetry("financial_permission.request_cancelled", "financial_permission_request", row.request_id, {}),
+    };
   }
 
   // ---- checker ----------------------------------------------------------------------
@@ -276,37 +306,43 @@ export class FinancialPermissionGovernanceService {
     caller: GovernanceCaller,
     requestId: string,
     input: ApproveFinancialPermissionRequestInput,
-  ): Promise<FinancialPermissionRequestDecision> {
+  ): Promise<GovernanceOutcome<FinancialPermissionRequestDecision>> {
     const { ctx } = caller;
-    const row = await this.execute<ApproveRow>(caller, FIN_PERM_APPROVE_OPERATION, input.stepUpGrantId, { requestId }, null, (tx) =>
+    const od = { requestId, expectedDetailsHash: input.expectedDetailsHash };
+    const row = await this.execute<ApproveRow>(caller, FIN_PERM_APPROVE_OPERATION, input, od, { requestId }, null, (tx) =>
       tx.$queryRaw<ApproveRow[]>`
         SELECT * FROM billing.fin_gov_request_approve(
           ${ctx.userId}::uuid, ${ctx.tenantId}::uuid, ${caller.sessionId}::uuid, ${input.stepUpGrantId}::uuid,
           ${requestId}::uuid, ${input.expectedDetailsHash})`,
     );
     if (!row.assignment_id) throw new InternalServerErrorException("The approval did not return its assignment");
-    await this.log(caller, "financial_permission.request_approved", "financial_permission_request", row.request_id, {
-      assignmentId: row.assignment_id,
-    });
-    return { id: row.request_id, status: row.status as FinancialPermissionRequestStatus, assignmentId: row.assignment_id };
+    return {
+      result: { id: row.request_id, status: row.status as FinancialPermissionRequestStatus, assignmentId: row.assignment_id },
+      telemetry: telemetry("financial_permission.request_approved", "financial_permission_request", row.request_id, {
+        assignmentId: row.assignment_id,
+      }),
+    };
   }
 
   async rejectRequest(
     caller: GovernanceCaller,
     requestId: string,
     input: RejectFinancialPermissionRequestInput,
-  ): Promise<FinancialPermissionRequestDecision> {
+  ): Promise<GovernanceOutcome<FinancialPermissionRequestDecision>> {
     const { ctx } = caller;
-    const row = await this.execute<DecisionRow>(caller, FIN_PERM_REJECT_OPERATION, input.stepUpGrantId, { requestId }, null, (tx) =>
+    const od = { requestId, reasonCode: input.reasonCode };
+    const row = await this.execute<DecisionRow>(caller, FIN_PERM_REJECT_OPERATION, input, od, { requestId }, null, (tx) =>
       tx.$queryRaw<DecisionRow[]>`
         SELECT * FROM billing.fin_gov_request_reject(
           ${ctx.userId}::uuid, ${ctx.tenantId}::uuid, ${caller.sessionId}::uuid, ${input.stepUpGrantId}::uuid,
           ${requestId}::uuid, ${input.reasonCode})`,
     );
-    await this.log(caller, "financial_permission.request_rejected", "financial_permission_request", row.request_id, {
-      reasonCode: input.reasonCode,
-    });
-    return { id: row.request_id, status: row.status as FinancialPermissionRequestStatus };
+    return {
+      result: { id: row.request_id, status: row.status as FinancialPermissionRequestStatus },
+      telemetry: telemetry("financial_permission.request_rejected", "financial_permission_request", row.request_id, {
+        reasonCode: input.reasonCode,
+      }),
+    };
   }
 
   // ---- emergency revocation ---------------------------------------------------------
@@ -315,24 +351,30 @@ export class FinancialPermissionGovernanceService {
     caller: GovernanceCaller,
     assignmentId: string,
     input: RevokeFinancialPermissionAssignmentInput,
-  ): Promise<FinancialPermissionAssignmentRevoked> {
+  ): Promise<GovernanceOutcome<FinancialPermissionAssignmentRevoked>> {
     const { ctx } = caller;
-    const row = await this.execute<RevokeRow>(caller, FIN_PERM_REVOKE_OPERATION, input.stepUpGrantId, { assignmentId }, null, (tx) =>
+    const od = { assignmentId, reasonCode: input.reasonCode };
+    const row = await this.execute<RevokeRow>(caller, FIN_PERM_REVOKE_OPERATION, input, od, { assignmentId }, null, (tx) =>
       tx.$queryRaw<RevokeRow[]>`
         SELECT * FROM billing.fin_gov_assignment_revoke(
           ${ctx.userId}::uuid, ${ctx.tenantId}::uuid, ${caller.sessionId}::uuid, ${input.stepUpGrantId}::uuid,
           ${assignmentId}::uuid, ${input.reasonCode})`,
     );
     if (row.status !== "REVOKED") throw new InternalServerErrorException("The revocation returned an unexpected status");
-    await this.log(caller, "financial_permission.assignment_revoked", "financial_permission_assignment", row.assignment_id, {
-      reasonCode: input.reasonCode,
-    });
-    return { id: row.assignment_id, status: "REVOKED" };
+    return {
+      result: { id: row.assignment_id, status: "REVOKED" },
+      telemetry: telemetry("financial_permission.assignment_revoked", "financial_permission_assignment", row.assignment_id, {
+        reasonCode: input.reasonCode,
+      }),
+    };
   }
 
   // ---- reads ------------------------------------------------------------------------
 
-  async listRequests(caller: GovernanceCaller, q: ListFinancialPermissionRequestsInput): Promise<Page<FinancialPermissionRequestView>> {
+  async listRequests(
+    caller: GovernanceCaller,
+    q: ListFinancialPermissionRequestsInput,
+  ): Promise<GovernanceOutcome<Page<FinancialPermissionRequestView>>> {
     const rows = await this.read(caller, (tx) =>
       tx.financialPermissionRequest.findMany({
         where: { ...(q.status ? { status: q.status } : {}), ...(q.cursor ? { id: { lt: q.cursor } } : {}) },
@@ -342,24 +384,28 @@ export class FinancialPermissionGovernanceService {
       }),
     );
     const page = pageOf(rows.map(requestView), q.limit);
-    await this.log(caller, "financial_permission.requests_read", "financial_permission_request", undefined, {
-      status: q.status ?? null,
-      returned: page.items.length,
-    });
-    return page;
+    return {
+      result: page,
+      telemetry: telemetry("financial_permission.requests_read", "financial_permission_request", undefined, {
+        status: q.status ?? null,
+        returned: page.items.length,
+      }),
+    };
   }
 
-  async getRequest(caller: GovernanceCaller, id: string): Promise<FinancialPermissionRequestView> {
+  /** `result` is null when the request does not exist (the general API logs the read, then answers 404). */
+  async getRequest(caller: GovernanceCaller, id: string): Promise<GovernanceOutcome<FinancialPermissionRequestView | null>> {
     const row = await this.read(caller, (tx) => tx.financialPermissionRequest.findUnique({ where: { id }, select: REQUEST_VIEW_SELECT }));
-    await this.log(caller, "financial_permission.request_read", "financial_permission_request", id, { found: row !== null });
-    if (!row) throw new NotFoundException("Financial permission request not found");
-    return requestView(row);
+    return {
+      result: row ? requestView(row) : null,
+      telemetry: telemetry("financial_permission.request_read", "financial_permission_request", id, { found: row !== null }),
+    };
   }
 
   async listAssignments(
     caller: GovernanceCaller,
     q: ListFinancialPermissionAssignmentsInput,
-  ): Promise<Page<FinancialPermissionAssignmentView>> {
+  ): Promise<GovernanceOutcome<Page<FinancialPermissionAssignmentView>>> {
     const rows = await this.read(caller, (tx) =>
       tx.financialPermissionAssignment.findMany({
         where: {
@@ -374,13 +420,15 @@ export class FinancialPermissionGovernanceService {
       }),
     );
     const page = pageOf(rows.map(assignmentView), q.limit);
-    await this.log(caller, "financial_permission.assignments_read", "financial_permission_assignment", undefined, {
-      status: q.status ?? null,
-      userId: q.userId ?? null,
-      permissionKey: q.permissionKey ?? null,
-      returned: page.items.length,
-    });
-    return page;
+    return {
+      result: page,
+      telemetry: telemetry("financial_permission.assignments_read", "financial_permission_assignment", undefined, {
+        status: q.status ?? null,
+        userId: q.userId ?? null,
+        permissionKey: q.permissionKey ?? null,
+        returned: page.items.length,
+      }),
+    };
   }
 
   // ---- internals --------------------------------------------------------------------
@@ -393,15 +441,36 @@ export class FinancialPermissionGovernanceService {
   private async execute<T extends { status: string }>(
     caller: GovernanceCaller,
     operation: GovernanceOperation,
-    stepUpGrantId: string,
+    stepUp: GovernanceStepUp,
+    operationDetails: Record<string, unknown>,
     denialDetails: GovernanceDeniedDetails,
     idempotencyKey: string | null,
     call: (tx: Prisma.TransactionClient) => Promise<T[]>,
   ): Promise<T> {
+    let actorVerified = false;
     try {
       const { ctx } = caller;
+      const stepUpGrantId = stepUp.stepUpGrantId;
       if (ctx.tenantType !== "PLATFORM") throw refuse("PLATFORM_REQUIRED");
       if (!ctx.permissions.has(GOVERNANCE_OPERATION_PERMISSION[operation])) throw refuse("PERMISSION_DENIED");
+
+      // ADR-0025 I4: the evidence must prove THIS action — digest recomputed from the request.
+      const od = tryOperationDigest(operation, operationDetails);
+      if (od === null) throw refuse("INVALID_REQUEST");
+      try {
+        this.attestations.verify(stepUp.stepUpAttestation, {
+          userId: ctx.userId,
+          sessionId: caller.sessionId,
+          tenantId: ctx.tenantId,
+          purpose: operation,
+          operationDigest: od,
+          grantId: stepUpGrantId,
+        });
+      } catch (e) {
+        if (e instanceof AttestationError) throw refuse("STEP_UP_REQUIRED");
+        throw e;
+      }
+      actorVerified = true;
 
       let row: T;
       try {
@@ -409,7 +478,11 @@ export class FinancialPermissionGovernanceService {
           this.prisma,
           async (tx) => {
             // Single-use step-up, consumed inside THIS transaction (rolled back on refusal).
-            await this.stepUp.consume(stepUpGrantId, { userId: ctx.userId, sessionId: caller.sessionId, tenantId: ctx.tenantId, purpose: operation }, tx);
+            await this.stepUp.consume(
+              stepUpGrantId,
+              { userId: ctx.userId, sessionId: caller.sessionId, tenantId: ctx.tenantId, purpose: operation, operationDigest: od },
+              tx,
+            );
             const rows = await call(tx);
             const r = rows[0];
             if (!r) throw new Error(`${operation} returned no row`);
@@ -425,7 +498,9 @@ export class FinancialPermissionGovernanceService {
       return row;
     } catch (e) {
       if (!(e instanceof GovernanceRefusal)) throw e;
-      await this.recordDenial(caller, operation, denialDetails, idempotencyKey, e.reason);
+      // The actor is the general API's assertion until an attestation verified it.
+      const details: GovernanceDeniedDetails = actorVerified ? denialDetails : { ...denialDetails, actorVerified: false };
+      await this.recordDenial(caller, operation, details, idempotencyKey, e.reason);
       throw e.http;
     }
   }
@@ -500,9 +575,9 @@ export class FinancialPermissionGovernanceService {
       throw new InternalServerErrorException("The financial permission governance read failed");
     }
   }
+}
 
-  /** Operational audit log (security telemetry: IP / user agent live here, never in the financial audit). */
-  private async log(caller: GovernanceCaller, action: string, resource: string, resourceId: string | undefined, metadata: Record<string, unknown>) {
-    await this.audit.log({ ctx: caller.ctx, req: caller.req, action, resource, resourceId, metadata });
-  }
+/** Operational audit record for the general API (IP / user agent are added there, never in the financial audit). */
+function telemetry(action: string, resource: string, resourceId: string | undefined, metadata: Record<string, unknown>): TelemetryRecord {
+  return { action, resource, ...(resourceId ? { resourceId } : {}), metadata };
 }

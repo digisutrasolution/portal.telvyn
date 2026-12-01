@@ -42,6 +42,8 @@ import {
   provisioningFingerprint,
 } from "../src/billing/billing-account-provisioning.contract";
 import { grantFixtureAssignments, grantRoleOnly, revokeFixtureAssignments } from "./financial-permission-fixture";
+import { bindStepUp } from "./step-up-attestation-fixture";
+import { operationDigest } from "../src/common/operation-digest";
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
@@ -138,11 +140,27 @@ async function grant(a: Actor, o: { purpose?: string; lifetime?: string; session
 const consumedAt = async (id: string) =>
   (await fix.$queryRawUnsafe<Array<{ c: Date | null }>>(`SELECT "consumedAt" AS c FROM "StepUpGrant" WHERE "id"=$1::uuid`, id))[0].c;
 
-function provision(a: Actor, body: Record<string, unknown>, idem: string | null, headers: Record<string, string> = {}) {
+/**
+ * POST a provisioning request. ADR-0025 I4: unless the test supplies its own `stepUpAttestation`, the
+ * presented grant is bound to this exact operation and the authn attestation is attached
+ * (test/step-up-attestation-fixture.ts).
+ */
+async function provision(a: Actor, body: Record<string, unknown>, idem: string | null, headers: Record<string, string> = {}) {
+  let sent = body;
+  if (!("stepUpAttestation" in body)) {
+    const attestation = await bindStepUp(fix, a, PURPOSE, body.stepUpGrantId, {
+      targetTenantId: body.targetTenantId,
+      currency: body.currency,
+      label: body.label,
+      isDefault: body.isDefault ?? false,
+      idempotencyKey: idem,
+    });
+    if (attestation) sent = { ...body, stepUpAttestation: attestation };
+  }
   const r = request(http).post(URL).set("Authorization", `Bearer ${a.token}`);
   if (idem !== null) r.set("Idempotency-Key", idem);
   for (const [h, v] of Object.entries(headers)) r.set(h, v);
-  return r.send(body);
+  return r.send(sent);
 }
 
 const body = (targetTenantId: string, stepUpGrantId: string, over: Record<string, unknown> = {}) => ({
@@ -347,7 +365,8 @@ describe("authorization (O1/O2/O4) — every refusal is a DENIED audit event", (
     expect(await accountsFor(c.id)).toHaveLength(0);
     const [d] = await audits(a.userId, "DENIED");
     expect(d).toMatchObject({ reasonCode: "PLATFORM_REQUIRED", actorTenantId: c.id, tenantId: c.id, billingAccountId: null, stepUpGrantId: null });
-    expect(d.details).toEqual({ targetTenantId: c.id, currency: "USD" });
+    // ADR-0025: refused before the step-up attestation was verified, so the actor is the general API's assertion.
+    expect(d.details).toEqual({ targetTenantId: c.id, currency: "USD", actorVerified: false });
   });
 
   it("the platform owner role (`*`) does NOT confer billing.account.provision (403) — no wildcard inheritance", async () => {
@@ -388,7 +407,7 @@ describe("authorization (O1/O2/O4) — every refusal is a DENIED audit event", (
     expect((await audits(a.userId, "DENIED")).map((d) => d.reasonCode)).toEqual(["PERMISSION_DENIED"]);
   });
 
-  // Expiry is enforced by StepUpService.consume and covered in financial-authz-foundation.e2e (a sub-lifetime
+  // Expiry is enforced by StepUpConsumer.consume (financial service) and covered in financial-authz-foundation.e2e (a sub-lifetime
   // grant cannot be fabricated here: StepUpGrant_lifetime_chk requires expiresAt > createdAt).
   it("grants bound to another purpose, session or tenant and unknown grants are refused (403)", async () => {
     const a = await actor();
@@ -673,38 +692,58 @@ describe("step-up issuance endpoint (O1)", () => {
   const issue = (a: Actor, b: Record<string, unknown>) =>
     request(http).post("/v1/auth/step-up").set("Authorization", `Bearer ${a.token}`).send(b);
 
-  it("issues a single-use, 300 s grant from a TOTP code, usable once for provisioning", async () => {
+  it("issues a single-use, 300 s grant + attestation bound to ONE operation, usable once for exactly that provisioning", async () => {
     const a = await actor();
     const t = await tenant();
-    const res = await issue(a, { purpose: PURPOSE, code: codeAt(a.secret) });
+    const idem = key();
+    const operation = { targetTenantId: t.id, currency: "USD", label: "Primary", isDefault: false, idempotencyKey: idem };
+    const res = await issue(a, { purpose: PURPOSE, operation, code: codeAt(a.secret) });
     expect(res.status).toBe(201);
     expect(res.body.purpose).toBe(PURPOSE);
+    expect(res.body.attestation).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     const ttl = (new Date(res.body.expiresAt).getTime() - Date.now()) / 1000;
     expect(ttl).toBeGreaterThan(250);
     expect(ttl).toBeLessThanOrEqual(301);
     const row = await fix.stepUpGrant.findUniqueOrThrow({ where: { id: res.body.grantId } });
-    expect(row).toMatchObject({ userId: a.userId, sessionId: a.sessionId, tenantId: a.tenantId, purpose: PURPOSE, consumedAt: null });
-    expect((await provision(a, body(t.id, res.body.grantId), key())).status).toBe(201);
+    expect(row).toMatchObject({
+      userId: a.userId,
+      sessionId: a.sessionId,
+      tenantId: a.tenantId,
+      purpose: PURPOSE,
+      consumedAt: null,
+      operationDigest: operationDigest(PURPOSE, operation),
+    });
+    // The same evidence for a DIFFERENT operation (another label) is refused and consumes nothing.
+    const other = await provision(a, body(t.id, res.body.grantId, { label: "Other", stepUpAttestation: res.body.attestation }), idem);
+    expect(other.status).toBe(403);
+    expect(await consumedAt(res.body.grantId)).toBeNull();
+    // Exactly the attested operation succeeds once.
+    expect((await provision(a, body(t.id, res.body.grantId, { stepUpAttestation: res.body.attestation }), idem)).status).toBe(201);
     expect((await provision(a, body(t.id, res.body.grantId, { label: "Second" }), key())).status).toBe(403);
   });
 
   it("refuses a replayed TOTP code, a wrong code, an unknown purpose and a recovery code", async () => {
     const a = await actor();
     const code = codeAt(a.secret);
-    expect((await issue(a, { purpose: PURPOSE, code })).status).toBe(201);
-    expect((await issue(a, { purpose: PURPOSE, code })).status).toBe(403); // replay guard
+    const operation = { targetTenantId: a.tenantId, currency: "USD", label: "Primary", isDefault: false, idempotencyKey: key() };
+    expect((await issue(a, { purpose: PURPOSE, operation, code })).status).toBe(201);
+    expect((await issue(a, { purpose: PURPOSE, operation, code })).status).toBe(403); // replay guard
     const wrong = String((Number(codeAt(a.secret, 5)) + 1) % 1_000_000).padStart(6, "0");
-    expect((await issue(a, { purpose: PURPOSE, code: wrong })).status).toBe(403);
-    expect((await issue(a, { purpose: "billing_account.other_op", code: codeAt(a.secret, 1) })).status).toBe(403);
-    expect((await issue(a, { purpose: PURPOSE, code: "ABCD-EFGH-IJKL" })).status).toBe(400); // recovery codes are not step-up factors
-    expect((await issue(a, { purpose: PURPOSE, code: codeAt(a.secret, -1), extra: 1 })).status).toBe(400);
+    expect((await issue(a, { purpose: PURPOSE, operation, code: wrong })).status).toBe(403);
+    expect((await issue(a, { purpose: "billing_account.other_op", operation, code: codeAt(a.secret, 1) })).status).toBe(403);
+    // ADR-0025 I4: operation details that do not match the purpose are refused before the code is checked.
+    expect((await issue(a, { purpose: PURPOSE, operation: { targetTenantId: a.tenantId }, code: codeAt(a.secret, 1) })).status).toBe(403);
+    expect((await issue(a, { purpose: PURPOSE, code: codeAt(a.secret, 1) })).status).toBe(400); // operation is required
+    expect((await issue(a, { purpose: PURPOSE, operation, code: "ABCD-EFGH-IJKL" })).status).toBe(400); // recovery codes are not step-up factors
+    expect((await issue(a, { purpose: PURPOSE, operation, code: codeAt(a.secret, -1), extra: 1 })).status).toBe(400);
     expect(await fix.stepUpGrant.count({ where: { userId: a.userId } })).toBe(1);
     expect(await fix.securityEvent.count({ where: { userId: a.userId, type: "step_up.failed" } })).toBeGreaterThanOrEqual(3);
   });
 
   it("a user without MFA cannot obtain a grant (403)", async () => {
     const a = await actor({ mfa: false });
-    expect((await issue(a, { purpose: PURPOSE, code: codeAt(a.secret) })).status).toBe(403);
+    const operation = { targetTenantId: a.tenantId, currency: "USD", label: "Primary", isDefault: false, idempotencyKey: key() };
+    expect((await issue(a, { purpose: PURPOSE, operation, code: codeAt(a.secret) })).status).toBe(403);
     expect(await fix.stepUpGrant.count({ where: { userId: a.userId } })).toBe(0);
   });
 });

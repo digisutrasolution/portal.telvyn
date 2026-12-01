@@ -18,7 +18,7 @@ import { requestContext } from "@/common/request-context";
 import { ZodPipe } from "@/common/zod.pipe";
 import { AuthService } from "./auth.service";
 import { TokenService, type IssuedTokens } from "./token.service";
-import { MfaService } from "./mfa.service";
+import { AuthnClient } from "./authn.client";
 import { AccountFlowsService } from "./account-flows.service";
 import { SecurityEventsService } from "./security-events.service";
 import { RateLimitService, RATE_RULES } from "./rate-limit.service";
@@ -58,7 +58,7 @@ export class AuthController {
   constructor(
     private readonly auth: AuthService,
     private readonly tokens: TokenService,
-    private readonly mfa: MfaService,
+    private readonly authn: AuthnClient,
     private readonly flows: AccountFlowsService,
     private readonly events: SecurityEventsService,
     private readonly rate: RateLimitService,
@@ -190,8 +190,9 @@ export class AuthController {
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   async mfaEnroll(@Auth() auth: AccessClaims, @Req() req: Request) {
-    const me = await this.auth.me(auth.sub);
-    const result = await this.mfa.enroll(auth.sub, me.email);
+    await this.auth.me(auth.sub); // live, non-deleted user (401 otherwise)
+    // ADR-0025 I6: refused (409) while MFA is enabled — enrollment never overwrites an active secret.
+    const result = await this.authn.enroll(auth.sub);
     await this.events.record("auth.mfa_enroll_started", requestContext(req), auth.sub);
     return result;
   }
@@ -200,7 +201,7 @@ export class AuthController {
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   async mfaEnable(@Auth() auth: AccessClaims, @Body(new ZodPipe(MfaEnableDto)) body: MfaEnableInput, @Req() req: Request) {
-    const result = await this.mfa.enable(auth.sub, body.code);
+    const result = await this.authn.enable(auth.sub, body.code);
     await this.events.record("auth.mfa_enabled", requestContext(req), auth.sub);
     return result;
   }
@@ -210,11 +211,11 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async mfaDisable(@Auth() auth: AccessClaims, @Body(new ZodPipe(MfaDisableDto)) body: MfaDisableInput, @Req() req: Request) {
     const ctx = requestContext(req);
-    // Step-up: current password AND a valid TOTP/recovery code.
+    // Step-up: current password (checked here, the session authority) AND a valid
+    // TOTP/recovery code, proven to and applied by the authentication service.
     const passwordOk = await this.auth.verifyPassword(auth.sub, body.password);
-    const codeOk = passwordOk && (await this.mfa.verifyCode(auth.sub, body.code));
-    if (!passwordOk || !codeOk) throw new UnauthorizedException("Step-up verification failed");
-    await this.mfa.disable(auth.sub);
+    const disabled = passwordOk && (await this.authn.disable(auth.sub, body.code));
+    if (!passwordOk || !disabled) throw new UnauthorizedException("Step-up verification failed");
     await this.events.record("auth.mfa_disabled", ctx, auth.sub);
   }
 

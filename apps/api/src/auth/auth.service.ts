@@ -4,9 +4,10 @@ import { PrismaService } from "@/infra/prisma.service";
 import { lockoutSeconds } from "@/common/lockout.policy";
 import type { RequestContext } from "@/common/request-context";
 import { ARGON2_OPTIONS } from "./account-flows.service";
-import { MfaService } from "./mfa.service";
+import { AuthnClient } from "./authn.client";
 import { SecurityEventsService } from "./security-events.service";
 import { TokenService, type IssuedTokens } from "./token.service";
+import { GENERAL_USER_SELECT, USER_ID_ONLY } from "./user-columns";
 
 export type LoginOutcome = { kind: "tokens"; tokens: IssuedTokens } | { kind: "mfa"; mfaToken: string };
 
@@ -16,7 +17,7 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly tokens: TokenService,
-    private readonly mfa: MfaService,
+    private readonly authn: AuthnClient,
     private readonly events: SecurityEventsService,
   ) {}
 
@@ -38,7 +39,7 @@ export class AuthService {
   }
 
   async login(email: string, password: string, ctx: RequestContext): Promise<LoginOutcome> {
-    const user = await this.prisma.user.findUnique({ where: { email } });
+    const user = await this.prisma.user.findUnique({ where: { email }, select: GENERAL_USER_SELECT });
     const fail = async (reason: string, userId?: string | null): Promise<never> => {
       await this.events.recordLoginAttempt({ emailTried: email, userId, success: false, failureReason: reason, ctx });
       // Generic message — no account enumeration, no reason leakage.
@@ -68,6 +69,7 @@ export class AuthService {
           failedLogins,
           lockedUntil: lockSec > 0 ? new Date(Date.now() + lockSec * 1000) : null,
         },
+        select: USER_ID_ONLY,
       });
       if (lockSec > 0) await this.events.record("auth.account_locked", ctx, user.id, { failedLogins, lockSec });
       return fail("bad_password", user.id);
@@ -75,11 +77,11 @@ export class AuthService {
 
     // Success path: reset counters; opportunistic rehash if params changed.
     if (user.failedLogins > 0 || user.lockedUntil) {
-      await this.prisma.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null } });
+      await this.prisma.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null }, select: USER_ID_ONLY });
     }
     if (argon2.needsRehash(user.passwordHash, ARGON2_OPTIONS)) {
       const passwordHash = await argon2.hash(password, ARGON2_OPTIONS);
-      await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash } });
+      await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash }, select: USER_ID_ONLY });
     }
 
     if (user.mfaEnabled) {
@@ -96,8 +98,9 @@ export class AuthService {
 
   async completeMfaLogin(mfaToken: string, code: string, ctx: RequestContext): Promise<IssuedTokens> {
     const userId = this.tokens.verifyMfaToken(mfaToken);
-    const ok = await this.mfa.verifyCode(userId, code);
-    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    // The code is verified by the authentication service (ADR-0025 I6, mfa.verify_login).
+    const ok = await this.authn.verifyLogin(userId, code);
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: GENERAL_USER_SELECT });
     if (!ok) {
       await this.events.recordLoginAttempt({ emailTried: user.email, userId, success: false, failureReason: "bad_mfa_code", ctx });
       throw new UnauthorizedException("Invalid code");
@@ -111,7 +114,7 @@ export class AuthService {
 
   /** Step-up check for sensitive operations (e.g. MFA disable). */
   async verifyPassword(userId: string, password: string): Promise<boolean> {
-    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: GENERAL_USER_SELECT });
     return argon2.verify(user.passwordHash, password).catch(() => false);
   }
 

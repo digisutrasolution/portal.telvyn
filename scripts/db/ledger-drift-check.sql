@@ -1430,3 +1430,143 @@ END
 $$;
 
 \echo 'FIN_GOV_DRIFT_OK: governance owner, tables, guards, deferred audit, functions, ACLs, effective-authority helper, policy catalogue and step-up expiry guard verified.'
+
+-- ---- TB-RR-1 process isolation (ADR-0025 I4/I8; migration 20261201090000) ----
+-- Operation-bound step-up digest (format, immutability, privilege matrix) and the
+-- least-privilege column reads of User / Membership by the trust identities.
+DO $$
+DECLARE
+  v int; v_txt text; r record;
+BEGIN
+  SELECT count(*) INTO v FROM information_schema.columns
+   WHERE table_schema = 'public' AND table_name = 'StepUpGrant' AND column_name = 'operationDigest'
+     AND data_type = 'text' AND is_nullable = 'YES';
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: StepUpGrant.operationDigest missing or wrong type'; END IF;
+  SELECT pg_get_constraintdef(oid) INTO v_txt FROM pg_constraint
+   WHERE conname = 'StepUpGrant_operationDigest_format_chk' AND conrelid = 'public."StepUpGrant"'::regclass AND contype = 'c';
+  IF v_txt IS NULL OR position('[0-9a-f]{64}' IN v_txt) = 0 THEN
+    RAISE EXCEPTION 'DRIFT: StepUpGrant_operationDigest_format_chk missing or changed';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.step_up_grant_guard()'::regprocedure;
+  IF v_txt IS NULL OR position('NEW."operationDigest" IS DISTINCT FROM OLD."operationDigest"' IN v_txt) = 0 THEN
+    RAISE EXCEPTION 'DRIFT: step_up_grant_guard no longer makes operationDigest immutable (SG001)';
+  END IF;
+
+  -- Digest: authn inserts, finance reads, app holds nothing; nobody updates it.
+  IF has_column_privilege('telvyn_app', 'public."StepUpGrant"', 'operationDigest', 'SELECT')
+     OR has_column_privilege('telvyn_app', 'public."StepUpGrant"', 'operationDigest', 'INSERT')
+     OR has_column_privilege('telvyn_app', 'public."StepUpGrant"', 'operationDigest', 'UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app has a privilege on StepUpGrant.operationDigest';
+  END IF;
+  IF NOT has_column_privilege('telvyn_authn', 'public."StepUpGrant"', 'operationDigest', 'INSERT')
+     OR has_column_privilege('telvyn_authn', 'public."StepUpGrant"', 'operationDigest', 'UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_authn must INSERT (never UPDATE) StepUpGrant.operationDigest';
+  END IF;
+  IF NOT has_column_privilege('telvyn_finance', 'public."StepUpGrant"', 'operationDigest', 'SELECT')
+     OR has_column_privilege('telvyn_finance', 'public."StepUpGrant"', 'operationDigest', 'INSERT')
+     OR has_column_privilege('telvyn_finance', 'public."StepUpGrant"', 'operationDigest', 'UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_finance must only read StepUpGrant.operationDigest';
+  END IF;
+
+  -- User / Membership: column reads only, exactly the documented sets.
+  IF has_table_privilege('telvyn_authn', 'public."User"', 'SELECT')
+     OR has_table_privilege('telvyn_finance', 'public."User"', 'SELECT')
+     OR has_table_privilege('telvyn_finance', 'public."Membership"', 'SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: a trust identity regained a table-level SELECT on User / Membership';
+  END IF;
+  FOR r IN
+    SELECT w.who, w.tbl, a.attname,
+           a.attname = ANY(w.allowed) AS allowed
+      FROM (VALUES
+              ('telvyn_authn',   'User',       ARRAY['id','email','status','deletedAt','mfaEnabled','mfaSecretEnc','mfaLastTotpStep']),
+              ('telvyn_finance', 'User',       ARRAY['id','status','deletedAt','mfaEnabled']),
+              ('telvyn_finance', 'Membership', ARRAY['id','userId','tenantId','status','deletedAt'])
+           ) AS w(who, tbl, allowed)
+      JOIN pg_attribute a ON a.attrelid = format('public.%I', w.tbl)::regclass AND a.attnum > 0 AND NOT a.attisdropped
+  LOOP
+    IF has_column_privilege(r.who, format('public.%I', r.tbl), r.attname, 'SELECT') IS DISTINCT FROM r.allowed THEN
+      RAISE EXCEPTION 'DRIFT: % SELECT on %.% is % (expected %)', r.who, r.tbl, r.attname,
+        has_column_privilege(r.who, format('public.%I', r.tbl), r.attname, 'SELECT'), r.allowed;
+    END IF;
+  END LOOP;
+END
+$$;
+
+\echo 'PROCESS_ISOLATION_DRIFT_OK: step-up operation digest (format, immutability, authn-insert / finance-read / app-none) and trust-identity column reads verified.'
+
+-- =============================================================================
+-- GOVERNANCE ACTOR SERIALIZATION (TB-RR-1; migrations 20261201090100 + 20261201090300).
+-- fin_gov_actor_check serializes with every revocation path of the actor: the
+-- user / membership / tenant advisory locks of the revoke triggers, FOR SHARE on
+-- the actor's own governance assignment, VOLATILE (fresh snapshot after locks).
+-- =============================================================================
+DO $$
+DECLARE
+  v_oid oid := 'billing.fin_gov_actor_check(uuid,uuid,uuid,uuid,text,text)'::regprocedure;
+  v_src text; v_owner text; v_vol "char"; v_def boolean;
+BEGIN
+  SELECT prosrc, pg_get_userbyid(proowner), provolatile, prosecdef INTO v_src, v_owner, v_vol, v_def FROM pg_proc WHERE oid = v_oid;
+  IF v_owner <> 'telvyn_fin_gov' THEN RAISE EXCEPTION 'DRIFT: fin_gov_actor_check owner is %', v_owner; END IF;
+  IF v_vol <> 'v' THEN RAISE EXCEPTION 'DRIFT: fin_gov_actor_check is no longer VOLATILE (stale snapshot after the locks)'; END IF;
+  IF position('telvyn.fin_gov.user:' IN v_src) = 0 OR position('telvyn.fin_gov.membership:' IN v_src) = 0
+     OR position('telvyn.fin_gov.tenant:' IN v_src) = 0 OR position('pg_advisory_xact_lock' IN v_src) = 0 THEN
+    RAISE EXCEPTION 'DRIFT: fin_gov_actor_check lost an actor revocation lock';
+  END IF;
+  IF position('FOR SHARE OF a' IN v_src) = 0 THEN
+    RAISE EXCEPTION 'DRIFT: fin_gov_actor_check no longer locks the actor''s governance assignment FOR SHARE';
+  END IF;
+  -- 20261201090300: platform-tenant key FIRST (no lock cycle with the subject keys), INVOKER, pinned search_path.
+  IF position('telvyn.fin_gov.tenant:' IN v_src) > position('telvyn.fin_gov.user:' IN v_src) THEN
+    RAISE EXCEPTION 'DRIFT: fin_gov_actor_check must take the tenant lock before the user lock (deadlock with subject locks)';
+  END IF;
+  IF v_def OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = v_oid AND 'search_path=pg_catalog, pg_temp' = ANY (proconfig)) THEN
+    RAISE EXCEPTION 'DRIFT: fin_gov_actor_check must be SECURITY INVOKER with search_path pinned';
+  END IF;
+  -- The lock keys must match the revocation triggers' keys exactly.
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname = 'billing' AND p.oid <> v_oid AND p.prosrc LIKE '%telvyn.fin_gov.membership:%')
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname = 'billing' AND p.oid <> v_oid AND p.prosrc LIKE '%telvyn.fin_gov.user:%')
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname = 'billing' AND p.oid <> v_oid AND p.prosrc LIKE '%telvyn.fin_gov.tenant:%') THEN
+    RAISE EXCEPTION 'DRIFT: a revocation path no longer takes the shared fin_gov lock keys';
+  END IF;
+  IF has_function_privilege('public', v_oid, 'EXECUTE') OR has_function_privilege('telvyn_app', v_oid, 'EXECUTE')
+     OR has_function_privilege('telvyn_finance', v_oid, 'EXECUTE') OR has_function_privilege('telvyn_authn', v_oid, 'EXECUTE') THEN
+    RAISE EXCEPTION 'DRIFT: fin_gov_actor_check is directly executable by a runtime identity';
+  END IF;
+END
+$$;
+
+\echo 'GOV_ACTOR_SERIALIZATION_DRIFT_OK: fin_gov_actor_check owner, VOLATILE, shared revocation lock keys, FOR SHARE on the actor assignment and ACL verified.'
+
+-- =============================================================================
+-- GENERAL RUNTIME TOTP ISOLATION (TB-RR-1; migration 20261201090200).
+-- telvyn_app reads every User column except the TOTP material.
+-- =============================================================================
+DO $$
+DECLARE
+  r record;
+  v_denied text[] := ARRAY['mfaSecretEnc','mfaLastTotpStep'];
+BEGIN
+  IF has_table_privilege('telvyn_app', 'public."User"', 'SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app regained table-level SELECT on User (TOTP material readable)';
+  END IF;
+  FOR r IN SELECT a.attname FROM pg_attribute a
+            WHERE a.attrelid = 'public."User"'::regclass AND a.attnum > 0 AND NOT a.attisdropped LOOP
+    IF r.attname = ANY (v_denied) AND has_column_privilege('telvyn_app', 'public."User"', r.attname, 'SELECT') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_app can read User.%', r.attname;
+    END IF;
+    -- 20261201090300: no UPDATE of the MFA columns or the key (AZ010 equality oracle).
+    IF r.attname IN ('mfaEnabled','mfaSecretEnc','mfaLastTotpStep','id')
+       AND has_column_privilege('telvyn_app', 'public."User"', r.attname, 'UPDATE') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_app can UPDATE User.%', r.attname;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('telvyn_app', 'public."User"', 'UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app regained table-level UPDATE on User';
+  END IF;
+END
+$$;
+
+\echo 'GENERAL_RUNTIME_TOTP_ISOLATION_DRIFT_OK: telvyn_app cannot read User.mfaSecretEnc / mfaLastTotpStep nor UPDATE any MFA column.'

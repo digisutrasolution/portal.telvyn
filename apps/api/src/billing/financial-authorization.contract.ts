@@ -9,7 +9,7 @@ import {
 import type { BillingAccountStatus } from "@prisma/client";
 import { z } from "zod";
 import { WILDCARD_EXCLUDED_KEYS } from "@/authz/permission-catalog";
-import { STEP_UP_PURPOSE_PATTERN } from "@/auth/step-up.service";
+import { STEP_UP_PURPOSE_PATTERN } from "@/common/step-up";
 
 /**
  * Financial operation catalog for trusted ledger-context minting

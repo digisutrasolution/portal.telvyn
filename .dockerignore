@@ -1,0 +1,17 @@
+# Image build context for apps/api/Dockerfile (TB-RR-1). Secrets and env files
+# never enter an image: they are injected at run time as /run/secrets files.
+.secrets/
+.env
+.env.*
+**/.env
+**/.env.*
+.git/
+.claude/
+**/node_modules/
+**/.next/
+**/.next-build/
+**/dist/
+**/coverage/
+docs/
+apps/web/
+!apps/web/package.json

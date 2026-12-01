@@ -41,6 +41,7 @@ import { loadEnv } from "../src/config/env";
 import { PrismaService } from "../src/infra/prisma.service";
 import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billing-fixtures";
 import { grantFixtureAssignments, grantRoleOnly } from "./financial-permission-fixture";
+import { issueBoundGrant } from "./step-up-attestation-fixture";
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
@@ -155,25 +156,25 @@ async function openLedger(baId: string, tenantId: string) {
   }, TX);
 }
 
-/** A fresh owner-inserted step-up grant for the S6 transition endpoint (fixture operator only). */
-async function grant(a: Actor): Promise<string> {
-  const s = await fix.session.findFirstOrThrow({ where: { userId: a.userId }, orderBy: { createdAt: "desc" } });
-  const r = await fix.$queryRawUnsafe<Array<{ id: string }>>(
-    `INSERT INTO "StepUpGrant" ("userId","sessionId","tenantId","purpose","expiresAt")
-     VALUES ($1::uuid,$2::uuid,$3::uuid,'billing_account.transition', now() + interval '300 seconds') RETURNING "id"`,
-    a.userId,
-    s.id,
-    a.tenantId,
-  );
-  return r[0].id;
-}
-
+/**
+ * Moves an account through the S6 transition endpoint with a fresh owner-inserted step-up grant bound to exactly
+ * this transition, plus the matching authn attestation (ADR-0025 I4; test/step-up-attestation-fixture.ts).
+ */
 async function move(op: Actor, id: string, toStatus: "ACTIVE" | "SUSPENDED") {
+  const s = await fix.session.findFirstOrThrow({ where: { userId: op.userId }, orderBy: { createdAt: "desc" } });
+  const key = idem();
+  const reasonCode = "OPERATIONAL_HOLD";
+  const g = await issueBoundGrant(fix, { userId: op.userId, sessionId: s.id, tenantId: op.tenantId }, "billing_account.transition", {
+    billingAccountId: id,
+    toStatus,
+    reasonCode,
+    idempotencyKey: key,
+  });
   const res = await request(http)
     .post(`/v1/platform/billing-accounts/${id}/transitions`)
     .set("Authorization", `Bearer ${op.token}`)
-    .set("Idempotency-Key", idem())
-    .send({ toStatus, reasonCode: "OPERATIONAL_HOLD", stepUpGrantId: await grant(op) });
+    .set("Idempotency-Key", key)
+    .send({ toStatus, reasonCode, stepUpGrantId: g.grantId, stepUpAttestation: g.attestation });
   expect(res.status, JSON.stringify(res.body)).toBe(201);
 }
 

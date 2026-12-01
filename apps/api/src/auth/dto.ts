@@ -47,10 +47,17 @@ export type EmailVerifyConfirmInput = z.infer<typeof EmailVerifyConfirmDto>;
 export type MfaEnableInput = z.infer<typeof MfaEnableDto>;
 export type MfaDisableInput = z.infer<typeof MfaDisableDto>;
 
-/** Financial step-up issuance (Phase 13-2B S5). Purpose is checked against STEP_UP_PURPOSES. */
+/**
+ * Financial step-up issuance (Phase 13-2B S5; ADR-0025 I4). Purpose is checked
+ * against STEP_UP_PURPOSES; `operation` carries the immutable details of the ONE
+ * protected request the grant is for (validated per purpose by the
+ * authentication service, which binds the grant and its attestation to their
+ * digest).
+ */
 export const StepUpIssueDto = z
   .object({
     purpose: z.string().regex(/^[a-z][a-z0-9_.]{2,63}$/),
+    operation: z.record(z.unknown()),
     code: z.string().trim().regex(/^\d{6}$/),
   })
   .strict();

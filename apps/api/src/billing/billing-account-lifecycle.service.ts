@@ -12,10 +12,13 @@ import {
 import type { BillingAccountStatus } from "@prisma/client";
 import type { RequestContext } from "@/common/request-context";
 import type { TenantContext } from "@/authz/tenant-context";
-import { AuditService } from "@/authz/audit.service";
 import { FinancePrismaService } from "@/infra/trust-prisma.service";
 import { runInTrackedTransaction } from "@/infra/tracked-transaction";
-import { StepUpError, StepUpService } from "@/auth/step-up.service";
+import { StepUpError } from "@/common/step-up";
+import { tryOperationDigest } from "@/common/operation-digest";
+import { AttestationError } from "@/common/internal/step-up-attestation";
+import { StepUpConsumer } from "@/finance/step-up-consumer";
+import { StepUpAttestationVerifier } from "@/finance/finance-actor";
 import { FinancialAuditDenialRecorder, FinancialAuditWriter } from "./financial-audit.writer";
 import { isValidIdempotencyKey, PROVISIONING_FINGERPRINT_VERSION } from "./billing-account-provisioning.contract";
 import {
@@ -37,6 +40,11 @@ export interface LifecycleCaller {
   sessionId: string;
   req: RequestContext;
   correlationId?: string | null;
+}
+
+/** Tracks whether the actor was verified by a step-up attestation (ADR-0025 I4) before a refusal. */
+interface AttemptState {
+  actorVerified: boolean;
 }
 
 export interface BillingAccountTransitionResult {
@@ -133,10 +141,10 @@ export class BillingAccountLifecycleService {
 
   constructor(
     private readonly prisma: FinancePrismaService,
-    private readonly stepUp: StepUpService,
+    private readonly stepUp: StepUpConsumer,
+    private readonly attestations: StepUpAttestationVerifier,
     private readonly writer: FinancialAuditWriter,
     private readonly denials: FinancialAuditDenialRecorder,
-    private readonly audit: AuditService,
   ) {}
 
   async transition(
@@ -145,21 +153,13 @@ export class BillingAccountLifecycleService {
     input: TransitionBillingAccountInput,
     idempotencyKey: unknown,
   ): Promise<BillingAccountTransitionResult> {
+    // Security telemetry (operational AuditLog) is written by the general API from the result.
+    const state: AttemptState = { actorVerified: false };
     try {
-      const result = await this.authorizedTransition(caller, billingAccountId, input, idempotencyKey);
-      // Security telemetry (O6): request IP / user agent live here, not in the financial audit.
-      await this.audit.log({
-        ctx: caller.ctx,
-        req: caller.req,
-        action: result.replayed ? "billing_account.transition_replayed" : "billing_account.transitioned",
-        resource: "billing_account",
-        resourceId: result.billingAccountId,
-        metadata: { from: result.fromStatus, to: result.toStatus, reasonCode: result.reasonCode, transitionId: result.transitionId },
-      });
-      return result;
+      return await this.authorizedTransition(caller, billingAccountId, input, idempotencyKey, state);
     } catch (e) {
       if (!(e instanceof Refusal)) throw e;
-      await this.recordDenial(caller, billingAccountId, input, idempotencyKey, e.reason);
+      await this.recordDenial(caller, billingAccountId, input, idempotencyKey, e.reason, state);
       throw e.http;
     }
   }
@@ -169,11 +169,35 @@ export class BillingAccountLifecycleService {
     billingAccountId: string,
     input: TransitionBillingAccountInput,
     idempotencyKey: unknown,
+    state: AttemptState,
   ): Promise<BillingAccountTransitionResult> {
     const { ctx } = caller;
     if (ctx.tenantType !== "PLATFORM") throw refuse("PLATFORM_REQUIRED");
     if (!BILLING_ACCOUNT_LIFECYCLE_PERMISSIONS.some((p) => ctx.permissions.has(p))) throw refuse("PERMISSION_DENIED");
     if (!isValidIdempotencyKey(idempotencyKey)) throw refuse("INVALID_REQUEST");
+
+    // ADR-0025 I4: evidence for THIS transition — the digest is recomputed from the request.
+    const od = tryOperationDigest(OPERATION, {
+      billingAccountId,
+      toStatus: input.toStatus,
+      reasonCode: input.reasonCode,
+      idempotencyKey,
+    });
+    if (od === null) throw refuse("INVALID_REQUEST");
+    try {
+      this.attestations.verify(input.stepUpAttestation, {
+        userId: ctx.userId,
+        sessionId: caller.sessionId,
+        tenantId: ctx.tenantId,
+        purpose: OPERATION,
+        operationDigest: od,
+        grantId: input.stepUpGrantId,
+      });
+    } catch (e) {
+      if (e instanceof AttestationError) throw refuse("STEP_UP_REQUIRED");
+      throw e;
+    }
+    state.actorVerified = true;
 
     const fingerprint = transitionFingerprint({
       actorUserId: ctx.userId,
@@ -185,7 +209,7 @@ export class BillingAccountLifecycleService {
 
     for (let retry = 0; ; retry++) {
       try {
-        return await this.attempt(caller, billingAccountId, input, idempotencyKey, fingerprint);
+        return await this.attempt(caller, billingAccountId, input, idempotencyKey, fingerprint, od);
       } catch (e) {
         if (e instanceof Refusal) throw e;
         if (e instanceof StepUpError) throw refuse("STEP_UP_REQUIRED");
@@ -212,6 +236,7 @@ export class BillingAccountLifecycleService {
     input: TransitionBillingAccountInput,
     idempotencyKey: string,
     fingerprint: string,
+    od: string,
   ): Promise<BillingAccountTransitionResult> {
     const { ctx } = caller;
     return runInTrackedTransaction(
@@ -219,7 +244,7 @@ export class BillingAccountLifecycleService {
       async (tx) => {
         await this.stepUp.consume(
           input.stepUpGrantId,
-          { userId: ctx.userId, sessionId: caller.sessionId, tenantId: ctx.tenantId, purpose: OPERATION },
+          { userId: ctx.userId, sessionId: caller.sessionId, tenantId: ctx.tenantId, purpose: OPERATION, operationDigest: od },
           tx,
         );
         const rows = await tx.$queryRaw<TransitionRow[]>`
@@ -271,6 +296,7 @@ export class BillingAccountLifecycleService {
     input: TransitionBillingAccountInput,
     idempotencyKey: unknown,
     reason: TransitionDeniedReason,
+    state: AttemptState,
   ) {
     try {
       await this.denials.recordDenied(
@@ -279,7 +305,12 @@ export class BillingAccountLifecycleService {
           operation: OPERATION,
           permission: null,
           reasonCode: reason,
-          details: { billingAccountId, toStatus: input.toStatus },
+          details: {
+            billingAccountId,
+            toStatus: input.toStatus,
+            // The actor is the general API's assertion until an attestation verified it.
+            ...(state.actorVerified ? {} : { actorVerified: false as const }),
+          },
           idempotencyKey: isValidIdempotencyKey(idempotencyKey) ? idempotencyKey : null,
           correlationId: caller.correlationId ?? null,
         },

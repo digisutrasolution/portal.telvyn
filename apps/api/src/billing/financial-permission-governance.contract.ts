@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { StepUpAttestationSchema } from "./billing-account-provisioning.contract";
 
 /**
  * Financial permission governance contract (Phase 13-3B, ADR-0024): the
@@ -78,6 +79,8 @@ export const CreateFinancialPermissionRequestDto = z
     idempotencyKey: z.string().regex(GOVERNANCE_IDEMPOTENCY_KEY_PATTERN),
     /** A fresh single-use step-up grant for purpose financial_permission.request. */
     stepUpGrantId: StepUpGrantId,
+    /** The authn step-up attestation returned with that grant (ADR-0025 I4). */
+    stepUpAttestation: StepUpAttestationSchema,
   })
   .strict();
 export type CreateFinancialPermissionRequestInput = z.infer<typeof CreateFinancialPermissionRequestDto>;
@@ -88,6 +91,8 @@ export const ApproveFinancialPermissionRequestDto = z
     expectedDetailsHash: z.string().regex(DETAILS_HASH_PATTERN),
     /** A fresh single-use step-up grant for purpose financial_permission.approve. */
     stepUpGrantId: StepUpGrantId,
+    /** The authn step-up attestation returned with that grant (ADR-0025 I4). */
+    stepUpAttestation: StepUpAttestationSchema,
   })
   .strict();
 export type ApproveFinancialPermissionRequestInput = z.infer<typeof ApproveFinancialPermissionRequestDto>;
@@ -97,6 +102,8 @@ export const RejectFinancialPermissionRequestDto = z
     reasonCode: ReasonCode,
     /** A fresh single-use step-up grant for purpose financial_permission.reject. */
     stepUpGrantId: StepUpGrantId,
+    /** The authn step-up attestation returned with that grant (ADR-0025 I4). */
+    stepUpAttestation: StepUpAttestationSchema,
   })
   .strict();
 export type RejectFinancialPermissionRequestInput = z.infer<typeof RejectFinancialPermissionRequestDto>;
@@ -105,6 +112,8 @@ export const CancelFinancialPermissionRequestDto = z
   .object({
     /** A fresh single-use step-up grant for purpose financial_permission.cancel. */
     stepUpGrantId: StepUpGrantId,
+    /** The authn step-up attestation returned with that grant (ADR-0025 I4). */
+    stepUpAttestation: StepUpAttestationSchema,
   })
   .strict();
 export type CancelFinancialPermissionRequestInput = z.infer<typeof CancelFinancialPermissionRequestDto>;
@@ -114,6 +123,8 @@ export const RevokeFinancialPermissionAssignmentDto = z
     reasonCode: ReasonCode,
     /** A fresh single-use step-up grant for purpose financial_permission.revoke. */
     stepUpGrantId: StepUpGrantId,
+    /** The authn step-up attestation returned with that grant (ADR-0025 I4). */
+    stepUpAttestation: StepUpAttestationSchema,
   })
   .strict();
 export type RevokeFinancialPermissionAssignmentInput = z.infer<typeof RevokeFinancialPermissionAssignmentDto>;
@@ -288,6 +299,8 @@ export const GovernanceDeniedDetailsSchema = z
     assignmentId: Uuid.optional(),
     subjectMembershipId: Uuid.optional(),
     permissionKey: PermissionKey.optional(),
+    /** ADR-0025 I4: false when the refusal happened before the actor was verified by an attestation. */
+    actorVerified: z.literal(false).optional(),
   })
   .strict();
 export type GovernanceDeniedDetails = z.infer<typeof GovernanceDeniedDetailsSchema>;

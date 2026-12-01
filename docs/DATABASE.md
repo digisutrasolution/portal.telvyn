@@ -726,3 +726,50 @@ required checks in `fin_gov_actor_check` / `_approve`; G-R5 effective-authority 
 runtime read / write scope; G-R7 exact policy catalogue, FIXTURE rows only with the E2E marker) and the
 TB-R2 definer allow-list extended with the six entry points; `ci-privilege-check.sql` →
 `PRIV_CHECK_GOVERNANCE_OK`. Results: EXECUTED (verify-clean rebuilt from empty with owner approval, 2026-11-30): 31/31 migrations applied after `trust-roles-bootstrap.sql`, none failed or rolled back; checksums 31/31 byte-exact (no tracked migration modified); 11/11 drift blocks incl. `FIN_GOV_DRIFT_OK` (G-R1..G-R9); `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK`; API unit 56 files / 769 tests; full guarded E2E (run alone): 4 sequential guarded batches (each with its own run lease and Gate A/B, 31 migrations) covering all 42 files: 39 files passed / 3 skipped, 522 tests passed / 3 skipped — single-process full runs aborted fail-closed on run-lease loss (QA-LEASE-001: the pinned lease connection is transparently re-established after a local TCP reset; guard not weakened); governance suite 39/39 (incl. security-review cases SR-M1, SR-M3a, SR-M3b, SR-L1); web 39 files / 257 tests; typecheck, lint, `prisma validate`, production build green; gitleaks 0 findings (53 changed files). An earlier pre-hardening run (30 migrations) lost its run lease while build/unit ran concurrently and aborted fail-closed (QA-LEASE-001; lease not weakened).
+
+## Process isolation — IMPLEMENTED + VERIFIED (TB-RR-1, 2026-12-01, ADR-0025; not deployed)
+
+Migration `20261201090000_process_isolation` (additive; sorts before
+`20261201090100_governance_actor_serialization`):
+
+- **`StepUpGrant.operationDigest`** `TEXT NULL`: SHA-256 hex of the canonical `{purpose, details}` of the one
+  operation the grant authorizes; CHECK `StepUpGrant_operationDigest_format_chk` (`^[0-9a-f]{64}$` or NULL);
+  `billing.step_up_grant_guard` SG001 now also makes it immutable. The financial service consumes a grant only
+  when the digest equals the one it recomputes from the request, so legacy NULL-digest grants are never
+  consumable through it (they expire within 300 s). The SECURITY DEFINER functions are unchanged.
+- **Privileges:** `telvyn_app`: REVOKE ALL on `StepUpGrant` (grants are issued by authn and consumed by finance
+  only). `telvyn_authn`: `User` SELECT only on (`id`, `email`, `status`, `deletedAt`, `mfaEnabled`,
+  `mfaSecretEnc`, `mfaLastTotpStep`). `telvyn_finance`: `User` SELECT only on (`id`, `status`, `deletedAt`,
+  `mfaEnabled`); `Membership` SELECT only on (`id`, `userId`, `tenantId`, `status`, `deletedAt`). Neither reads
+  `passwordHash`. A fail-closed DO block asserts the matrix at migration time.
+- **Verification:** `ledger-drift-check.sql` emits `PROCESS_ISOLATION_DRIFT_OK` (column, CHECK, guard source,
+  per-column privilege matrix); `ci-privilege-check.sql` emits `PRIV_CHECK_PROCESS_ISOLATION_OK` (`telvyn_app`
+  denied 42501 on the digest column, on the TOTP columns and on `SET ROLE telvyn_authn|telvyn_finance`). The
+  bootstrap grant scripts already revoke `StepUpGrant` from `telvyn_app`. (The check originally looked the
+  column up in `information_schema.columns`, which hides columns the current role cannot access — exactly
+  `telvyn_app`'s position; it now uses `pg_attribute`.)
+
+Migration `20261201090100_governance_actor_serialization` (migration window; `CREATE OR REPLACE` as
+`telvyn_fin_gov`): `billing.fin_gov_actor_check` becomes VOLATILE, takes the user → membership → tenant
+advisory locks shared with the revocation triggers, and locks the actor's own governance assignment
+`FOR SHARE` before re-reading (ADR-0025 I13). Drift: `GOV_ACTOR_SERIALIZATION_DRIFT_OK`.
+
+Migration `20261201090200_general_runtime_totp_isolation` (no window): `telvyn_app` loses table-level SELECT
+on `User` and gets column SELECT on every column except `mfaSecretEnc` and `mfaLastTotpStep`; INSERT /
+UPDATE / DELETE unchanged here (AZ010 owns the MFA columns; UPDATE narrowed by `20261201090300`). The grant scripts classify `User` the same way.
+Drift: `GENERAL_RUNTIME_TOTP_ISOLATION_DRIFT_OK`.
+
+Migration `20261201090300_governance_lock_order_and_totp_write_isolation` (migration window; independent
+security review): `fin_gov_actor_check` takes the actor's platform-tenant key FIRST (no lock cycle with the
+subject keys; governance actions serialize on it) and its assertion pins `SECURITY INVOKER` + search path;
+`telvyn_app` UPDATE on `User` becomes per column, excluding `mfaEnabled`, `mfaSecretEnc`, `mfaLastTotpStep`
+and `id` (closes the AZ010 equality oracle). The grant scripts and both drift blocks follow; privilege-check
+probes cover UPDATE of each MFA column.
+
+Verification (EXECUTED 2026-12-01): all migrations from empty on new scratch databases
+(`telvyn_trust_scratch_3` with 33, `telvyn_trust_scratch_4` with 34, `telvyn_trust_scratch_6` with 35) and
+additively on verify-clean (31 → 33 → 34 → 35); checksums 35/35 match; 14 drift blocks OK; privilege check OK.
+`telvyn_trust_scratch_5` holds a failed first attempt of `20261201090300` (malformed assertion array, fixed
+before any other database applied it); scratch databases are never reused.
+- **Pools (OPS-POOL-001):** `connection_limit` / `pool_timeout` per process: api 10/5, authn 4/5, finance 6/5;
+  pool exhaustion gives 503.

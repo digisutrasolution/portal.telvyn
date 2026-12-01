@@ -13,7 +13,7 @@
  */
 import { inject } from "vitest";
 import { E2E_TARGET } from "./e2e-guard";
-import { FENCE_CHECK_SQL, FENCE_SHARED_TRY_SQL, holdWorkerFence, terminateWorkerNow, type FenceDriver } from "./e2e-run-lease";
+import { FENCE_CHECK_SQL, FENCE_SHARED_TRY_SQL, holdWorkerFence, pinnedSessionUrl, terminateWorkerNow, type FenceDriver } from "./e2e-run-lease";
 
 export const FENCE_APPLICATION_NAME = "telvyn-e2e-fence";
 
@@ -27,10 +27,10 @@ export async function startWorkerFence(): Promise<{ stop(): Promise<void> }> {
   // E2E_TARGET (Gate A + Gate B fingerprint) is already verified for this worker.
   void E2E_TARGET;
   const { PrismaClient } = await import("@prisma/client");
-  const url = new URL(process.env.E2E_FIXTURE_DATABASE_URL as string);
-  url.searchParams.set("connection_limit", "1");
-  url.searchParams.set("application_name", FENCE_APPLICATION_NAME);
-  const db = new PrismaClient({ datasources: { db: { url: url.toString() } } });
+  // QA-LEASE-001: the pool must never recycle this session (see pinnedSessionUrl).
+  const db = new PrismaClient({
+    datasources: { db: { url: pinnedSessionUrl(process.env.E2E_FIXTURE_DATABASE_URL as string, FENCE_APPLICATION_NAME) } },
+  });
   const driver: FenceDriver = {
     tryShared: async () => Boolean((await db.$queryRawUnsafe<{ ok: boolean }[]>(FENCE_SHARED_TRY_SQL))[0]?.ok),
     check: async (lease) => {

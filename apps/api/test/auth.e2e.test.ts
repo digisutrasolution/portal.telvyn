@@ -191,6 +191,12 @@ describe("MFA", () => {
       .send({ code: authenticator.generate(secret) });
     expect(enable.status).toBe(200);
     expect(enable.body.recoveryCodes).toHaveLength(8);
+    // ADR-0025 I6: re-enrollment never overwrites an active secret.
+    const reEnroll = await request(http).post("/v1/auth/mfa/enroll").set("Authorization", bearer);
+    expect(reEnroll.status).toBe(409);
+    // The stored secret is in the authentication service's own envelope (MFA_ENCRYPTION_KEY), not APP_ENCRYPTION_KEY.
+    const stored = await fixturePrisma.user.findFirstOrThrow({ where: { email }, select: { mfaSecretEnc: true } });
+    expect(stored.mfaSecretEnc?.startsWith("m1:")).toBe(true);
 
     // Login now returns an MFA challenge, not tokens.
     const challenged = await request(http).post("/v1/auth/login").set(TRANSPORT).send({ email, password: PASSWORD });

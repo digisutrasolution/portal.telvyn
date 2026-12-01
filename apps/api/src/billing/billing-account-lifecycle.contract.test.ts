@@ -14,6 +14,7 @@ import {
 } from "./billing-account-lifecycle.contract";
 import { sqlstateOf } from "./billing-account-lifecycle.service";
 
+const ATT = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"; // shape only (not a valid signature): the DTO checks the compact-JWS form
 const STATUSES = ["ACTIVE", "SUSPENDED", "CLOSING", "CLOSED"] as const;
 const UUID = "0193b6a0-0000-7000-8000-000000000001";
 
@@ -94,12 +95,12 @@ describe("fingerprint", () => {
 
 describe("request and audit schemas", () => {
   it("the DTO is strict and needs an approved reason code and a uuid grant", () => {
-    expect(TransitionBillingAccountDto.safeParse({ toStatus: "SUSPENDED", reasonCode: "NON_PAYMENT", stepUpGrantId: UUID }).success).toBe(true);
-    expect(TransitionBillingAccountDto.safeParse({ toStatus: "SUSPENDED", reasonCode: "WHATEVER", stepUpGrantId: UUID }).success).toBe(false);
+    expect(TransitionBillingAccountDto.safeParse({ toStatus: "SUSPENDED", reasonCode: "NON_PAYMENT", stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(true);
+    expect(TransitionBillingAccountDto.safeParse({ toStatus: "SUSPENDED", reasonCode: "WHATEVER", stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(false);
     expect(TransitionBillingAccountDto.safeParse({ toStatus: "SUSPENDED", reasonCode: "NON_PAYMENT" }).success).toBe(false);
-    expect(TransitionBillingAccountDto.safeParse({ toStatus: "DELETED", reasonCode: "NON_PAYMENT", stepUpGrantId: UUID }).success).toBe(false);
+    expect(TransitionBillingAccountDto.safeParse({ toStatus: "DELETED", reasonCode: "NON_PAYMENT", stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(false);
     expect(
-      TransitionBillingAccountDto.safeParse({ toStatus: "SUSPENDED", reasonCode: "NON_PAYMENT", stepUpGrantId: UUID, tenantId: UUID }).success,
+      TransitionBillingAccountDto.safeParse({ toStatus: "SUSPENDED", reasonCode: "NON_PAYMENT", stepUpGrantId: UUID, stepUpAttestation: ATT, tenantId: UUID }).success,
     ).toBe(false);
   });
   it("audit metadata is strict", () => {

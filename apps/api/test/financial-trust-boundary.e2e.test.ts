@@ -177,7 +177,9 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
   it("telvyn_app: no financial execution, no grant, no audit; authority tables writable only under the guards", async () => {
     expect((await app.$queryRawUnsafe<Array<Record<string, boolean>>>(PRIVS))[0]).toEqual({
       ledger_post: false, authorize: false, grant_insert: false, grant_consume: false, audit_insert: false,
-      catalogue_read: false, lpa_insert: false, role_permission_insert: true, user_mfa_update: true, leg_insert: false,
+      catalogue_read: false, lpa_insert: false, role_permission_insert: true,
+      // 20261201090300: no column UPDATE on the MFA state at all (before: granted, refused only by AZ010).
+      user_mfa_update: false, leg_insert: false,
     });
   });
   it("telvyn_authn: issues grants and owns MFA state; nothing financial", async () => {
@@ -340,7 +342,8 @@ describe("FIN-TRUST-002 — step-up grants cannot be manufactured", () => {
   it("S9 end-to-end probe re-run: every step of the forged lifecycle transition is refused for telvyn_app", async () => {
     const idem = uniq("idem");
     const fp = transitionFingerprint({ actorUserId: fx.userId, actorTenantId: fx.P, billingAccountId: fx.acctA1, toStatus: "SUSPENDED", reasonCode: "OPERATIONAL_HOLD" });
-    expect(await code(app, `UPDATE "User" SET "mfaEnabled" = true WHERE "id" = $1::uuid`, fx.userId)).toBe("AZ010");
+    // 20261201090300: refused by privilege (42501) before the AZ010 guard is reached.
+    expect(await code(app, `UPDATE "User" SET "mfaEnabled" = true WHERE "id" = $1::uuid`, fx.userId)).toBe("42501");
     expect(await code(app, `INSERT INTO "RolePermission" ("roleId","permissionId") SELECT r."id", $2::uuid FROM "Role" r WHERE r."id" = $1::uuid`,
       fx.billingRoleId, fx.billingPermId)).toBe("AZ002");
     expect(await code(app, `INSERT INTO "MembershipRole" ("membershipId","roleId") VALUES ($1::uuid, $2::uuid)`, fx.membershipId, fx.billingRoleId)).toBe("AZ003");
@@ -376,10 +379,29 @@ describe("FIN-TRUST-003 — protected authority and MFA state cannot be manufact
     expect(await code(app, `INSERT INTO "MembershipRole" ("membershipId","roleId") VALUES ($1::uuid, $2::uuid)`, fx.membershipId, fx.billingRoleId)).toBe("AZ003");
     expect(await code(app, `UPDATE "Role" SET "tenantId" = $2::uuid WHERE "id" = $1::uuid`, fx.billingRoleId, fx.A)).toBe("AZ004");
     expect(await code(app, `UPDATE "Membership" SET "tenantId" = $2::uuid WHERE "id" = $1::uuid`, fx.membershipId, fx.A)).toBe("AZ005");
-    expect(await code(app, `UPDATE "User" SET "mfaEnabled" = true WHERE "id" = $1::uuid`, fx.userId)).toBe("AZ010");
-    expect(await code(app, `UPDATE "User" SET "mfaLastTotpStep" = 1 WHERE "id" = $1::uuid`, fx.userId)).toBe("AZ010");
+    // 20261201090300: refused by privilege (42501) before the AZ010 guard is reached.
+    expect(await code(app, `UPDATE "User" SET "mfaEnabled" = true WHERE "id" = $1::uuid`, fx.userId)).toBe("42501");
+    expect(await code(app, `UPDATE "User" SET "mfaLastTotpStep" = 1 WHERE "id" = $1::uuid`, fx.userId)).toBe("42501");
     expect(await code(app, `INSERT INTO "User" ("email","passwordHash","mfaEnabled","updatedAt") VALUES ($1,'x',true,now())`, `${uniq("x")}@trust-boundary.test`)).toBe("AZ010");
     expect(await code(app, `INSERT INTO "MfaRecoveryCode" ("userId","codeHash") VALUES ($1::uuid,'h')`, fx.userId)).toBe("AZ011");
+  });
+
+  it("TB-RR-1 (20261201090200): telvyn_app cannot READ the TOTP material, while the rest of User stays readable", async () => {
+    expect(await code(app, `SELECT "mfaSecretEnc" FROM "User" WHERE "id" = $1::uuid`, fx.userId)).toBe("42501");
+    expect(await code(app, `SELECT "mfaLastTotpStep" FROM "User" WHERE "id" = $1::uuid`, fx.userId)).toBe("42501");
+    expect(await code(app, `SELECT * FROM "User" WHERE "id" = $1::uuid`, fx.userId)).toBe("42501");
+    expect(await code(app, `SELECT count(*) FROM "User" WHERE "mfaSecretEnc" IS NOT NULL`)).toBe("42501");
+    expect(await code(app, `UPDATE "User" SET "email" = "email" WHERE "id" = $1::uuid RETURNING "mfaSecretEnc"`, fx.userId)).toBe("42501");
+    expect(await code(app, `SELECT "id", "email", "passwordHash", "status", "mfaEnabled", "deletedAt" FROM "User" WHERE "id" = $1::uuid`, fx.userId)).toBe("OK");
+  });
+
+  it("TB-RR-1 (20261201090300): no UPDATE of the MFA columns — the AZ010 equality oracle is closed (42501 before any row)", async () => {
+    // Before: SET "mfaLastTotpStep" = <guess> succeeded on an equal guess and raised AZ010 otherwise.
+    for (const set of [`"mfaLastTotpStep" = 0`, `"mfaSecretEnc" = NULL`, `"mfaEnabled" = false`, `"id" = "id"`]) {
+      expect(await code(app, `UPDATE "User" SET ${set} WHERE "id" = $1::uuid`, fx.userId)).toBe("42501");
+    }
+    // Ordinary general-runtime writes stay possible (rolled back).
+    expect(await code(app, `UPDATE "User" SET "failedLogins" = "failedLogins", "updatedAt" = now() WHERE "id" = $1::uuid`, fx.userId)).toBe("OK");
   });
 
   it("the financial and authentication identities hold no authority-table write at all (42501)", async () => {
@@ -439,5 +461,26 @@ describe("FIN-TRUST-003 — protected authority and MFA state cannot be manufact
   it("MFA state is writable by the authentication identity only (positive control, rolled back)", async () => {
     expect(await code(authn, `UPDATE "User" SET "mfaEnabled" = true, "updatedAt" = now() WHERE "id" = $1::uuid`, fx.userId)).toBe("OK");
     expect((await fix.user.findUniqueOrThrow({ where: { id: fx.userId } })).mfaEnabled).toBe(false);
+  });
+});
+
+describe("TB-RR-1 process isolation: column-level reads (ADR-0025 I4/I8, migration 20261201090000)", () => {
+  it("telvyn_app can neither read nor write the step-up operation digest (42501)", async () => {
+    expect(await code(app, `SELECT "operationDigest" FROM "StepUpGrant" LIMIT 1`)).toBe("42501");
+    expect(await code(app, `UPDATE "StepUpGrant" SET "operationDigest" = repeat('a', 64) WHERE false`)).toBe("42501");
+  });
+  it("telvyn_authn reads only the MFA / eligibility columns of User — never the password hash", async () => {
+    expect(await code(authn, `SELECT "id","email","status","deletedAt","mfaEnabled","mfaSecretEnc","mfaLastTotpStep" FROM "User" WHERE "id" = $1::uuid`, fx.userId)).toBe("OK");
+    expect(await code(authn, `SELECT "passwordHash" FROM "User" WHERE "id" = $1::uuid`, fx.userId)).toBe("42501");
+    expect(await code(authn, `SELECT * FROM "User" LIMIT 1`)).toBe("42501");
+  });
+  it("telvyn_finance reads only the actor columns of User and Membership — never a credential", async () => {
+    expect(await code(finance, `SELECT "id","status","deletedAt","mfaEnabled" FROM "User" WHERE "id" = $1::uuid`, fx.userId)).toBe("OK");
+    for (const col of ["passwordHash", "mfaSecretEnc", "mfaLastTotpStep", "email"]) {
+      expect(await code(finance, `SELECT "${col}" FROM "User" LIMIT 1`), col).toBe("42501");
+    }
+    expect(await code(finance, `SELECT "id","userId","tenantId","status","deletedAt" FROM "Membership" LIMIT 1`)).toBe("OK");
+    expect(await code(finance, `SELECT * FROM "Membership" LIMIT 1`)).toBe("42501");
+    expect(await code(finance, `SELECT "operationDigest" FROM "StepUpGrant" LIMIT 1`)).toBe("OK");
   });
 });

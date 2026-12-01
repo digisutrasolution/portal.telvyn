@@ -311,8 +311,101 @@ to it. Order per environment (CI, verify, any future environment):
 No new credential or environment variable: governance actions run on the existing `telvyn_finance` pool
 (`FINANCE_DATABASE_URL`; still three pools, OPS-POOL-001). Governance keys for real people are provisioned
 only through `scripts/db/fin-gov-bootstrap.sql` (`RUNBOOK.md`) — **not authorized for production users in
-13-3B**. Process isolation (TB-RR-1, `docs/design/TB-RR-1-process-isolation.md`) is PROPOSED, not
-implemented, and mandatory before commercial activation.
+13-3B**. Process isolation (TB-RR-1) is implemented by ADR-0025 — see the next section.
+
+## Process isolation topology (TB-RR-1, ADR-0025) — IMPLEMENTED + VERIFIED on branch (not deployed)
+
+Three processes from one image (`apps/api/Dockerfile`), each with only its own secrets:
+
+| Process | Command | DB identity | Secrets (`<NAME>_FILE` under `/run/secrets`) | Network(s) | Pool default (size / timeout s) |
+|---|---|---|---|---|---|
+| api | `node -r @swc-node/register src/main.ts` | `telvyn_app` | `DATABASE_URL`, `REDIS_URL`, `JWT_ACCESS_SECRET`, `APP_ENCRYPTION_KEY`, `API_CALLER_SIGNING_KEY` | `edge` (published 127.0.0.1:3311), `internal-authn`, `internal-finance`, `db-api` | 10 / 5 |
+| authn | `node -r @swc-node/register src/authn/main.ts` | `telvyn_authn` | `AUTHN_DATABASE_URL`, `MFA_ENCRYPTION_KEY`, `ATTESTATION_SIGNING_KEY`, (`MFA_LEGACY_DECRYPTION_KEY` only during the migration window); public: `API_CALLER_PUBLIC_KEY` | `internal-authn`, `db-authn` | 4 / 5 |
+| finance | `node -r @swc-node/register src/finance/main.ts` | `telvyn_finance` | `FINANCE_DATABASE_URL`; public: `ATTESTATION_PUBLIC_KEY(S)`, `API_CALLER_PUBLIC_KEY` | `internal-finance`, `db-finance` | 6 / 5 |
+
+- **Boot refusal.** Each process refuses to start on a missing secret, on `<NAME>` and `<NAME>_FILE`
+  together, and on ANY secret of another process or a non-runtime credential (`MIGRATOR_DATABASE_URL`,
+  `E2E_FIXTURE_DATABASE_URL`). Errors name the variable, never the value. No entry point auto-loads a
+  shared `.env` (`TELVYN_ENV_FILE` is an explicit development opt-in, refused in production).
+- **Container hardening (`docker-compose.isolation.yml`).** `user: node` (non-root), `read_only: true` root
+  filesystem with a small `tmpfs` `/tmp`, `cap_drop: [ALL]`, `security_opt: no-new-privileges`, no Docker
+  socket, no host mount except each service's own secret files; `authn` and `finance` share no network.
+  The image keeps application code and dependencies owned by root (the `node` runtime user cannot modify
+  them even where a read-only root filesystem is not enforced). **Egress is not restricted** in this local
+  topology (`db-*` are ordinary bridge networks so an external data plane is reachable); a production
+  deployment needs an egress policy limiting `authn` and `finance` to their database endpoint.
+- **Health.** `GET /healthz` (liveness, no dependency) and `GET /readyz` (a `SELECT 1` on the service's OWN
+  database identity) on each internal service; the api keeps its existing health route. Graceful shutdown:
+  Nest shutdown hooks close the HTTP server and the Prisma pool on SIGTERM.
+- **Local run.** `node scripts/dev/isolation-secrets.mjs` (generates the Ed25519 pairs and the TOTP key into
+  git-ignored `.secrets/isolation/`, mode 0600, never printed, never a DB credential); the owner writes the
+  four connection-string files for a NON-protected data plane; then
+  `docker compose -p telvyn-isolation -f docker-compose.isolation.yml up --build`.
+
+### Host-administrator trust boundary
+
+Isolation holds against compromise of ONE runtime process. Whoever administers the host, the container
+runtime / orchestrator, or the secret store can read every service's secret files and process memory and
+is inside the trust boundary; so is anyone holding two of the three service identities. This is stated in
+ADR-0025 I11 and not claimed otherwise.
+
+### Credential and key rotation
+
+All rotations are performed by the owner, one service at a time; no step prints a secret.
+
+1. **Database passwords** (`telvyn_app` / `telvyn_authn` / `telvyn_finance`): `ALTER ROLE … PASSWORD` as the
+   owner, write the new connection-string file for THAT service only, restart that service; the others are
+   unaffected. Existing sessions of the old password end at restart.
+2. **Caller-assertion key** (api → authn/finance): generate a new Ed25519 pair; install the new PUBLIC key on
+   authn and finance, then the new PRIVATE key on the api, restart in that order (assertions live ≤ 30 s, so
+   the overlap is one restart). A key mismatch fails closed (503), never open.
+3. **Attestation key** (authn → finance): finance accepts a `kid`-indexed list (`ATTESTATION_PUBLIC_KEYS`):
+   add the new public key with a new `kid` to finance, restart finance; switch authn to the new private key
+   and `kid`, restart authn; after 300 s (the attestation lifetime) remove the old public key from finance.
+4. **TOTP key** (`MFA_ENCRYPTION_KEY`): put the current key into `MFA_LEGACY_DECRYPTION_KEY` and a new key into
+   `MFA_ENCRYPTION_KEY` on authn only; secrets are re-encrypted on each user's next successful proof; remove
+   the legacy key when no `mfaSecretEnc` remains outside the current envelope (count by the owner).
+5. **Before commercial activation:** every legacy (`APP_ENCRYPTION_KEY`-encrypted) TOTP ciphertext is
+   re-encrypted and `MFA_LEGACY_DECRYPTION_KEY` removed; `APP_ENCRYPTION_KEY` then protects telecom
+   credentials only.
+
+### Connection budget (OPS-POOL-001)
+
+Every pool is bounded (`DB_POOL_SIZE` 1..50, `DB_POOL_TIMEOUT_SECONDS` 1..30 → Prisma `connection_limit` /
+`pool_timeout`); pool exhaustion answers 503, never an unbounded queue. The budget a deployment must
+satisfy:
+
+```
+Σ_replicas(api_pool + authn_pool + finance_pool)   -- in-process workers (fraud sweeper) use the api pool
+  + migration (1 during deploy windows)
+  + monitoring / readiness (≤ 2)
+  + administrative sessions (≤ 3, owner)
+  + superuser_reserved_connections (3 by default)
+  ≤ max_connections
+```
+
+With the defaults and one replica each: 10 + 4 + 6 + 1 + 2 + 3 + 3 = **29 ≤ 100** (`max_connections` of the
+verification instance). These defaults are development values; **production sizing needs measured
+workload evidence and is not set here.** Per-role `CONNECTION LIMIT` on the three runtime roles is a
+production prerequisite (roles currently have none). OPS-READ-001/002 and GOV-RATE-001 remain open.
+
+### Verification-harness fix (QA-LEASE-001)
+
+Root cause demonstrated: the E2E run lease and the per-worker fence each hold a session-scoped advisory
+lock on a Prisma client pinned to ONE connection (`connection_limit=1`). Prisma's
+`max_idle_connection_lifetime` (default 300 s) retires that connection even while it is in use for
+health probes, and the replacement backend does not hold the lock — so "lock not held by this run" after
+~5 minutes was a TRUE loss, not a false detection (probe: backend PID changed at t = 301 s with
+`held = false`; with the lifetime raised the same session held the lock past 380 s). Fix:
+`test/e2e-run-lease.ts` `pinnedSessionUrl()` sets `max_idle_connection_lifetime=86400` (and the
+`application_name`) on the lease and fence clients only. The lease protection itself is unchanged.
+
+**QA-LEASE-001 stays OPEN (narrowed).** After this fix, full runs 3 and 4 completed in one uninterrupted
+run each, but runs 1 and 2 (same day, before the stall diagnostics) still aborted fail-closed with
+"heartbeat stalled" (no successful lease check for > 3 s); one of them also showed a 30 s timeout in the
+governance HTTP-surface test. The cause is NOT demonstrated. `watch()` now reports whether a check was in
+flight and the maximum timer lag, so the next occurrence distinguishes a blocked event loop from a slow
+lease query. Guarded batches remain the fallback evidence and are never reported as a full pass.
 
 ## To fill in as they land
 

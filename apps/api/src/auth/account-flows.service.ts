@@ -5,6 +5,7 @@ import { loadEnv } from "@/config/env";
 import { randomToken, sha256 } from "@/common/crypto.util";
 import type { RequestContext } from "@/common/request-context";
 import { SecurityEventsService } from "./security-events.service";
+import { GENERAL_USER_SELECT, USER_ID_ONLY } from "./user-columns";
 
 const RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -32,7 +33,7 @@ export class AccountFlowsService {
 
   /** Always resolves (202) — no account enumeration. */
   async requestPasswordReset(email: string, ctx: RequestContext): Promise<void> {
-    const user = await this.prisma.user.findUnique({ where: { email } });
+    const user = await this.prisma.user.findUnique({ where: { email }, select: GENERAL_USER_SELECT });
     if (!user || user.deletedAt || user.status === "DISABLED") return;
 
     const token = randomToken();
@@ -76,6 +77,7 @@ export class AccountFlowsService {
       this.prisma.user.update({
         where: { id: record.userId },
         data: { passwordHash, failedLogins: 0, lockedUntil: null },
+        select: USER_ID_ONLY,
       }),
       this.prisma.session.updateMany({
         where: { userId: record.userId, revokedAt: null },
@@ -86,7 +88,7 @@ export class AccountFlowsService {
   }
 
   async requestEmailVerification(userId: string, ctx: RequestContext): Promise<void> {
-    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: GENERAL_USER_SELECT });
     if (user.emailVerifiedAt) return;
 
     const token = randomToken();
@@ -123,7 +125,7 @@ export class AccountFlowsService {
     }
     await this.prisma.$transaction([
       this.prisma.emailToken.update({ where: { id: record.id }, data: { usedAt: now } }),
-      this.prisma.user.update({ where: { id: record.userId }, data: { emailVerifiedAt: now } }),
+      this.prisma.user.update({ where: { id: record.userId }, data: { emailVerifiedAt: now }, select: USER_ID_ONLY }),
     ]);
     await this.events.record("auth.email_verified", ctx, record.userId);
   }

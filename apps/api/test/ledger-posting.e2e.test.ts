@@ -31,7 +31,7 @@ import {
 
 const fix = fixturePrisma;
 const app = new PrismaService(); // telvyn_app — negative probes only
-const finance = new FinancePrismaService(); // telvyn_finance — negative probes only
+const finance = new FinancePrismaService(process.env.FINANCE_DATABASE_URL as string); // telvyn_finance — negative probes only
 // The adapter runs on the owner fixture transaction (postInTransaction); `svc.post`
 // on the finance identity is exercised only for its refusal.
 const svc = new LedgerPostingService(fix as unknown as FinancePrismaService);

@@ -2,7 +2,8 @@ import { Inject, Injectable, InternalServerErrorException, Logger, Optional } fr
 import type { BillingAccountStatus, BillingMode, Currency } from "@prisma/client";
 import type { RequestContext } from "@/common/request-context";
 import type { TenantContext } from "@/authz/tenant-context";
-import { StepUpError, StepUpService } from "@/auth/step-up.service";
+import { StepUpError } from "@/common/step-up";
+import { StepUpConsumer } from "@/finance/step-up-consumer";
 import { assertLiveTransaction, isTrackedTransaction, type TrackedTx } from "@/infra/tracked-transaction";
 import { FinancialAuditDenialRecorder, FinancialAuditWriter } from "./financial-audit.writer";
 import { isValidIdempotencyKey } from "./billing-account-provisioning.contract";
@@ -33,6 +34,11 @@ export interface LedgerContextRequest {
   operation: string;
   billingAccountId: string;
   stepUpGrantId: string;
+  /**
+   * ADR-0025 I4: the operation digest the calling operation RECOMPUTED from the
+   * request it executes; the grant is consumed only when it was issued for it.
+   */
+  operationDigest: string;
   idempotencyKey: string;
 }
 
@@ -106,7 +112,7 @@ export class FinancialAuthorizationService {
   private readonly catalog: ReadonlyMap<string, FinancialOperationDescriptor>;
 
   constructor(
-    private readonly stepUp: StepUpService,
+    private readonly stepUp: StepUpConsumer,
     private readonly writer: FinancialAuditWriter,
     private readonly denials: FinancialAuditDenialRecorder,
     @Optional() @Inject(FINANCIAL_OPERATION_CATALOG) catalog?: ReadonlyMap<string, FinancialOperationDescriptor>,
@@ -156,6 +162,7 @@ export class FinancialAuthorizationService {
     if (
       typeof request.billingAccountId !== "string" || !UUID_RE.test(request.billingAccountId) ||
       typeof request.stepUpGrantId !== "string" || !UUID_RE.test(request.stepUpGrantId) ||
+      typeof request.operationDigest !== "string" || !/^[0-9a-f]{64}$/.test(request.operationDigest) ||
       !isValidIdempotencyKey(request.idempotencyKey) ||
       typeof caller.sessionId !== "string" || !UUID_RE.test(caller.sessionId)
     ) {
@@ -170,7 +177,13 @@ export class FinancialAuthorizationService {
 
     await this.stepUp.consume(
       request.stepUpGrantId,
-      { userId: ctx.userId, sessionId: caller.sessionId, tenantId: ctx.tenantId, purpose: descriptor.operation },
+      {
+        userId: ctx.userId,
+        sessionId: caller.sessionId,
+        tenantId: ctx.tenantId,
+        purpose: descriptor.operation,
+        operationDigest: request.operationDigest,
+      },
       tx,
     );
 

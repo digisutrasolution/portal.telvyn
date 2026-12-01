@@ -563,4 +563,50 @@ $$;
 
 \echo 'PRIV_CHECK_GOVERNANCE_OK: runtime role denied every governance write, definer and SET ROLE path.'
 
+-- ---- Process isolation (TB-RR-1, ADR-0025 I4/I8) ---------------------------
+-- The general runtime can neither read nor write the step-up operation digest,
+-- nor call into the trust identities. Every probe MUST fail with 42501.
+DO $$
+DECLARE
+  stmt text;
+  denied text[] := ARRAY[
+    'SELECT "operationDigest" FROM "StepUpGrant" LIMIT 1',
+    'SELECT count(*) FROM "StepUpGrant" WHERE "operationDigest" IS NOT NULL',
+    'INSERT INTO "StepUpGrant"("userId","sessionId","tenantId","purpose","expiresAt","operationDigest") VALUES (uuidv7(),uuidv7(),uuidv7(),''billing_account.provision'',now(),repeat(''a'',64))',
+    'UPDATE "StepUpGrant" SET "operationDigest" = repeat(''b'',64) WHERE false',
+    'SET ROLE telvyn_authn',
+    'SET ROLE telvyn_finance',
+    -- 20261201090200: the TOTP material is unreadable to the general runtime.
+    'SELECT "mfaSecretEnc" FROM "User" LIMIT 1',
+    'SELECT "mfaLastTotpStep" FROM "User" LIMIT 1',
+    'SELECT * FROM "User" LIMIT 1',
+    'SELECT count(*) FROM "User" WHERE "mfaSecretEnc" IS NOT NULL',
+    'UPDATE "User" SET "email" = "email" WHERE false RETURNING "mfaSecretEnc"',
+    -- 20261201090300: no UPDATE of the MFA columns (closes the AZ010 equality oracle).
+    'UPDATE "User" SET "mfaLastTotpStep" = 0 WHERE false',
+    'UPDATE "User" SET "mfaSecretEnc" = NULL WHERE false',
+    'UPDATE "User" SET "mfaEnabled" = false WHERE false'
+  ];
+BEGIN
+  -- pg_attribute, not information_schema.columns: the latter hides columns the
+  -- current role holds no privilege on, which is exactly telvyn_app's position.
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute
+                  WHERE attrelid = 'public."StepUpGrant"'::regclass AND attname = 'operationDigest' AND NOT attisdropped) THEN
+    RAISE EXCEPTION 'PRIV_FAIL: StepUpGrant.operationDigest missing (process-isolation migration not applied)';
+  END IF;
+  FOREACH stmt IN ARRAY denied LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on process-isolation surface: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: process-isolation op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+END
+$$;
+
+\echo 'PRIV_CHECK_PROCESS_ISOLATION_OK: runtime role denied the step-up operation digest and the trust identities.'
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

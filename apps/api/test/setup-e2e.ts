@@ -15,6 +15,13 @@ import { afterAll, beforeAll } from "vitest";
 import "./e2e-guard";
 import { startWorkerFence } from "./e2e-worker-fence";
 
+// TB-RR-1 (ADR-0025): `createApp()` in this lane starts the authentication and
+// financial services IN-PROCESS (own configs, runtime-generated keys, their own
+// AUTHN_DATABASE_URL / FINANCE_DATABASE_URL identities, real HTTP + caller
+// assertions). Honoured only under NODE_ENV=test (set by e2e-guard); the spawned
+// processes of process-isolation.e2e never inherit it.
+process.env.TELVYN_INPROCESS_SERVICES ??= "1";
+
 let fence: { stop(): Promise<void> } | undefined;
 beforeAll(async () => {
   fence = await startWorkerFence();

@@ -35,7 +35,7 @@ import {
 } from "../src/billing/financial-audit.writer";
 
 const fix = fixturePrisma;
-const prisma = new FinancePrismaService(); // financial identity (telvyn_finance)
+const prisma = new FinancePrismaService(process.env.FINANCE_DATABASE_URL as string); // financial identity (telvyn_finance)
 const runtime = new PrismaService(); // general runtime role (telvyn_app): no audit privilege
 const OP = "test_only.audit_probe";
 const writer = new FinancialAuditWriter(new Set([OP]));

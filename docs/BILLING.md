@@ -229,7 +229,10 @@ keys confer nothing. Governance keys (`billing.governance.*`) are owner-provisio
 **Still inert:** no financial permission is assigned to a real user, the production posting catalogue is
 empty, no money moves. This is permission-assignment maker-checker only; maker-checker for money-moving
 operations and the dual-control thresholds remain open owner values (BA-08 / BA-11, 13-3C). TB-RR-1 process
-isolation is mandatory before commercial activation; Commercial Beta is NOT READY. Next: 13-3C counterparty
+isolation is implemented (ADR-0025, 2026-12-01; not deployed): every financial write now executes in the
+separate financial service and needs an authn-signed step-up attestation bound to the exact request; the
+public step-up body carries `operation` and the seven financial write bodies carry `stepUpAttestation`.
+Commercial Beta is NOT READY. Next: 13-3C counterparty
 treatment + first catalogued operation (proposed `prepaid.funding.manual`) — **not authorized**.
 
 ## Principles — PLANNED (locked by constitution)

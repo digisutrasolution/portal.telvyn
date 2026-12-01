@@ -326,6 +326,8 @@ paths:
                 required: [otpauthUri]
                 properties:
                   otpauthUri: { type: string }
+        "409": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/auth/mfa/enable:
     post:
       tags: [auth]
@@ -1865,6 +1867,14 @@ paths:
         purpose. Lifetime 300 s; consumed atomically, once, inside the protected
         operation's transaction. Rate limited per user. Failures return a generic
         403 and are recorded as security events.
+        TB-RR-1 (ADR-0025 I4): the request carries the immutable `operation`
+        details of the ONE protected request the grant is for; the grant is bound
+        to their digest (SHA-256 of the canonical {purpose, details}) and the
+        response carries a short-lived `attestation` signed by the authentication
+        service. Present both `stepUpGrantId` and `stepUpAttestation` on that
+        request; any other request (different details) is refused with 403.
+        Details that do not match the purpose are refused with 403 before the
+        code is checked. 503 when the authentication service is unavailable.
       operationId: stepUpIssue
       requestBody:
         required: true
@@ -1881,6 +1891,7 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/billing-accounts:
     get:
       tags: [billing]
@@ -2456,7 +2467,7 @@ components:
     StepUpIssueRequest:
       type: object
       additionalProperties: false
-      required: [purpose, code]
+      required: [purpose, operation, code]
       properties:
         purpose:
           type: string
@@ -2468,18 +2479,44 @@ components:
             - financial_permission.reject
             - financial_permission.cancel
             - financial_permission.revoke
+        operation:
+          type: object
+          additionalProperties: true
+          description: >-
+            The immutable details of the ONE protected request (ADR-0025 I4),
+            validated strictly per purpose (unknown or missing fields are
+            refused). billing_account.provision: {targetTenantId, currency,
+            label, isDefault, idempotencyKey}; billing_account.transition:
+            {billingAccountId, toStatus, reasonCode, idempotencyKey};
+            financial_permission.request: {subjectMembershipId, permissionKey,
+            reasonCode, justification, idempotencyKey};
+            financial_permission.approve: {requestId, expectedDetailsHash};
+            financial_permission.reject: {requestId, reasonCode};
+            financial_permission.cancel: {requestId};
+            financial_permission.revoke: {assignmentId, reasonCode}.
+            `idempotencyKey` is the Idempotency-Key header value of the
+            billing-account requests and the body field of the governance request.
         code: { type: string, pattern: "^[0-9]{6}$", description: "Current TOTP code (recovery codes are not accepted)" }
     StepUpGrant:
       type: object
-      required: [grantId, purpose, expiresAt]
+      required: [grantId, purpose, expiresAt, attestation]
       properties:
         grantId: { type: string, format: uuid }
         purpose: { type: string }
         expiresAt: { type: string, format: date-time }
+        attestation:
+          type: string
+          maxLength: 4096
+          pattern: "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+          description: >-
+            Compact EdDSA JWS (typ telvyn-stepup+jws) signed by the
+            authentication service, binding user, session, tenant, purpose,
+            operation digest and grant id; expires with the grant. Opaque to
+            clients: present it unchanged as `stepUpAttestation`.
     ProvisionBillingAccountRequest:
       type: object
       additionalProperties: false
-      required: [targetTenantId, currency, label, stepUpGrantId]
+      required: [targetTenantId, currency, label, stepUpGrantId, stepUpAttestation]
       properties:
         targetTenantId: { type: string, format: uuid, description: "An ACTIVE CUSTOMER or RESELLER tenant" }
         currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
@@ -2487,6 +2524,7 @@ components:
         isDefault: { type: boolean, default: false }
         mode: { type: string, enum: [PREPAID], default: PREPAID }
         stepUpGrantId: { type: string, format: uuid }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
     ProvisionedBillingAccount:
       type: object
       required: [id, tenantId, accountNumber, label, currency, mode, status, isDefault, ledgerAccountId, createdAt, replayed]
@@ -2505,13 +2543,14 @@ components:
     TransitionBillingAccountRequest:
       type: object
       additionalProperties: false
-      required: [toStatus, reasonCode, stepUpGrantId]
+      required: [toStatus, reasonCode, stepUpGrantId, stepUpAttestation]
       properties:
         toStatus: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] }
         reasonCode:
           type: string
           enum: [CUSTOMER_REQUEST, NON_PAYMENT, FRAUD_SUSPECTED, COMPLIANCE_HOLD, OPERATIONAL_HOLD, CONTRACT_ENDED, ISSUE_RESOLVED, ERROR_CORRECTION]
         stepUpGrantId: { type: string, format: uuid }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
     BillingAccountTransition:
       type: object
       required: [transitionId, billingAccountId, tenantId, accountNumber, fromStatus, toStatus, reasonCode, transitionedAt, replayed]
@@ -2610,7 +2649,7 @@ components:
     CreateFinancialPermissionRequest:
       type: object
       additionalProperties: false
-      required: [subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey, stepUpGrantId]
+      required: [subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey, stepUpGrantId, stepUpAttestation]
       properties:
         subjectMembershipId: { type: string, format: uuid, description: "The membership that would receive the permission (never the requester's own)" }
         permissionKey: { type: string, maxLength: 128, pattern: "^billing\\.[a-z_]+(\\.[a-z_]+)+$", description: "A GOVERNED key of the policy catalogue" }
@@ -2618,33 +2657,38 @@ components:
         justification: { type: string, minLength: 10, maxLength: 1000, description: "Trimmed; no control characters" }
         idempotencyKey: { type: string, pattern: "^[A-Za-z0-9._:-]{16,128}$", description: "Per requester; an identical retry replays the original request" }
         stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.request" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
     ApproveFinancialPermissionRequest:
       type: object
       additionalProperties: false
-      required: [expectedDetailsHash, stepUpGrantId]
+      required: [expectedDetailsHash, stepUpGrantId, stepUpAttestation]
       properties:
         expectedDetailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$", description: "The detailsHash of the request the checker reviewed" }
         stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.approve" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
     RejectFinancialPermissionRequest:
       type: object
       additionalProperties: false
-      required: [reasonCode, stepUpGrantId]
+      required: [reasonCode, stepUpGrantId, stepUpAttestation]
       properties:
         reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
         stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.reject" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
     CancelFinancialPermissionRequest:
       type: object
       additionalProperties: false
-      required: [stepUpGrantId]
+      required: [stepUpGrantId, stepUpAttestation]
       properties:
         stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.cancel" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
     RevokeFinancialPermissionAssignment:
       type: object
       additionalProperties: false
-      required: [reasonCode, stepUpGrantId]
+      required: [reasonCode, stepUpGrantId, stepUpAttestation]
       properties:
         reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
         stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose financial_permission.revoke" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
     FinancialPermissionRequestCreated:
       type: object
       required: [id, status, detailsHash, expiresAt, replayed]

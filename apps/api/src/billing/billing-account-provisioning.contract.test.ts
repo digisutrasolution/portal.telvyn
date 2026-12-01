@@ -16,6 +16,7 @@ import {
   PROVISIONING_FINGERPRINT_PATTERN,
 } from "./billing-account-provisioning.contract";
 
+const ATT = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"; // shape only (not a valid signature): the DTO checks the compact-JWS form
 const U = "0190a1b2-c3d4-7e5f-8a9b-0000000000a1";
 const P = "0190a1b2-c3d4-7e5f-8a9b-0000000000a2";
 const T = "0190a1b2-c3d4-7e5f-8a9b-0000000000a3";
@@ -86,11 +87,11 @@ describe("request fingerprint (O5)", () => {
 });
 
 describe("request DTO", () => {
-  const ok = { targetTenantId: T, currency: "USD", label: "  Main  ", stepUpGrantId: G };
+  const ok = { targetTenantId: T, currency: "USD", label: "  Main  ", stepUpGrantId: G, stepUpAttestation: ATT };
 
   it("trims the label and defaults isDefault=false, mode=PREPAID", () => {
     const v = ProvisionBillingAccountDto.parse(ok);
-    expect(v).toEqual({ targetTenantId: T, currency: "USD", label: "Main", isDefault: false, mode: "PREPAID", stepUpGrantId: G });
+    expect(v).toEqual({ targetTenantId: T, currency: "USD", label: "Main", isDefault: false, mode: "PREPAID", stepUpGrantId: G, stepUpAttestation: ATT });
   });
 
   it("refuses POSTPAID, unknown fields, client-chosen numbers/balances and malformed values", () => {
@@ -105,6 +106,8 @@ describe("request DTO", () => {
       { ...ok, currency: "XXX" },
       { ...ok, targetTenantId: "nope" },
       { ...ok, stepUpGrantId: undefined },
+      { ...ok, stepUpAttestation: undefined },
+      { ...ok, stepUpAttestation: "not-a-jws" },
     ]) {
       expect(ProvisionBillingAccountDto.safeParse(bad).success).toBe(false);
     }

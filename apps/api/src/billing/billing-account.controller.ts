@@ -1,22 +1,22 @@
 import { Body, Controller, Headers, Post, Req, Res, UseGuards } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { requestContext } from "@/common/request-context";
 import { ZodPipe } from "@/common/zod.pipe";
 import { Auth, JwtAuthGuard } from "@/auth/jwt-auth.guard";
 import type { AccessClaims } from "@/auth/token.service";
 import { TenantGuard } from "@/authz/tenant.guard";
 import { CurrentTenant } from "@/authz/authz.decorators";
 import type { TenantContext } from "@/authz/tenant-context";
-import { BillingAccountProvisioningService } from "./billing-account-provisioning.service";
+import type { ProvisionedBillingAccount } from "./billing-account-provisioning.service";
+import { FinanceClient, assertedActor, sanitizeCorrelationId } from "./finance.client";
 import { ProvisionBillingAccountDto, type ProvisionBillingAccountInput } from "./billing-account-provisioning.contract";
-
-const CORRELATION_ID = /^[A-Za-z0-9\-_.:]{1,128}$/;
 
 /**
  * Platform billing-account provisioning API (Phase 13-2B S5).
  *
- * Authorization is deny-by-default and enforced INSIDE
- * BillingAccountProvisioningService (platform tenant + explicit, MFA-effective
+ * Executed by the financial service (ADR-0025 I7): this controller forwards the
+ * authenticated actor, the strict body (including the step-up attestation) and
+ * the raw Idempotency-Key. Authorization is deny-by-default and enforced INSIDE
+ * BillingAccountProvisioningService in `finance` (platform tenant + explicit, MFA-effective
  * `billing.account.provision` + a fresh single-use step-up grant) and again by
  * the database function billing.billing_account_provision — not by the generic
  * PermissionGuard/PlatformGuard — so that every refused attempt by an
@@ -30,7 +30,7 @@ const CORRELATION_ID = /^[A-Za-z0-9\-_.:]{1,128}$/;
 @Controller("v1/platform/billing-accounts")
 @UseGuards(JwtAuthGuard, TenantGuard)
 export class BillingAccountController {
-  constructor(private readonly provisioning: BillingAccountProvisioningService) {}
+  constructor(private readonly finance: FinanceClient) {}
 
   @Post()
   async provision(
@@ -42,17 +42,18 @@ export class BillingAccountController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const account = await this.provisioning.provision(
+    const out = await this.finance.execute<ProvisionedBillingAccount>(
+      "billing_account.provision",
       {
-        ctx,
-        sessionId: auth.sid,
-        req: requestContext(req),
-        correlationId: correlationId && CORRELATION_ID.test(correlationId) ? correlationId : null,
+        actor: assertedActor(auth, ctx),
+        request: body,
+        idempotencyKey: idempotencyKey ?? null,
+        correlationId: sanitizeCorrelationId(correlationId),
       },
-      body,
-      idempotencyKey,
+      ctx,
+      req,
     );
-    res.status(account.replayed ? 200 : 201);
-    return account;
+    res.status(out.status);
+    return out.result;
   }
 }

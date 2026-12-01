@@ -35,6 +35,7 @@ import { TokenService } from "../src/auth/token.service";
 import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
 import { grantFixtureAssignments, grantRoleOnly, revokeFixtureAssignments } from "./financial-permission-fixture";
+import { bindStepUp } from "./step-up-attestation-fixture";
 
 const fix = fixturePrisma;
 const app = new PrismaClient(); // DATABASE_URL → telvyn_app
@@ -175,14 +176,18 @@ async function grant(a: Member, purpose: string, o: { sessionId?: string; tenant
   return r[0].id;
 }
 
-/** A step-up grant from the REAL endpoint (TOTP, replay guard: strictly increasing steps; at most 3 per member). */
-async function httpGrant(a: Member, purpose: string): Promise<string> {
+/**
+ * A step-up grant + attestation from the REAL endpoint (TOTP, replay guard: strictly increasing steps; at most 3
+ * per member), bound to exactly `operation` (ADR-0025 I4).
+ */
+async function httpGrant(a: Member, purpose: string, operation: Record<string, unknown>): Promise<{ grantId: string; attestation: string }> {
   if (a.totp > 1) throw new Error("httpGrant: at most three TOTP steps per member in one window");
   const code = authenticator.clone({ epoch: Date.now() + a.totp++ * 30_000 }).generate(a.secret);
-  const res = await request(http).post("/v1/auth/step-up").set("Authorization", `Bearer ${a.token}`).send({ purpose, code });
+  const res = await request(http).post("/v1/auth/step-up").set("Authorization", `Bearer ${a.token}`).send({ purpose, operation, code });
   expect(res.status, JSON.stringify(res.body)).toBe(201);
   expect(res.body.purpose).toBe(purpose);
-  return res.body.grantId as string;
+  expect(res.body.attestation).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  return { grantId: res.body.grantId as string, attestation: res.body.attestation as string };
 }
 
 const consumedAt = async (id: string) =>
@@ -297,7 +302,33 @@ const dbCanRead = (m: Member) =>
 // ---------------------------------------------------------------- HTTP helpers
 const H = (m: Member) => ({ Authorization: `Bearer ${m.token}` });
 const httpGet = (m: Member, path: string) => request(http).get(path).set(H(m));
-const httpPost = (m: Member, path: string, body: Record<string, unknown>) => request(http).post(path).set(H(m)).send(body);
+/** The step-up purpose + operation details of a governance POST (ADR-0025 I4), derived from its path and body. */
+function governanceOperation(path: string, body: Record<string, unknown>): { purpose: string; details: Record<string, unknown> } {
+  if (path === REQ_URL) {
+    const { subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey } = body;
+    return { purpose: P_REQ, details: { subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey } };
+  }
+  const m = /\/([^/]+)\/(approve|reject|cancel|revoke)$/.exec(path);
+  if (!m) throw new Error(`governanceOperation: unexpected path ${path}`);
+  const [, id, action] = m;
+  if (action === "approve") return { purpose: P_APPROVE, details: { requestId: id, expectedDetailsHash: body.expectedDetailsHash } };
+  if (action === "reject") return { purpose: P_REJECT, details: { requestId: id, reasonCode: body.reasonCode } };
+  if (action === "cancel") return { purpose: P_CANCEL, details: { requestId: id } };
+  return { purpose: P_REVOKE, details: { assignmentId: id, reasonCode: body.reasonCode } };
+}
+/**
+ * POST a governance action. Unless the test supplies its own `stepUpAttestation`, the presented grant is bound to
+ * this exact operation and the authn attestation is attached (test/step-up-attestation-fixture.ts).
+ */
+async function httpPost(m: Member, path: string, body: Record<string, unknown>) {
+  let sent = body;
+  if (!("stepUpAttestation" in body)) {
+    const op = governanceOperation(path, body);
+    const attestation = await bindStepUp(fix, m, op.purpose, body.stepUpGrantId, op.details);
+    if (attestation) sent = { ...body, stepUpAttestation: attestation };
+  }
+  return request(http).post(path).set(H(m)).send(sent);
+}
 const createBody = (subjectMembershipId: string, permissionKey: string, stepUpGrantId: string, over: Record<string, unknown> = {}) => ({
   subjectMembershipId,
   permissionKey,
@@ -337,8 +368,10 @@ describe("maker-checker workflow (ADR-0024 G5/G7)", () => {
     expect((await platformRead(subject)).status).toBe(403);
     expect(await dbCanRead(subject)).toBe("RD001");
 
-    const g1 = await httpGrant(maker, P_REQ);
-    const created = await httpPost(maker, REQ_URL, createBody(subject.membershipId, READ, g1));
+    const draft = createBody(subject.membershipId, READ, "");
+    const s1 = await httpGrant(maker, P_REQ, governanceOperation(REQ_URL, draft).details);
+    const g1 = s1.grantId;
+    const created = await httpPost(maker, REQ_URL, { ...draft, stepUpGrantId: g1, stepUpAttestation: s1.attestation });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     expect(created.body).toMatchObject({ status: "PENDING", replayed: false });
     expect(created.body.detailsHash).toMatch(/^v1:[0-9a-f]{64}$/);
@@ -347,8 +380,13 @@ describe("maker-checker workflow (ADR-0024 G5/G7)", () => {
     expect(ttlH).toBeLessThanOrEqual(24.01);
     expect(JSON.stringify(created.body)).not.toMatch(/stepUp|idempotency/i);
 
-    const g2 = await httpGrant(checker, P_APPROVE);
-    const approved = await httpPost(checker, `${REQ_URL}/${created.body.id}/approve`, { expectedDetailsHash: created.body.detailsHash, stepUpGrantId: g2 });
+    const s2 = await httpGrant(checker, P_APPROVE, { requestId: created.body.id, expectedDetailsHash: created.body.detailsHash });
+    const g2 = s2.grantId;
+    const approved = await httpPost(checker, `${REQ_URL}/${created.body.id}/approve`, {
+      expectedDetailsHash: created.body.detailsHash,
+      stepUpGrantId: g2,
+      stepUpAttestation: s2.attestation,
+    });
     expect(approved.status, JSON.stringify(approved.body)).toBe(200);
     expect(approved.body).toMatchObject({ id: created.body.id, status: "APPROVED" });
     const assignmentId = approved.body.assignmentId as string;
@@ -612,7 +650,7 @@ describe("step-up grants (FG003)", () => {
     expect((await dbCreate(maker, (await member()).membershipId, READ, { consume: false })).code).toBe("FG003");
   });
 
-  it("[11b] an expired grant is refused over HTTP (StepUpService.consume) and its consumption rolls back", async () => {
+  it("[11b] an expired grant is refused over HTTP (StepUpConsumer.consume in the financial service) and its consumption rolls back", async () => {
     const maker = await governor(G_REQ);
     const g = await grant(maker, P_REQ, { lifetimeSeconds: 1 });
     await sleep(1_500);
@@ -627,7 +665,7 @@ describe("step-up grants (FG003)", () => {
     const maker = await governor(G_REQ);
     const g = await grant(maker, P_REQ, { lifetimeSeconds: 1 });
     await sleep(1_500);
-    // The financial identity stamps consumedAt itself (bypassing StepUpService) — always rolled back.
+    // The financial identity stamps consumedAt itself (bypassing StepUpConsumer) — always rolled back.
     // The StepUpGrant expiry guard refuses the consumption before the definer runs.
     const r = await dbCreate(maker, (await member()).membershipId, READ, { grantId: g, rollback: true });
     expect(r.code).toBe("SG004");
@@ -649,7 +687,10 @@ describe("step-up grants (FG003)", () => {
     // HTTP: the session-B token presenting a session-A grant; a wrong-purpose grant.
     const tokenB = tokens.signAccess(maker.userId, sessionB.id, fx.P).accessToken;
     const gA = await grant(maker, P_REQ);
-    const resB = await request(http).post(REQ_URL).set("Authorization", `Bearer ${tokenB}`).send(createBody(subject.membershipId, READ, gA));
+    const bodyB = createBody(subject.membershipId, READ, gA);
+    // The attestation is for session B (the caller); the grant row is bound to session A → refused at consumption.
+    const attB = await bindStepUp(fix, { userId: maker.userId, sessionId: sessionB.id, tenantId: fx.P }, P_REQ, gA, governanceOperation(REQ_URL, bodyB).details);
+    const resB = await request(http).post(REQ_URL).set("Authorization", `Bearer ${tokenB}`).send({ ...bodyB, stepUpAttestation: attB });
     expect(resB.status).toBe(403);
     expect(resB.body.code).toBe("step_up_required");
     expect(await consumedAt(gA)).toBeNull();
@@ -1166,6 +1207,203 @@ describe("policy, idempotency and automatic revocation", () => {
     const d = await member({ keys: [G_READ] });
     await fix.membership.update({ where: { id: d.membershipId }, data: { deletedAt: new Date() } });
     expect((await assignmentsOf(d.membershipId))[0]).toMatchObject({ status: "REVOKED", revocationKind: "MEMBERSHIP_INACTIVE" });
+  });
+});
+
+// =================================================================== TB-RR-1 actor serialization
+// ADR-0025 / migration 20261201090100: fin_gov_actor_check serializes with every
+// revocation path of the ACTOR (user / membership / tenant advisory locks + FOR SHARE
+// on the actor's governance assignment, VOLATILE re-read). Each test proves the
+// ordering with DIRECT lock evidence (pg_blocking_pids names the other backend),
+// not with timing: before 20261201090100 none of these waits existed.
+function deferred<T = void>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+const backendPid = async (tx: Tx) => (await tx.$queryRawUnsafe<Array<{ pid: number }>>(`SELECT pg_backend_pid()::int AS pid`))[0].pid;
+/** A distinct backend blocked specifically BY `blockerPid` (bounded poll; throws when none appears). */
+async function waitForBlockedBy(blockerPid: number, timeoutMs = 8_000): Promise<{ pid: number; blockers: number[] }> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const rows = await fix.$queryRawUnsafe<Array<{ pid: number; blockers: string | null }>>(
+      `SELECT pid::int AS pid, array_to_string(pg_blocking_pids(pid), ',') AS blockers FROM pg_stat_activity WHERE pid <> pg_backend_pid()`,
+    );
+    const hit = rows
+      .map((r) => ({ pid: r.pid, blockers: (r.blockers ?? "").split(",").filter(Boolean).map(Number) }))
+      .find((r) => r.pid !== blockerPid && r.blockers.includes(blockerPid));
+    if (hit) return hit;
+    if (Date.now() >= deadline) throw new Error(`no backend observed blocked by pid ${blockerPid} within ${timeoutMs}ms`);
+    await sleep(50);
+  }
+}
+const suspendSql = `UPDATE "Membership" SET "status" = 'SUSPENDED', "updatedAt" = now() WHERE "id" = $1::uuid`;
+const activeOf = async (membershipId: string, key?: string) =>
+  (await assignmentsOf(membershipId)).filter((a) => a.status === "ACTIVE" && (key === undefined || a.permissionKey === key));
+
+describe("TB-RR-1 governance actor serialization (approval vs revocation of the checker)", () => {
+  it("[RACE-1] checker suspension uncommitted -> approval BLOCKS on it; suspension commits -> approval refused FG001, nothing granted", async () => {
+    const s = await member();
+    const p = await pending(s);
+    const checker = await governor(G_APPROVE);
+    const held = deferred<number>();
+    const release = deferred();
+    const suspension = app.$transaction(async (tx) => {
+      const n = await tx.$executeRawUnsafe(suspendSql, checker.membershipId);
+      held.resolve(await backendPid(tx));
+      await release.promise;
+      return n;
+    }, TX);
+    const suspPid = await held.promise;
+    let approveDone = false;
+    const approve = dbApprove(checker, p.id, p.hash).then((r) => ((approveDone = true), r));
+    const blocked = await waitForBlockedBy(suspPid);
+    expect(blocked.blockers).toContain(suspPid);
+    expect(approveDone).toBe(false);
+    release.resolve();
+    expect(await suspension).toBe(1);
+    expect((await approve).code).toBe("FG001");
+    expect((await requestRow(p.id)).status).toBe("PENDING");
+    expect(await activeOf(s.membershipId)).toHaveLength(0);
+    expect((await eventsOfRequest(p.id)).filter((e) => e.eventType === "REQUEST_APPROVED")).toHaveLength(0);
+  });
+
+  it("[RACE-2] approval uncommitted -> checker suspension BLOCKS on it; approval commits first, then the suspension revokes the checker", async () => {
+    const s = await member();
+    const p = await pending(s);
+    const checker = await governor(G_APPROVE);
+    const held = deferred<number>();
+    const release = deferred();
+    const approve = dbApprove(checker, p.id, p.hash, {
+      then: async (tx) => {
+        held.resolve(await backendPid(tx));
+        await release.promise;
+      },
+    });
+    const approvePid = await held.promise;
+    let suspDone = false;
+    const suspension = app.$executeRawUnsafe(suspendSql, checker.membershipId).then((n) => ((suspDone = true), n));
+    const blocked = await waitForBlockedBy(approvePid);
+    expect(blocked.blockers).toContain(approvePid);
+    expect(suspDone).toBe(false);
+    release.resolve();
+    expect((await approve).code).toBe("OK");
+    expect(await suspension).toBe(1);
+    // Totally ordered: the approval committed BEFORE the checker lost authority.
+    expect(await activeOf(s.membershipId, READ)).toHaveLength(1);
+    const checkerRows = await assignmentsOf(checker.membershipId);
+    expect(checkerRows.map((r) => [r.permissionKey, r.status, r.revocationKind])).toEqual([[G_APPROVE, "REVOKED", "MEMBERSHIP_INACTIVE"]]);
+    const approvedAt = (await eventsOfRequest(p.id)).find((e) => e.eventType === "REQUEST_APPROVED")!.createdAt;
+    const revokedAt = (await eventsOfAssignment(checkerRows[0].id)).find((e) => e.eventType === "ASSIGNMENT_REVOKED")!.createdAt;
+    expect(approvedAt.getTime()).toBeLessThanOrEqual(revokedAt.getTime());
+  });
+
+  it("[RACE-3] revocation of the checker's billing.governance.approve uncommitted -> approval BLOCKS (FOR SHARE); revocation commits -> FG002", async () => {
+    const s = await member();
+    const p = await pending(s);
+    const checker = await governor(G_APPROVE);
+    const revoker = await governor(G_REVOKE);
+    const [checkerAssignment] = await activeOf(checker.membershipId, G_APPROVE);
+    const held = deferred<number>();
+    const release = deferred();
+    const revoke = dbRevoke(revoker, checkerAssignment.id, {
+      then: async (tx) => {
+        held.resolve(await backendPid(tx));
+        await release.promise;
+      },
+    });
+    const revokePid = await held.promise;
+    let approveDone = false;
+    const approve = dbApprove(checker, p.id, p.hash).then((r) => ((approveDone = true), r));
+    const blocked = await waitForBlockedBy(revokePid);
+    expect(blocked.blockers).toContain(revokePid);
+    expect(approveDone).toBe(false);
+    release.resolve();
+    expect((await revoke).code).toBe("OK");
+    expect((await approve).code).toBe("FG002");
+    expect((await requestRow(p.id)).status).toBe("PENDING");
+    expect(await activeOf(s.membershipId)).toHaveLength(0);
+  });
+
+  it("[RACE-4] approval uncommitted -> revocation of the checker's authority BLOCKS on it; approval commits, then the revocation completes", async () => {
+    const s = await member();
+    const p = await pending(s);
+    const checker = await governor(G_APPROVE);
+    const revoker = await governor(G_REVOKE);
+    const [checkerAssignment] = await activeOf(checker.membershipId, G_APPROVE);
+    const held = deferred<number>();
+    const release = deferred();
+    const approve = dbApprove(checker, p.id, p.hash, {
+      then: async (tx) => {
+        held.resolve(await backendPid(tx));
+        await release.promise;
+      },
+    });
+    const approvePid = await held.promise;
+    let revokeDone = false;
+    const revoke = dbRevoke(revoker, checkerAssignment.id).then((r) => ((revokeDone = true), r));
+    const blocked = await waitForBlockedBy(approvePid);
+    expect(blocked.blockers).toContain(approvePid);
+    expect(revokeDone).toBe(false);
+    release.resolve();
+    expect((await approve).code).toBe("OK");
+    expect((await revoke).code).toBe("OK");
+    expect(await activeOf(s.membershipId, READ)).toHaveLength(1);
+    expect((await assignmentRow(checkerAssignment.id)).status).toBe("REVOKED");
+  });
+
+  it("[RACE-5] lock order (20261201090300): a concurrent governance action waits on the shared platform-tenant key HOLDING NO advisory lock — no cycle with subject locks (40P01) can form", async () => {
+    const s1 = await member();
+    const s2 = await member();
+    const p1 = await pending(s1);
+    const p2 = await pending(s2);
+    const checkerA = await governor(G_APPROVE);
+    const checkerB = await governor(G_APPROVE);
+    const held = deferred<number>();
+    const release = deferred();
+    const first = dbApprove(checkerA, p1.id, p1.hash, {
+      then: async (tx) => {
+        held.resolve(await backendPid(tx));
+        await release.promise;
+      },
+    });
+    const firstPid = await held.promise;
+    const second = dbApprove(checkerB, p2.id, p2.hash);
+    const blocked = await waitForBlockedBy(firstPid);
+    expect(blocked.blockers).toContain(firstPid);
+    // Before 20261201090300 the waiter already held its own user + membership keys here
+    // (the precondition of the A-approves-B / B-approves-A deadlock).
+    const advisoryHeld = await fix.$queryRawUnsafe<Array<{ n: number }>>(
+      `SELECT count(*)::int AS n FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND granted`, blocked.pid);
+    expect(advisoryHeld[0].n).toBe(0);
+    release.resolve();
+    expect((await first).code).toBe("OK");
+    expect((await second).code).toBe("OK");
+    expect(await activeOf(s1.membershipId, READ)).toHaveLength(1);
+    expect(await activeOf(s2.membershipId, READ)).toHaveLength(1);
+  });
+
+  it("[RETRY-1] retries never duplicate: a replayed create adds no request or event; a repeated approval adds no assignment or event", async () => {
+    const s = await member();
+    const maker = await governor(G_REQ);
+    const key = idem();
+    const first = await dbCreate(maker, s.membershipId, READ, { idem: key });
+    expect(first.code).toBe("OK");
+    expect(first.value!.replayed).toBe(false);
+    const requestId = first.value!.request_id;
+    const eventsAfterCreate = (await eventsOfRequest(requestId)).length;
+    const again = await dbCreate(maker, s.membershipId, READ, { idem: key });
+    expect(again.code).toBe("OK");
+    expect(again.value).toMatchObject({ request_id: requestId, replayed: true });
+    expect(await requestsBy(maker.userId)).toBe(1);
+    expect((await eventsOfRequest(requestId)).length).toBe(eventsAfterCreate);
+    const checker = await governor(G_APPROVE);
+    expect((await dbApprove(checker, requestId, first.value!.details_hash)).code).toBe("OK");
+    const eventsAfterApprove = (await eventsOfRequest(requestId)).length;
+    expect((await dbApprove(checker, requestId, first.value!.details_hash)).code).toBe("FG015");
+    expect(await activeOf(s.membershipId, READ)).toHaveLength(1);
+    expect((await assignmentsOf(s.membershipId)).length).toBe(1);
+    expect((await eventsOfRequest(requestId)).length).toBe(eventsAfterApprove);
   });
 });
 

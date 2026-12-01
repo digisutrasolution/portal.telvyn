@@ -117,7 +117,8 @@ secret store, and only then run `prisma migrate deploy` as `telvyn_migrator`.
 
 Operational notes:
 - The API opens three pools (`DATABASE_URL`, `AUTHN_DATABASE_URL`, `FINANCE_DATABASE_URL`); size
-  `max_connections` for all three (OPS-POOL-001).
+  `max_connections` for all three (OPS-POOL-001). *Update 2026-12-01 (TB-RR-1, ADR-0025):* each pool now
+  belongs to its own process (api / authn / finance); budget in `DEVOPS.md`.
 - A refused financial call with SQLSTATE `LG040` means no posting authorization in the current
   transaction; `LG041` means a posting without its ALLOWED audit event; `LC007` an operation that is
   not in the (empty) database catalogue; `AZ001`–`AZ005` a protected-authority write;
@@ -244,6 +245,44 @@ pending / reused key or grant · `FG014` not found · `FG015` already decided ·
 non-maker · `FG090` change without event · `FG091` delete / truncate / append-only · `FG092` wrong writer ·
 `FG093` illegal transition · `FG094` binding immutable · `FG095` FIXTURE without E2E marker · `FG096`
 binding mismatch.
+
+## Process isolation (TB-RR-1, ADR-0025) — migrate, run, diagnose
+
+Status: implemented + verified on `feat/tb-rr-1-process-isolation`; **not deployed**.
+
+**Migrating a database** (owner, per target, never a protected instance 5432/5433/5434):
+1. `scripts/db/ledger-migration-pre.sql` — opens the window; `20261201090100` replaces
+   `billing.fin_gov_actor_check` as `telvyn_fin_gov` and fails closed without it.
+2. `prisma migrate deploy` as `telvyn_migrator` — `20261201090000` (operation digest, trust-identity column
+   reads), `20261201090100` (governance actor serialization), `20261201090200` (`telvyn_app` loses SELECT on
+   `User.mfaSecretEnc` / `mfaLastTotpStep`), `20261201090300` (actor lock order; per-column `User` UPDATE —
+   also needs the window). Each asserts its result and aborts on mismatch.
+3. `scripts/db/ledger-migration-post.sql`, then the grants script (`ci-bootstrap-grants.sql` /
+   `ledger-dev-grants.sql` — both keep the `User` column grant), then `ledger-drift-check.sql`
+   (`PROCESS_ISOLATION_DRIFT_OK`, `GOV_ACTOR_SERIALIZATION_DRIFT_OK`,
+   `GENERAL_RUNTIME_TOTP_ISOLATION_DRIFT_OK`) and `ci-privilege-check.sql` as `telvyn_app`
+   (`PRIV_CHECK_PROCESS_ISOLATION_OK`).
+
+**Running the three processes locally:** see `DEVOPS.md` "Process isolation topology". Start `authn` and
+`finance` first; the api's financial / MFA routes answer 503 until they are ready.
+
+**Diagnosing:**
+- `GET /healthz` and `GET /readyz` on authn (3312) and finance (3313) inside their networks; `readyz` fails
+  when that service's own database identity cannot connect.
+- Public **503 + `Retry-After: 5`** on login-with-MFA, MFA management or step-up → authn unavailable or timed
+  out (5 s); on a financial write → finance unavailable or timed out (15 s), or a definitive busy account
+  (`ACCOUNT_BUSY`). Never retried automatically; the client retries with the same `Idempotency-Key`.
+- A 503 with an api log line `internal call refused without a public reason` → a caller-assertion or key
+  mismatch between services (deployment fault: wrong public key, clock skew > 5 s, wrong service URL). Check
+  the key files and clocks; it never fails open.
+- A service exiting at boot with `refusing to start, secrets of another service are present: <NAME>` → that
+  secret was injected into the wrong container; remove it (the value is never printed).
+- `403 A valid step-up grant … is required` on a financial write → the attestation does not match this
+  exact request (different details, other session, expired, consumed) — request a new step-up for the
+  operation being submitted.
+
+**Rotation** of database passwords, the caller-assertion key, the attestation key and the TOTP key:
+`DEVOPS.md` "Credential and key rotation" (owner only; one service at a time).
 
 ## Live engine management plane — Kamailio over mTLS/WireGuard (Phase 12M-4)
 

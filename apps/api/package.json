@@ -7,6 +7,8 @@
     "dev": "node --watch -r @swc-node/register src/main.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node -r @swc-node/register src/main.ts",
+    "start:authn": "node -r @swc-node/register src/authn/main.ts",
+    "start:finance": "node -r @swc-node/register src/finance/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --config vitest.config.ts",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",

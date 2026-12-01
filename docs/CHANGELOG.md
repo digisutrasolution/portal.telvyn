@@ -6,6 +6,52 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Security
+- 2026-12-01 — **TB-RR-1: authentication and financial process isolation (ADR-0025).** Branch
+  `feat/tb-rr-1-process-isolation`; not deployed. The general API (`telvyn_app`) no longer holds the
+  `telvyn_authn` / `telvyn_finance` credentials, the TOTP key, or any key that can sign step-up evidence, and
+  can no longer READ the TOTP material. New processes `src/authn/main.ts` (TOTP enrol/enable/disable/verify,
+  step-up issuance; TOTP secrets re-encrypted as `m1:` AES-256-GCM under `MFA_ENCRYPTION_KEY`, legacy ciphertext
+  readable only with `MFA_LEGACY_DECRYPTION_KEY`; per-user TOTP failure limit; recovery codes still excluded from
+  financial step-up) and `src/finance/main.ts` (the seven financial writes and the governance operations;
+  verifies the authn attestation, recomputes the operation digest, consumes the grant, writes the financial
+  audit). Internal calls carry Ed25519 caller assertions (issuer, audience, operation, body SHA-256, single-use
+  jti, at most 30 s, 5 s skew), 16 KiB body cap, strict schemas; per-callee timeouts authn 5 s / finance 15 s
+  (finance covers its bounded lock-retry budget); an upstream 500 stays a generic 500 (audit-atomicity
+  contract), 502/503/504 / timeout / transport failure give 503 + `Retry-After: 5`, sanitized. Per-process zod
+  config with `<NAME>_FILE` secrets, refusal of any other process's secret and of non-runtime credentials
+  (`MIGRATOR_DATABASE_URL`, `E2E_FIXTURE_DATABASE_URL`); dotenv autoload removed (`TELVYN_ENV_FILE` opt-in,
+  refused in production); bounded pools (OPS-POOL-001 budget in DEVOPS).
+  Migrations (additive; no historical migration edited):
+  `20261201090000_process_isolation` (`StepUpGrant.operationDigest` + format CHECK + SG001 immutability;
+  `telvyn_app` loses all `StepUpGrant` privileges; column-level `User` / `Membership` reads for `telvyn_authn` /
+  `telvyn_finance`), `20261201090100_governance_actor_serialization` (`fin_gov_actor_check` takes the actor's
+  user → membership → tenant advisory locks and `FOR SHARE` on the actor's governance assignment, VOLATILE — the
+  approval-versus-revocation race is serialized by the database), `20261201090200_general_runtime_totp_isolation`
+  (`telvyn_app` loses SELECT on `User.mfaSecretEnc` / `mfaLastTotpStep`; column grants; general-API reads name
+  their columns via `src/auth/user-columns.ts`) and `20261201090300` (below). Drift `PROCESS_ISOLATION_DRIFT_OK`,
+  `GOV_ACTOR_SERIALIZATION_DRIFT_OK`, `GENERAL_RUNTIME_TOTP_ISOLATION_DRIFT_OK`; privilege-check probes for the
+  TOTP columns, including UPDATE (column check moved to `pg_attribute`). **Public contract:** `POST /v1/auth/step-up` requires
+  `operation` and returns `attestation`; the seven financial write bodies require `stepUpAttestation`;
+  `POST /v1/auth/mfa/enroll` returns 409 while MFA is enabled; 503 documented. New: `docker-compose.isolation.yml`
+  (non-root, read-only, `cap_drop: ALL`, no-new-privileges, per-service DB networks, health checks),
+  `apps/api/Dockerfile`, `.dockerignore`, `scripts/dev/isolation-secrets.mjs` (`.secrets/` git-ignored),
+  `start:authn` / `start:finance`. QA-LEASE-001: the lease / fence clients now pin
+  `max_idle_connection_lifetime` (demonstrated Prisma connection recycling at ~300 s); stall diagnostics added;
+  protection unchanged. Also records the 13-3B CI job ids (PR #43: 142059516235 / 142059515588; post-merge
+  142064473134 / 142064472345).
+  Migration `20261201090300_governance_lock_order_and_totp_write_isolation` (independent security review: actor's
+  platform-tenant key first — no approve-each-other deadlock; per-column `User` UPDATE excluding the MFA
+  columns — closes an AZ010 equality oracle). Review fixes also: operation digest hashes strings byte-exact
+  (no NFC normalization), `TELVYN_ENV_FILE` re-checked after loading, image code root-owned.
+  Evidence — EXECUTED on verify-clean (5436/6383) and scratch databases: clean replay from empty 35/35
+  migrations (`telvyn_trust_scratch_6`); verify-clean 31 → 35 incrementally; checksums 35/35 byte-exact; 14/14
+  drift blocks; privilege checks OK; API unit 62 files / 831 tests; web 39 files / 257 tests; typecheck, lint,
+  `prisma validate`, API and web production builds clean; generated contract in sync; image built, runs as
+  `node` (uid 1000) with root-owned code, boot refused without secrets (variable named, no value). Full guarded
+  E2E: run 4 on the final code **43 files (40 passed, 3 skipped) / 550 tests (547 passed, 3 skipped)**,
+  uninterrupted; run 3 (before the review fixes) 545 passed / 3 skipped, uninterrupted; runs 1–2 aborted
+  fail-closed on "heartbeat stalled" (QA-LEASE-001 stays open). Process-isolation E2E 11/11 against three
+  spawned processes; governance 45/45 incl. RACE-1..5 (blocking proven with `pg_blocking_pids`) and RETRY-1.
 - 2026-11-30 — **Phase 13-3B: financial permission governance and maker-checker (ADR-0024; ADR-0022
   Amendment 11 and ADR-0023 pointers).** Implemented on branch `feat/phase-13-3b-financial-governance`; not
   merged, not deployed. Every `billing.*` key is now effective **only** through an ACTIVE
@@ -26,7 +72,7 @@ Format: Keep a Changelog; SemVer once releases begin.
   `trust-roles-bootstrap.sql` creates `telvyn_fin_gov`; `ledger-migration-pre/-post.sql` open / close its
   migration window; grant scripts keep `telvyn_app` to four assignment columns; drift block `FIN_GOV_DRIFT_OK`
   and TB-R2 allow-list; `PRIV_CHECK_GOVERNANCE_OK`. Denied governance attempts are recorded as DENIED
-  `FinancialAuditEvent`s. OSF-GOV-001 remediated (EXECUTED (verify-clean rebuilt from empty with owner approval, 2026-11-30): 31/31 migrations applied after `trust-roles-bootstrap.sql`, none failed or rolled back; checksums 31/31 byte-exact (no tracked migration modified); 11/11 drift blocks incl. `FIN_GOV_DRIFT_OK` (G-R1..G-R9); `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK`; API unit 56 files / 769 tests; full guarded E2E (run alone): 4 sequential guarded batches (each with its own run lease and Gate A/B, 31 migrations) covering all 42 files: 39 files passed / 3 skipped, 522 tests passed / 3 skipped — single-process full runs aborted fail-closed on run-lease loss (QA-LEASE-001: the pinned lease connection is transparently re-established after a local TCP reset; guard not weakened); governance suite 39/39 (incl. security-review cases SR-M1, SR-M3a, SR-M3b, SR-L1); web 39 files / 257 tests; typecheck, lint, `prisma validate`, production build green; gitleaks 0 findings (53 changed files). An earlier pre-hardening run (30 migrations) lost its run lease while build/unit ran concurrently and aborted fail-closed (QA-LEASE-001; lease not weakened); CI PENDING CI (filled at merge)). No financial permission assigned
+  `FinancialAuditEvent`s. OSF-GOV-001 remediated (EXECUTED (verify-clean rebuilt from empty with owner approval, 2026-11-30): 31/31 migrations applied after `trust-roles-bootstrap.sql`, none failed or rolled back; checksums 31/31 byte-exact (no tracked migration modified); 11/11 drift blocks incl. `FIN_GOV_DRIFT_OK` (G-R1..G-R9); `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK`; API unit 56 files / 769 tests; full guarded E2E (run alone): 4 sequential guarded batches (each with its own run lease and Gate A/B, 31 migrations) covering all 42 files: 39 files passed / 3 skipped, 522 tests passed / 3 skipped — single-process full runs aborted fail-closed on run-lease loss (QA-LEASE-001: the pinned lease connection is transparently re-established after a local TCP reset; guard not weakened); governance suite 39/39 (incl. security-review cases SR-M1, SR-M3a, SR-M3b, SR-L1); web 39 files / 257 tests; typecheck, lint, `prisma validate`, production build green; gitleaks 0 findings (53 changed files). An earlier pre-hardening run (30 migrations) lost its run lease while build/unit ran concurrently and aborted fail-closed (QA-LEASE-001; lease not weakened); CI EXECUTED — PR #43 (commit `cd55f2a`): required job 142059516235 + advisory dependency audit 142059515588 green; merged to `main` as `7962fcd`; post-merge required job 142064473134 + audit 142064472345 green). No financial permission assigned
   to a real user; production posting catalogue empty; TB-RR-1 mandatory before commercial activation; Commercial
   Beta NOT READY.
 - **Step-up expiry is now enforced by the database (SG004)** — migration `20261130210200_step_up_expiry_enforcement`: a guard refuses consuming an expired `StepUpGrant` for every consumer (provisioning BP003, lifecycle BL003, `ledger_context_authorize`, governance FG003), closing a pre-existing S1 gap where a compromised `telvyn_finance` could consume a grant past its 300 s life (found by the 13-3B governance E2E suite, case 11c).

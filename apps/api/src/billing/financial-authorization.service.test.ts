@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { Currency } from "@prisma/client";
 import type { PrismaService } from "@/infra/prisma.service";
 import { runInTrackedTransaction } from "@/infra/tracked-transaction";
-import { StepUpError, type StepUpService } from "@/auth/step-up.service";
+import { StepUpError } from "@/common/step-up";
+import type { StepUpConsumer } from "@/finance/step-up-consumer";
 import type { FinancialAuditDenialRecorder, FinancialAuditWriter } from "./financial-audit.writer";
 import {
   FINANCIAL_OPERATIONS,
@@ -23,6 +24,7 @@ const TENANT = "01a21242-0000-7000-8000-0000000d0001";
 const SESSION = "01a21242-0000-7000-8000-00000000e001";
 const BA = "01a21242-0000-7000-8000-0000000ba001";
 const GRANT = "01a21242-0000-7000-8000-00000000f001";
+const OD = "c".repeat(64);
 const L1 = "01a21242-0000-7000-8000-00000000a001";
 const L2 = "01a21242-0000-7000-8000-00000000a002";
 const AUTH = "01a21242-0000-7000-8000-0000000a0001";
@@ -52,7 +54,7 @@ const caller = (o: { tenantType?: "PLATFORM" | "CUSTOMER"; perms?: string[] } = 
   req: { ip: "127.0.0.1", userAgent: "unit" } as never,
 });
 const request = (o: Record<string, unknown> = {}) =>
-  ({ operation: OP, billingAccountId: BA, stepUpGrantId: GRANT, idempotencyKey: "s7-unit-key-0001", ...o }) as never;
+  ({ operation: OP, billingAccountId: BA, stepUpGrantId: GRANT, operationDigest: OD, idempotencyKey: "s7-unit-key-0001", ...o }) as never;
 
 type Row = Record<string, unknown>;
 function harness(opts: { authorize?: () => Promise<Row[]>; consume?: () => Promise<void>; catalog?: Map<string, FinancialOperationDescriptor> } = {}) {
@@ -76,7 +78,7 @@ function harness(opts: { authorize?: () => Promise<Row[]>; consume?: () => Promi
     },
   };
   const prisma = { $transaction: (cb: (t: unknown) => unknown) => cb(tx) } as unknown as PrismaService;
-  const stepUp = { consume: vi.fn(opts.consume ?? (async () => undefined)) } as unknown as StepUpService;
+  const stepUp = { consume: vi.fn(opts.consume ?? (async () => undefined)) } as unknown as StepUpConsumer;
   const writer = { record: vi.fn(async () => ({ id: "audit-1" })) } as unknown as FinancialAuditWriter;
   const denials = { recordDenied: vi.fn(async () => ({ id: "denied-1" })) } as unknown as FinancialAuditDenialRecorder;
   const svc = new FinancialAuthorizationService(stepUp, writer, denials, opts.catalog ?? new Map([[OP, descriptor()]]));
@@ -138,7 +140,7 @@ describe("FinancialAuthorizationService.mintLedgerContext (S7)", () => {
     expect(b.tx).toBe(h.tx);
     expect(b.billingAccountId).toBe(BA);
     expect(b.ledgerAccountIds).toEqual([L1, L2]);
-    expect(h.stepUp.consume).toHaveBeenCalledWith(GRANT, { userId: USER, sessionId: SESSION, tenantId: TENANT, purpose: OP }, h.tx);
+    expect(h.stepUp.consume).toHaveBeenCalledWith(GRANT, { userId: USER, sessionId: SESSION, tenantId: TENANT, purpose: OP, operationDigest: OD }, h.tx);
     expect(h.writer.record).toHaveBeenCalledWith(
       h.tx,
       expect.anything(),
@@ -175,6 +177,7 @@ describe("FinancialAuthorizationService.mintLedgerContext (S7)", () => {
     ["billingAccountId", { billingAccountId: "x" }],
     ["stepUpGrantId", { stepUpGrantId: "x" }],
     ["idempotencyKey", { idempotencyKey: "short" }],
+    ["operationDigest", { operationDigest: "A".repeat(64) }],
   ])("refuses an invalid %s", async (_l, o) => {
     expect(await refusal(harness(), caller(), request(o))).toBe("INVALID_REQUEST");
   });

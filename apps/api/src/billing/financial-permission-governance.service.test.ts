@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpException } from "@nestjs/common";
 import type { FinancePrismaService } from "@/infra/trust-prisma.service";
-import { StepUpError, type StepUpService } from "@/auth/step-up.service";
-import type { AuditService } from "@/authz/audit.service";
+import { generateKeyPairSync } from "node:crypto";
+import { StepUpError } from "@/common/step-up";
+import { operationDigest } from "@/common/operation-digest";
+import { signStepUpAttestation } from "@/common/internal/step-up-attestation";
+import type { FinanceConfig } from "@/config/finance-env";
+import type { StepUpConsumer } from "@/finance/step-up-consumer";
+import { StepUpAttestationVerifier } from "@/finance/finance-actor";
 import type { FinancialAuditDenialRecorder } from "./financial-audit.writer";
 import { FinancialPermissionGovernanceService, type GovernanceCaller } from "./financial-permission-governance.service";
 import { GOVERNANCE_REFUSAL_STATUS, GOVERNANCE_SQLSTATE_REFUSAL } from "./financial-permission-governance.contract";
@@ -18,6 +23,39 @@ const ASSIGN = "01a21242-0000-7000-8000-0000000b0001";
 const HASH = `v1:${"a".repeat(64)}`;
 const EXPIRES = new Date("2026-12-01T12:00:00.000Z");
 
+// Runtime-generated attestation key (never a stored key).
+const ATTESTATION = generateKeyPairSync("ed25519");
+const KID = "unit-attestation";
+const verifier = new StepUpAttestationVerifier({
+  attestationPublicKeys: new Map([[KID, ATTESTATION.publicKey]]),
+} as unknown as FinanceConfig);
+
+/** A valid attestation for exactly this purpose + operation details, for USER/SESSION/TENANT and GRANT. */
+function attest(purpose: string, details: Record<string, unknown>, grantId = GRANT): string {
+  const now = Math.floor(Date.now() / 1000);
+  return signStepUpAttestation(
+    { sub: USER, sid: SESSION, tid: TENANT, pur: purpose, od: operationDigest(purpose, details), gid: grantId, iat: now, exp: now + 300 },
+    ATTESTATION.privateKey,
+    KID,
+  );
+}
+const approveInput = () => ({
+  expectedDetailsHash: HASH,
+  stepUpGrantId: GRANT,
+  stepUpAttestation: attest("financial_permission.approve", { requestId: REQ, expectedDetailsHash: HASH }),
+});
+const rejectInput = () => ({
+  reasonCode: "NOT_JUSTIFIED",
+  stepUpGrantId: GRANT,
+  stepUpAttestation: attest("financial_permission.reject", { requestId: REQ, reasonCode: "NOT_JUSTIFIED" }),
+});
+const cancelInput = () => ({ stepUpGrantId: GRANT, stepUpAttestation: attest("financial_permission.cancel", { requestId: REQ }) });
+const revokeInput = () => ({
+  reasonCode: "EMERGENCY",
+  stepUpGrantId: GRANT,
+  stepUpAttestation: attest("financial_permission.revoke", { assignmentId: ASSIGN, reasonCode: "EMERGENCY" }),
+});
+
 const ALL_GOV = ["billing.governance.request", "billing.governance.approve", "billing.governance.revoke", "billing.governance.read"];
 
 const caller = (o: { tenantType?: "PLATFORM" | "CUSTOMER"; perms?: string[] } = {}): GovernanceCaller => ({
@@ -27,13 +65,17 @@ const caller = (o: { tenantType?: "PLATFORM" | "CUSTOMER"; perms?: string[] } = 
   correlationId: "corr-1",
 });
 
-const createInput = {
+const createDetails = {
   subjectMembershipId: SUBJECT,
   permissionKey: "billing.account.provision",
   reasonCode: "NEW_OPERATOR",
   justification: "Onboarding a new billing operator",
   idempotencyKey: "gov-unit-key-0001",
+};
+const createInput = {
+  ...createDetails,
   stepUpGrantId: GRANT,
+  stepUpAttestation: attest("financial_permission.request", createDetails),
 };
 
 const pgError = (code: string) => Object.assign(new Error(`raw query failed: SECRET SQL TEXT ${code}`), { code: "P2010", meta: { code } });
@@ -67,16 +109,15 @@ function harness(opts: { fn?: (sql: string) => Promise<Row[]>; consume?: () => P
       return r;
     },
   } as unknown as FinancePrismaService;
-  const stepUp = { consume: vi.fn(opts.consume ?? (async () => undefined)) } as unknown as StepUpService;
+  const stepUp = { consume: vi.fn(opts.consume ?? (async () => undefined)) } as unknown as StepUpConsumer;
   const denials = {
     recordDenied: vi.fn(async () => {
       if (opts.denyFails) throw new Error("db down");
       return { id: "denial-1" };
     }),
   } as unknown as FinancialAuditDenialRecorder;
-  const audit = { log: vi.fn(async () => undefined) } as unknown as AuditService;
-  const svc = new FinancialPermissionGovernanceService(prisma, stepUp, denials, audit);
-  return { svc, sql, raw, tx, stepUp, denials, audit, committed: () => committed };
+  const svc = new FinancialPermissionGovernanceService(prisma, stepUp, verifier, denials);
+  return { svc, sql, raw, tx, stepUp, denials, committed: () => committed };
 }
 
 async function refusal(p: Promise<unknown>): Promise<{ status: number; code: unknown; message: unknown }> {
@@ -95,22 +136,29 @@ describe("FinancialPermissionGovernanceService — maker (request)", () => {
   it("consumes the request step-up for this session, calls fin_gov_request_create and returns the created request", async () => {
     const h = harness({ fn: async () => [{ request_id: REQ, status: "PENDING", details_hash: HASH, expires_at: EXPIRES, replayed: false }] });
     const r = await h.svc.createRequest(caller(), createInput);
-    expect(r).toEqual({ id: REQ, status: "PENDING", detailsHash: HASH, expiresAt: EXPIRES.toISOString(), replayed: false });
+    expect(r.result).toEqual({ id: REQ, status: "PENDING", detailsHash: HASH, expiresAt: EXPIRES.toISOString(), replayed: false });
     expect(h.stepUp.consume).toHaveBeenCalledWith(
       GRANT,
-      { userId: USER, sessionId: SESSION, tenantId: TENANT, purpose: "financial_permission.request" },
+      {
+        userId: USER,
+        sessionId: SESSION,
+        tenantId: TENANT,
+        purpose: "financial_permission.request",
+        operationDigest: operationDigest("financial_permission.request", createDetails),
+      },
       expect.anything(),
     );
     expect(h.sql.some((s) => s.includes("billing.fin_gov_request_create("))).toBe(true);
     expect(h.raw.join()).toContain(SESSION);
     expect(h.denials.recordDenied).not.toHaveBeenCalled();
-    expect(h.audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: "financial_permission.requested", resourceId: REQ }));
+    expect(r.telemetry).toEqual(expect.objectContaining({ action: "financial_permission.requested", resourceId: REQ }));
   });
 
   it("reports a replay", async () => {
     const h = harness({ fn: async () => [{ request_id: REQ, status: "PENDING", details_hash: HASH, expires_at: EXPIRES, replayed: true }] });
-    expect((await h.svc.createRequest(caller(), createInput)).replayed).toBe(true);
-    expect(h.audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: "financial_permission.request_replayed" }));
+    const r = await h.svc.createRequest(caller(), createInput);
+    expect(r.result.replayed).toBe(true);
+    expect(r.telemetry).toEqual(expect.objectContaining({ action: "financial_permission.request_replayed" }));
   });
 
   it("refuses a non-platform caller before any transaction and records the denial", async () => {
@@ -125,7 +173,7 @@ describe("FinancialPermissionGovernanceService — maker (request)", () => {
         operation: "financial_permission.request",
         permission: "billing.governance.request",
         reasonCode: "PLATFORM_REQUIRED",
-        details: { subjectMembershipId: SUBJECT, permissionKey: "billing.account.provision" },
+        details: { subjectMembershipId: SUBJECT, permissionKey: "billing.account.provision", actorVerified: false },
         idempotencyKey: "gov-unit-key-0001",
         correlationId: "corr-1",
       }),
@@ -150,6 +198,42 @@ describe("FinancialPermissionGovernanceService — maker (request)", () => {
     expect(r).toMatchObject({ status: 403, code: "step_up_required" });
     expect(h.sql.some((s) => s.includes("fin_gov_"))).toBe(false);
     expect(h.denials.recordDenied).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reasonCode: "STEP_UP_REQUIRED" }));
+  });
+
+  it("an attestation for DIFFERENT operation details is step_up_required; nothing is consumed (ADR-0025 I4)", async () => {
+    const h = harness();
+    const tampered = { ...createInput, permissionKey: "billing.account.lifecycle.close" };
+    const r = await refusal(h.svc.createRequest(caller(), tampered));
+    expect(r).toMatchObject({ status: 403, code: "step_up_required" });
+    expect(h.stepUp.consume).not.toHaveBeenCalled();
+    expect(h.committed()).toBe(0);
+    expect(h.denials.recordDenied).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ reasonCode: "STEP_UP_REQUIRED", details: expect.objectContaining({ actorVerified: false }) }),
+    );
+  });
+
+  it("an attestation for another grant, another session or a forged key is step_up_required", async () => {
+    const otherGrant = { ...createInput, stepUpAttestation: attest("financial_permission.request", createDetails, ASSIGN) };
+    const forgedKey = generateKeyPairSync("ed25519");
+    const now = Math.floor(Date.now() / 1000);
+    const od = operationDigest("financial_permission.request", createDetails);
+    const forged = {
+      ...createInput,
+      stepUpAttestation: signStepUpAttestation(
+        { sub: USER, sid: SESSION, tid: TENANT, pur: "financial_permission.request", od, gid: GRANT, iat: now, exp: now + 300 },
+        forgedKey.privateKey,
+        KID,
+      ),
+    };
+    for (const input of [otherGrant, forged]) {
+      const h = harness();
+      expect(await refusal(h.svc.createRequest(caller(), input))).toMatchObject({ status: 403, code: "step_up_required" });
+      expect(h.stepUp.consume).not.toHaveBeenCalled();
+    }
+    const h = harness();
+    const otherSession = { ...caller(), sessionId: "01a21242-0000-7000-8000-00000000e002" };
+    expect(await refusal(h.svc.createRequest(otherSession, createInput))).toMatchObject({ status: 403, code: "step_up_required" });
   });
 });
 
@@ -184,7 +268,7 @@ describe("FinancialPermissionGovernanceService — SQLSTATE mapping", () => {
           throw pgError(sqlstate);
         },
       });
-      const r = await refusal(h.svc.approveRequest(caller(), REQ, { expectedDetailsHash: HASH, stepUpGrantId: GRANT }));
+      const r = await refusal(h.svc.approveRequest(caller(), REQ, approveInput()));
       expect(r).toMatchObject({ status, code });
       expect(String(r.message)).not.toContain("SECRET");
       expect(h.committed()).toBe(0);
@@ -208,7 +292,7 @@ describe("FinancialPermissionGovernanceService — SQLSTATE mapping", () => {
         throw pgError("XX000");
       },
     });
-    const r = await refusal(h.svc.rejectRequest(caller(), REQ, { reasonCode: "NOT_JUSTIFIED", stepUpGrantId: GRANT }));
+    const r = await refusal(h.svc.rejectRequest(caller(), REQ, rejectInput()));
     expect(r.status).toBe(500);
     expect(JSON.stringify(r)).not.toContain("SECRET");
     expect(h.denials.recordDenied).not.toHaveBeenCalled();
@@ -220,7 +304,7 @@ describe("FinancialPermissionGovernanceService — SQLSTATE mapping", () => {
         throw pgError("40P01");
       },
     });
-    const r = await refusal(h.svc.cancelRequest(caller(), REQ, { stepUpGrantId: GRANT }));
+    const r = await refusal(h.svc.cancelRequest(caller(), REQ, cancelInput()));
     expect(r).toMatchObject({ status: 503, code: "busy" });
     expect(h.denials.recordDenied).not.toHaveBeenCalled();
   });
@@ -235,8 +319,8 @@ describe("FinancialPermissionGovernanceService — SQLSTATE mapping", () => {
 describe("FinancialPermissionGovernanceService — checker, cancel, revoke", () => {
   it("approve returns the new assignment and uses the approve purpose", async () => {
     const h = harness({ fn: async () => [{ request_id: REQ, status: "APPROVED", assignment_id: ASSIGN }] });
-    const r = await h.svc.approveRequest(caller(), REQ, { expectedDetailsHash: HASH, stepUpGrantId: GRANT });
-    expect(r).toEqual({ id: REQ, status: "APPROVED", assignmentId: ASSIGN });
+    const r = await h.svc.approveRequest(caller(), REQ, approveInput());
+    expect(r.result).toEqual({ id: REQ, status: "APPROVED", assignmentId: ASSIGN });
     expect(h.stepUp.consume).toHaveBeenCalledWith(GRANT, expect.objectContaining({ purpose: "financial_permission.approve" }), expect.anything());
     expect(h.sql.some((s) => s.includes("billing.fin_gov_request_approve("))).toBe(true);
     expect(h.raw.join()).toContain(HASH);
@@ -244,42 +328,41 @@ describe("FinancialPermissionGovernanceService — checker, cancel, revoke", () 
 
   it("an expired request: the expiry transaction COMMITS, then 409 request_expired is returned and recorded", async () => {
     const h = harness({ fn: async () => [{ request_id: REQ, status: "EXPIRED", assignment_id: null }] });
-    const r = await refusal(h.svc.approveRequest(caller(), REQ, { expectedDetailsHash: HASH, stepUpGrantId: GRANT }));
+    const r = await refusal(h.svc.approveRequest(caller(), REQ, approveInput()));
     expect(r).toMatchObject({ status: 409, code: "request_expired" });
     expect(h.committed()).toBe(1);
     expect(h.denials.recordDenied).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reasonCode: "REQUEST_EXPIRED" }));
-    expect(h.audit.log).not.toHaveBeenCalled();
   });
 
   it("reject and cancel use their own purposes and functions", async () => {
     const h = harness({ fn: async () => [{ request_id: REQ, status: "REJECTED" }] });
-    expect(await h.svc.rejectRequest(caller(), REQ, { reasonCode: "NOT_JUSTIFIED", stepUpGrantId: GRANT })).toEqual({ id: REQ, status: "REJECTED" });
+    expect((await h.svc.rejectRequest(caller(), REQ, rejectInput())).result).toEqual({ id: REQ, status: "REJECTED" });
     expect(h.stepUp.consume).toHaveBeenLastCalledWith(GRANT, expect.objectContaining({ purpose: "financial_permission.reject" }), expect.anything());
     expect(h.sql.some((s) => s.includes("billing.fin_gov_request_reject("))).toBe(true);
 
     const c = harness({ fn: async () => [{ request_id: REQ, status: "CANCELLED" }] });
-    expect(await c.svc.cancelRequest(caller(), REQ, { stepUpGrantId: GRANT })).toEqual({ id: REQ, status: "CANCELLED" });
+    expect((await c.svc.cancelRequest(caller(), REQ, cancelInput())).result).toEqual({ id: REQ, status: "CANCELLED" });
     expect(c.stepUp.consume).toHaveBeenLastCalledWith(GRANT, expect.objectContaining({ purpose: "financial_permission.cancel" }), expect.anything());
     expect(c.sql.some((s) => s.includes("billing.fin_gov_request_cancel("))).toBe(true);
   });
 
   it("an expired request on cancel is also 409 request_expired", async () => {
     const h = harness({ fn: async () => [{ request_id: REQ, status: "EXPIRED" }] });
-    expect(await refusal(h.svc.cancelRequest(caller(), REQ, { stepUpGrantId: GRANT }))).toMatchObject({ status: 409, code: "request_expired" });
+    expect(await refusal(h.svc.cancelRequest(caller(), REQ, cancelInput()))).toMatchObject({ status: 409, code: "request_expired" });
   });
 
   it("revoke requires billing.governance.revoke and uses the revoke purpose", async () => {
     const denied = harness();
     expect(
-      await refusal(denied.svc.revokeAssignment(caller({ perms: ["billing.governance.approve"] }), ASSIGN, { reasonCode: "EMERGENCY", stepUpGrantId: GRANT })),
+      await refusal(denied.svc.revokeAssignment(caller({ perms: ["billing.governance.approve"] }), ASSIGN, revokeInput())),
     ).toMatchObject({ status: 403, code: "permission_denied" });
     expect(denied.denials.recordDenied).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ operation: "financial_permission.revoke", details: { assignmentId: ASSIGN } }),
+      expect.objectContaining({ operation: "financial_permission.revoke", details: { assignmentId: ASSIGN, actorVerified: false } }),
     );
 
     const h = harness({ fn: async () => [{ assignment_id: ASSIGN, status: "REVOKED" }] });
-    expect(await h.svc.revokeAssignment(caller(), ASSIGN, { reasonCode: "EMERGENCY", stepUpGrantId: GRANT })).toEqual({ id: ASSIGN, status: "REVOKED" });
+    expect((await h.svc.revokeAssignment(caller(), ASSIGN, revokeInput())).result).toEqual({ id: ASSIGN, status: "REVOKED" });
     expect(h.stepUp.consume).toHaveBeenCalledWith(GRANT, expect.objectContaining({ purpose: "financial_permission.revoke" }), expect.anything());
     expect(h.sql.some((s) => s.includes("billing.fin_gov_assignment_revoke("))).toBe(true);
   });
@@ -310,7 +393,8 @@ describe("FinancialPermissionGovernanceService — reads", () => {
   it("lists in a READ ONLY transaction after re-verifying the read assignment; keyset page", async () => {
     const ids = ["01a21242-0000-7000-8000-0000000a0003", "01a21242-0000-7000-8000-0000000a0002", "01a21242-0000-7000-8000-0000000a0001"];
     const h = harness({ rows: ids.map(requestRow) });
-    const page = await h.svc.listRequests(caller(), { status: "PENDING", limit: 2 });
+    const { result: page, telemetry } = await h.svc.listRequests(caller(), { status: "PENDING", limit: 2 });
+    expect(telemetry).toEqual(expect.objectContaining({ action: "financial_permission.requests_read" }));
     expect(page.items.map((i) => i.id)).toEqual(ids.slice(0, 2));
     expect(page.nextCursor).toBe(ids[1]);
     expect(h.tx.$executeRawUnsafe).toHaveBeenCalledWith("SET TRANSACTION READ ONLY");
@@ -338,9 +422,11 @@ describe("FinancialPermissionGovernanceService — reads", () => {
     expect(h.committed()).toBe(0);
   });
 
-  it("get: unknown id is 404", async () => {
+  it("get: an unknown id returns a null result with read telemetry (the general API answers 404)", async () => {
     const h = harness({ rows: [] });
-    expect((await refusal(h.svc.getRequest(caller(), REQ))).status).toBe(404);
+    const out = await h.svc.getRequest(caller(), REQ);
+    expect(out.result).toBeNull();
+    expect(out.telemetry).toEqual(expect.objectContaining({ action: "financial_permission.request_read", metadata: { found: false } }));
   });
 
   it("assignment list applies filters and the cursor as id < cursor", async () => {

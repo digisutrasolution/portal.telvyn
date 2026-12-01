@@ -59,6 +59,27 @@ export const WORKER_HEARTBEAT_MS = 1_000;
 export const WORKER_STALE_MS = 3_000;
 export const DRAIN_GRACE_MS = 5_000;
 
+/**
+ * QA-LEASE-001 root cause (TB-RR-1, 2026-12-01, EXECUTED): Prisma's connection pool closes a
+ * pooled connection after `max_idle_connection_lifetime` (default 300 s) even when it is used
+ * every second, and transparently opens a new backend. A session advisory lock dies with its
+ * backend, so the lease (and each worker's shared fence lock) was genuinely released after
+ * ~300 s and the heartbeat correctly reported "lock not held by this run". Measured: with the
+ * default the backend pid changed at t=301 s (held=false); with this parameter raised the same
+ * session held the lock for the whole probe. The pinned sessions therefore set it explicitly.
+ * Any other reconnection still changes the backend and is still detected (fail closed).
+ */
+export const PINNED_SESSION_IDLE_LIFETIME_SECONDS = 86_400;
+
+/** URL of a pinned single-connection session (lease or worker fence): one connection, never recycled by the pool. */
+export function pinnedSessionUrl(base: string, applicationName: string): string {
+  const url = new URL(base);
+  url.searchParams.set("connection_limit", "1");
+  url.searchParams.set("max_idle_connection_lifetime", String(PINNED_SESSION_IDLE_LIFETIME_SECONDS));
+  url.searchParams.set("application_name", applicationName);
+  return url.toString();
+}
+
 const THIS_DB = "(SELECT oid FROM pg_database WHERE datname = current_database())";
 
 export const LEASE_TRY_SQL = `SELECT pg_try_advisory_lock(${RUN_LEASE_CLASS}, ${RUN_LEASE_OBJECT}) AS ok`;
@@ -139,7 +160,12 @@ export function watch(
 ): { stop(): void } {
   let done = false;
   let inFlight = false;
+  let checkStarted = 0;
   let lastOk = Date.now();
+  // Diagnostics only (QA-LEASE-001): distinguishes a blocked event loop (timer lag) from a slow
+  // lease query (check in flight). The fail-closed decision below is unchanged.
+  let lastTick = Date.now();
+  let maxLag = 0;
   const fail = (reason: string) => {
     if (done) return;
     done = true;
@@ -148,9 +174,16 @@ export function watch(
   };
   const timer = setInterval(() => {
     if (done) return;
-    if (Date.now() - lastOk > staleMs) return fail("heartbeat stalled");
+    const now = Date.now();
+    maxLag = Math.max(maxLag, now - lastTick - intervalMs);
+    lastTick = now;
+    if (now - lastOk > staleMs) {
+      const inflight = inFlight ? `check in flight ${now - checkStarted} ms` : "no check in flight";
+      return fail(`heartbeat stalled: no successful check for ${now - lastOk} ms; ${inflight}; max timer lag ${maxLag} ms`);
+    }
     if (inFlight) return;
     inFlight = true;
+    checkStarted = now;
     check().then(
       (ok) => {
         inFlight = false;

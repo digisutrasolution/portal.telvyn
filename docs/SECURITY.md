@@ -1199,3 +1199,46 @@ privileged or malicious operator.
   - `test/e2e-safety-static.unit.test.ts`: config, scripts and source scan.
   - `test/e2e-cleanup-scope.e2e.test.ts`: legacy-shaped sentinels survive the scoped
     cleanup on the isolated instance.
+
+## Process isolation — IMPLEMENTED + VERIFIED (TB-RR-1, 2026-12-01, ADR-0025; not deployed)
+
+- **Secrets per process (I1/I2):** api: `DATABASE_URL` (`telvyn_app`), `REDIS_URL`, `JWT_ACCESS_SECRET`,
+  `APP_ENCRYPTION_KEY` (telecom credentials only), `API_CALLER_SIGNING_KEY`; authn: `AUTHN_DATABASE_URL`,
+  `MFA_ENCRYPTION_KEY`, `MFA_LEGACY_DECRYPTION_KEY` (migration window only), `ATTESTATION_SIGNING_KEY`,
+  `API_CALLER_PUBLIC_KEY`; finance: `FINANCE_DATABASE_URL`, `ATTESTATION_PUBLIC_KEY(S)`, `API_CALLER_PUBLIC_KEY`.
+  Each refuses to start if another process's secret (or its `_FILE`) is present; errors name the variable,
+  never the value. `<NAME>` and `<NAME>_FILE` together are refused.
+- **Internal calls (I3):** Ed25519 caller assertion per request: pinned key, `iss=api`, `aud`, one `op` per
+  route, SHA-256 of the exact body, `jti` single use (bounded per-process cache, fail closed when full), at most
+  30 s life, 5 s skew; 16 KiB cap before parsing; strict zod bodies; errors sanitized to `{code}`. Timeouts:
+  authn 5 s, finance 15 s (above finance's own lock-retry budget); an upstream 500 stays a generic 500.
+  No runtime accepts `MIGRATOR_DATABASE_URL` or `E2E_FIXTURE_DATABASE_URL`.
+- **Step-up evidence (I4):** authn verifies TOTP (replay guard + per-user failure limit) and issues a grant bound
+  to user, session, tenant, purpose and operation digest, plus a 300 s attestation. Finance verifies the
+  attestation with pinned keys (rotation list by `kid`), recomputes the digest from the request it executes,
+  and consumes the grant atomically with the operation. Denials before verification are audited with
+  `actorVerified: false`.
+- **TOTP key (I5):** new secrets `m1:` AES-256-GCM under `MFA_ENCRYPTION_KEY`; legacy ciphertext re-encrypted on
+  the next successful proof; without the legacy key it fails closed.
+- **TOTP material unreadable to the general runtime (I8, `20261201090200`):** `telvyn_app` holds no SELECT on
+  `User.mfaSecretEnc` / `mfaLastTotpStep` (writes were already refused by AZ010). Found in the TB-RR-1 security
+  review: before it, a compromised general API could read every TOTP ciphertext and decrypt legacy envelopes
+  with its own `APP_ENCRYPTION_KEY`. Production prerequisite: re-encrypt all legacy envelopes and drop
+  `MFA_LEGACY_DECRYPTION_KEY` before activation. Since `20261201090300` it also holds no UPDATE on the MFA
+  columns or `id` (closes an AZ010 equality oracle on `mfaLastTotpStep`).
+- **Governance actor serialization (I13, `20261201090100` + `20261201090300`):** approval / revocation of the
+  actor are totally ordered (advisory locks, platform-tenant key first + FOR SHARE + VOLATILE re-read); proved
+  with `pg_blocking_pids` evidence (RACE-1..5); the lock order prevents the approve-each-other deadlock.
+- **Independent security review (2026-12-01):** fixed — byte-exact operation digest (no Unicode
+  normalization), actor lock order, per-column `User` UPDATE, `TELVYN_ENV_FILE` re-check after load, root-owned
+  image code; refuted — MFA re-binding keeps financial authority (auto-revocation); documented — ADR-0025 I11
+  (relayed code can disable MFA, login-code redirection, per-process jti / limiter state, egress policy).
+- **Residual risk:** per-scenario table in ADR-0025 I11 — single-component compromise only; RR-TXSIG-001 (a
+  compromised UI / API can relay a user-typed code for one operation of its choosing); RR-2 (compromised
+  finance can use a live grant for another operation of the same purpose); RR-3 (compromised authn defeats
+  the MFA factor but cannot reach finance alone); RR-4 (non-financial impersonation); RR-5 (no RLS);
+  governance reads assertable by a compromised api (confidentiality only). Multi-component and host /
+  orchestrator / secret-store administrator compromise defeat the isolation. Test-only `TELVYN_INPROCESS_SERVICES=1` is refused unless
+  `NODE_ENV=test`.
+- **Local secrets:** `scripts/dev/isolation-secrets.mjs` writes key files (0600) to git-ignored, docker-ignored
+  `.secrets/isolation/`; never prints them; never generates database credentials.

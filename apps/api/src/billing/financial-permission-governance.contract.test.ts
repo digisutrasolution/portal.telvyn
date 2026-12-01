@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STEP_UP_PURPOSES } from "@/auth/step-up.service";
+import { STEP_UP_PURPOSES } from "@/common/step-up";
 import { WILDCARD_EXCLUDED_KEYS } from "@/authz/permission-catalog";
 import { buildFinancialAuditRow, FinancialAuditError, FINANCIAL_AUDIT_OPERATIONS } from "./financial-audit.writer";
 import {
@@ -17,6 +17,7 @@ import {
   type GovernanceOperation,
 } from "./financial-permission-governance.contract";
 
+const ATT = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"; // shape only (not a valid signature): the DTO checks the compact-JWS form
 const UUID = "0193b6a0-0000-7000-8000-000000000001";
 const valid = {
   subjectMembershipId: UUID,
@@ -24,7 +25,7 @@ const valid = {
   reasonCode: "NEW_OPERATOR",
   justification: "Onboarding a new billing operator",
   idempotencyKey: "gov-key-000000001",
-  stepUpGrantId: UUID,
+  stepUpGrantId: UUID, stepUpAttestation: ATT,
 };
 const OPS = Object.keys(GOVERNANCE_OPERATION_PERMISSION) as GovernanceOperation[];
 
@@ -55,18 +56,18 @@ describe("governance request validation (boundary)", () => {
 
   it("never accepts a TOTP code or other secret in any body (strict)", () => {
     expect(CreateFinancialPermissionRequestDto.safeParse({ ...valid, code: "123456" }).success).toBe(false);
-    expect(ApproveFinancialPermissionRequestDto.safeParse({ expectedDetailsHash: `v1:${"a".repeat(64)}`, stepUpGrantId: UUID, code: "1" }).success).toBe(false);
+    expect(ApproveFinancialPermissionRequestDto.safeParse({ expectedDetailsHash: `v1:${"a".repeat(64)}`, stepUpGrantId: UUID, stepUpAttestation: ATT, code: "1" }).success).toBe(false);
   });
 
   it("approve requires a v1 details hash; reject / revoke a reason code; cancel only a grant", () => {
-    expect(ApproveFinancialPermissionRequestDto.safeParse({ expectedDetailsHash: `v1:${"a".repeat(64)}`, stepUpGrantId: UUID }).success).toBe(true);
-    expect(ApproveFinancialPermissionRequestDto.safeParse({ expectedDetailsHash: `v1:${"A".repeat(64)}`, stepUpGrantId: UUID }).success).toBe(false);
-    expect(ApproveFinancialPermissionRequestDto.safeParse({ expectedDetailsHash: `v2:${"a".repeat(64)}`, stepUpGrantId: UUID }).success).toBe(false);
-    expect(RejectFinancialPermissionRequestDto.safeParse({ reasonCode: "NOT_JUSTIFIED", stepUpGrantId: UUID }).success).toBe(true);
-    expect(RejectFinancialPermissionRequestDto.safeParse({ stepUpGrantId: UUID }).success).toBe(false);
-    expect(RevokeFinancialPermissionAssignmentDto.safeParse({ reasonCode: "EMERGENCY", stepUpGrantId: UUID }).success).toBe(true);
-    expect(CancelFinancialPermissionRequestDto.safeParse({ stepUpGrantId: UUID }).success).toBe(true);
-    expect(CancelFinancialPermissionRequestDto.safeParse({ stepUpGrantId: UUID, reasonCode: "X_Y_Z" }).success).toBe(false);
+    expect(ApproveFinancialPermissionRequestDto.safeParse({ expectedDetailsHash: `v1:${"a".repeat(64)}`, stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(true);
+    expect(ApproveFinancialPermissionRequestDto.safeParse({ expectedDetailsHash: `v1:${"A".repeat(64)}`, stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(false);
+    expect(ApproveFinancialPermissionRequestDto.safeParse({ expectedDetailsHash: `v2:${"a".repeat(64)}`, stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(false);
+    expect(RejectFinancialPermissionRequestDto.safeParse({ reasonCode: "NOT_JUSTIFIED", stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(true);
+    expect(RejectFinancialPermissionRequestDto.safeParse({ stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(false);
+    expect(RevokeFinancialPermissionAssignmentDto.safeParse({ reasonCode: "EMERGENCY", stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(true);
+    expect(CancelFinancialPermissionRequestDto.safeParse({ stepUpGrantId: UUID, stepUpAttestation: ATT }).success).toBe(true);
+    expect(CancelFinancialPermissionRequestDto.safeParse({ stepUpGrantId: UUID, stepUpAttestation: ATT, reasonCode: "X_Y_Z" }).success).toBe(false);
   });
 
   it("list queries: bounded limit, uuid cursor, enumerated status, no unknown filters", () => {
