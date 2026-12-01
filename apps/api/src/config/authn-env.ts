@@ -28,6 +28,10 @@ const AuthnEnvSchema = z.object({
   API_CALLER_PUBLIC_KEY: z.string().min(1),
   DB_POOL_SIZE: z.coerce.number().int().min(1).max(50).default(4),
   DB_POOL_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(30).default(5),
+  // TXSIG-DELIVERY-001: no production transport is approved yet, so "disabled" is the only
+  // value — confirmations stay undeliverable (fail closed) while the retention sweep runs.
+  AUTHN_MAIL_TRANSPORT: z.enum(["disabled"]).default("disabled"),
+  AUTHN_OUTBOX_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(300).default(15),
 });
 
 export interface AuthnConfig {
@@ -44,6 +48,10 @@ export interface AuthnConfig {
   attestationSigningKey: KeyObject;
   attestationKeyId: string;
   apiCallerPublicKey: KeyObject;
+  /** Outbox delivery transport (TXSIG-DELIVERY-001); "disabled" = nothing is sent. */
+  mailTransport: "disabled";
+  /** Background outbox loop interval; 0 = no loop (the E2E harness drives it explicitly). */
+  outboxIntervalSeconds: number;
 }
 
 export function parseAuthnConfig(source: EnvSource): AuthnConfig {
@@ -57,6 +65,8 @@ export function parseAuthnConfig(source: EnvSource): AuthnConfig {
     ATTESTATION_KEY_ID: source.ATTESTATION_KEY_ID || undefined,
     DB_POOL_SIZE: source.DB_POOL_SIZE || undefined,
     DB_POOL_TIMEOUT_SECONDS: source.DB_POOL_TIMEOUT_SECONDS || undefined,
+    AUTHN_MAIL_TRANSPORT: source.AUTHN_MAIL_TRANSPORT || undefined,
+    AUTHN_OUTBOX_INTERVAL_SECONDS: source.AUTHN_OUTBOX_INTERVAL_SECONDS || undefined,
     ...secrets,
   });
   return {
@@ -70,5 +80,7 @@ export function parseAuthnConfig(source: EnvSource): AuthnConfig {
     attestationSigningKey: parseEd25519PrivateKey(e.ATTESTATION_SIGNING_KEY, "ATTESTATION_SIGNING_KEY"),
     attestationKeyId: e.ATTESTATION_KEY_ID,
     apiCallerPublicKey: parseEd25519PublicKey(e.API_CALLER_PUBLIC_KEY, "API_CALLER_PUBLIC_KEY"),
+    mailTransport: e.AUTHN_MAIL_TRANSPORT,
+    outboxIntervalSeconds: e.AUTHN_OUTBOX_INTERVAL_SECONDS,
   };
 }

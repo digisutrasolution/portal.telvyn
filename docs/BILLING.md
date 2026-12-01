@@ -263,6 +263,24 @@ The first catalogued money-moving operation, `prepaid.funding.manual`: a platfor
   environment until then (fail-closed).
 - Nothing is deployed and no real user holds `billing.funding.manual`. Commercial Beta is NOT READY.
 
+### 13-3C-V verification (2026-12-02; not deployed)
+
+- **Positive posting, EXECUTED end to end through the real services:** a 2,500.00 USD funding posts debit
+  `cash_clearing:USD` +2,500,000,000 micros and credit `customer_funds:<account>` −2,500,000,000 micros in
+  one transaction. The customer-funds balance becomes −2,500,000,000 micros: a credit balance, the platform's
+  liability to the customer. Exactly one posting per request.
+- **Approvals:** reciprocal approvals by operators of two platform tenants serialize (DL-1). Lost responses
+  are recoverable by reading the request (`GET …/{id}` shows APPROVED with the ledger transaction id).
+- **Receipt evidence** (bank reference, value date ≤ today) is operator-attested only. Bank-side
+  verification and reconciliation are FUND-RECON-001.
+- **Next (owner-gated), in order:**
+  1. production confirmation transport;
+  2. UI-FUND-001;
+  3. FUND-RECON-001;
+  4. FUND-REV-001;
+  5. FUND-REFUND-001.
+  See ROADMAP.
+
 ## Principles — PLANNED (locked by constitution)
 
 - Integer-minor-unit, currency-tagged money — no floats anywhere

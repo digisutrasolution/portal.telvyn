@@ -6,6 +6,15 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-02 — **Phase 13-3C-V: prepaid funding verification and completion.** Branch
+  `feat/phase-13-3c-v-funding-verification`; not deployed. Authentication-domain confirmation delivery
+  `AuthnMessageDeliveryService` (TXSIG-DELIVERY-001, PARTIAL): verified-recipient only, `SKIP LOCKED`,
+  timeout, the same code on retry, redaction sweep, 30-day purge, id-only logs. Env `AUTHN_MAIL_TRANSPORT`
+  (`disabled` only) and `AUTHN_OUTBOX_INTERVAL_SECONDS`. Starting a step-up confirmation requires a verified
+  email. Migration `20261202120000_funding_delivery_lock_order_audit_binding`; drift block
+  `FUNDING_VERIFICATION_DRIFT_OK`. E2E `prepaid-funding-verification` (V1–V6, positive posting through
+  real services). Acceptance §4E records the requirements reconciliation and PR #46 CI evidence (PR job
+  142943462223, post-merge job 142954306929).
 - 2026-12-02 — **Phase 13-3C: prepaid manual funding (ADR-0026).** Branch `feat/phase-13-3c-prepaid-funding`;
   not deployed, not commercially active. First catalogued money-moving operation `prepaid.funding.manual`:
   maker-checker manual funding of a PREPAID billing account from a verified bank transfer (every amount, no
@@ -19,6 +28,13 @@ Format: Keep a Changelog; SemVer once releases begin.
   `POST …/{id}/approve|reject|cancel`. Drift `PREPAID_FUNDING_DRIFT_OK`; privilege `PRIV_CHECK_FUNDING_OK`.
 
 ### Security
+- 2026-12-02 — **13-3C-V:**
+  - DL-1: deterministic advisory lock order in funding approvals, so reciprocal approvals no longer
+    deadlock;
+  - FA007: ALLOWED provisioning / transition audit rows must match a real same-transaction change by the
+    same actor and tenant (RR-2-AUD narrowed; RR-2-AUD-META open);
+  - verify-clean rebuilt from empty (VC-REBUILD-001 closed).
+  Independent security review: no critical / high. Recorded EMAIL-VERIFY-001 and GOV-DL-001.
 - 2026-12-02 — **RR-2 closed for money movement and authority changes:** the database verifies the operation
   digest of every step-up-protected writer (`_core` renames + wrappers; digest checked after the core so the
   existing refusal order is kept). **RR-TXSIG-001 closed for money movement:** out-of-band confirmation of the

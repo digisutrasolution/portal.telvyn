@@ -144,6 +144,23 @@ describe("per-process secrets (ADR-0025 I2)", () => {
   });
 });
 
+describe("authentication message delivery (TXSIG-DELIVERY-001)", () => {
+  it("defaults to the disabled transport and a 15 s outbox loop", () => {
+    const a = parseAuthnConfig(authnSource());
+    expect(a.mailTransport).toBe("disabled");
+    expect(a.outboxIntervalSeconds).toBe(15);
+  });
+
+  it("accepts no unapproved transport and refuses intervals outside 5..300 s", () => {
+    for (const t of ["smtp", "ses", "log", "console"]) {
+      expect(() => parseAuthnConfig({ ...authnSource(), AUTHN_MAIL_TRANSPORT: t }), t).toThrow();
+    }
+    expect(() => parseAuthnConfig({ ...authnSource(), AUTHN_OUTBOX_INTERVAL_SECONDS: "1" })).toThrow();
+    expect(() => parseAuthnConfig({ ...authnSource(), AUTHN_OUTBOX_INTERVAL_SECONDS: "301" })).toThrow();
+    expect(parseAuthnConfig({ ...authnSource(), AUTHN_OUTBOX_INTERVAL_SECONDS: "30" }).outboxIntervalSeconds).toBe(30);
+  });
+});
+
 describe("in-process test topology flag", () => {
   it("is honoured only with NODE_ENV=test and the exact value 1", () => {
     expect(isInProcessTestTopology({})).toBe(false);

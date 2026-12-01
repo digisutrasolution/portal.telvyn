@@ -340,6 +340,77 @@ only by a future reversing operation (FUND-REV-001), never by deletion.
 - The web screens are not part of this slice: **UI-FUND-001** (same treatment as
   UI-GOV-001). The API and contract are complete.
 
+### 13-3C-V verification and completion (2026-12-02)
+
+Owner authorization "Phase 13-3C-V". Migration `20261202120000_funding_delivery_lock_order_audit_binding`
+(additive). Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4E. Nothing deployed.
+
+- **F13 — confirmation delivery (TXSIG-DELIVERY-001).**
+  - *Placement and identity.* `AuthnMessageDeliveryService` runs only in the authentication service, as
+    `telvyn_authn`. The general API holds no privilege on `AuthnMessageOutbox`.
+  - *When a message may be sent.* One message per transaction (`FOR UPDATE SKIP LOCKED`), and only while all
+    of these hold:
+    - the confirmation is unconfirmed, not superseded, and at least 15 s from expiry;
+    - the recipient is still the actor's current, **verified**, active address;
+    - the body still carries its code.
+  - *Accept, then stamp.* `sentAt` is stamped only after the transport accepted the message. The outbox guard
+    then redacts the code.
+  - *Failure and timeout.* A failure or a timeout (10 s, rejected before the abort) rolls the transaction back.
+    The message is retried with the **same** code. A crash between acceptance and commit can deliver the same
+    message twice, but never a second valid code.
+  - *Sweep.* The sweep redacts every code that can no longer be used. The guard replaces bodies older than
+    30 days (`[purged: …]`).
+  - *Verified email required.* Starting a confirmation requires `User.emailVerifiedAt` (otherwise
+    `not_eligible` → 403). `telvyn_authn` gains a read-only column grant on it.
+  - *Logs.* Logs carry ids and counts only.
+  - *Configuration.* `AUTHN_MAIL_TRANSPORT` accepts only `disabled`, and the service warns at start that
+    delivery is disabled. Connecting a real transport is a later, owner-approved change: provider,
+    SPF / DKIM / DMARC, a secret held only in the authentication domain, delivery monitoring. E2E uses an
+    in-memory transport.
+- **F14 — deterministic lock order (DL-1).**
+  - `prepaid_funding_request_approve` takes the transaction advisory locks of the checker's and the
+    requester's tenant and user in one order: tenants, then users, ascending.
+  - It takes them before `funding_actor_hold`, which then re-acquires its own locks (no-ops).
+  - Two operators of different platform tenants approving each other's **funding** requests now
+    serialize instead of deadlocking. This supersedes the "cross-approvals can deadlock" residual above
+    for funding.
+  - The order is not global. A governance approval (`fin_gov_request_approve` locks the subject's tenant
+    last) running at the same time as a funding approval across the same two tenants can still deadlock,
+    as can an email change racing an approval. PostgreSQL aborts one side (40P01 / 55P03 → 503 `busy`,
+    retryable), so there is no integrity impact. Aligning the governance definer to the same sorted
+    pre-lock is tracked as GOV-DL-001.
+- **F15 — change-bound financial audit (RR-2-AUD, FA007).**
+  - The deferred constraint trigger `financial_audit_change_bound` (SECURITY DEFINER, owner
+    `telvyn_ledger_fn`, pinned `search_path`) checks every ALLOWED `billing_account.provision` audit row: the
+    same actor must have provisioned that `BillingAccount` of the row's tenant in the same transaction, and
+    there may be one such row per account.
+  - It checks every ALLOWED `billing_account.transition` row: there must be a `BillingAccountTransition` with
+    the same account, tenant, idempotency key, actor and actor tenant in the same transaction, and one such
+    row per key.
+  - The financial identity can no longer commit a misleading successful provisioning or lifecycle audit row
+    without the real change.
+  - *Residual RR-2-AUD-META:* the row's descriptive content (permission, grant id, before / after, IP,
+    user agent) is still composed by the financial service, and ALLOWED rows with other operation strings
+    are not bound to a change (an allowlist of the financial service's ALLOWED operations is the follow-up).
+- **Independent security review of 13-3C-V (read-only, 2026-12-02):** no critical / high finding. Fixed:
+  - FA007 now also binds the tenant (and, for transitions, the actor tenant);
+  - the delivery worker re-checks eligibility after the transport accepts and logs a supersede or email
+    change that raced the send (by id);
+  - a partial index bounds the retention sweep;
+  - tests strengthened: inside a real provisioning a duplicate row is refused (FA007) and a
+    misattributed tenant by the composite foreign key (23503), plus a positive control; the unit overlap check now asserts a single sweep.
+  Recorded residuals:
+  - EMAIL-VERIFY-001: `emailVerifiedAt` is not cleared by the database when `email` changes, and the general
+    API can write both columns. Today the EMAIL_CHANGED revocation keeps a redirected address from ever
+    authorizing funding. Before any confirmation purpose that does not depend on a financial assignment:
+    a database rule that clears the verification on change, and verification written only by a definer.
+  - GOV-DL-001: see F14.
+  - V4b shows the DL-1 path completes under reciprocal approvals, but it does not prove the pre-fix
+    interleaving.
+- **Phishing residual (unchanged, stated explicitly).** The confirmation is out-of-band transaction
+  confirmation, **not** phishing-resistant signing. Mailbox compromise combined with a relayed TOTP defeats
+  one person's step; maker-checker requires a second independent person.
+
 ## Consequences
 
 - **Positive:**
@@ -353,8 +424,9 @@ only by a future reversing operation (FUND-REV-001), never by deletion.
   - a funding cannot be completed in production until TXSIG-DELIVERY-001 (sender) exists;
   - governance actions are serialized (ADR-0025 I13).
 - **Open / follow-ups:**
-  - TXSIG-DELIVERY-001 (authn-domain sender), FUND-RECON-001 (bank reconciliation of
-    `cash_clearing`), FUND-REV-001 (reversal), FUND-REFUND-001 (refund at closure),
-    RR-2-AUD (legacy ALLOWED audit rows), UI-FUND-001 (funding screens);
+  - TXSIG-DELIVERY-001 production transport (the authn-domain worker exists since 13-3C-V, F13),
+    FUND-RECON-001 (bank reconciliation of `cash_clearing`), FUND-REV-001 (reversal),
+    FUND-REFUND-001 (refund at closure), RR-2-AUD-META (audit row content; orphan / duplicate ALLOWED rows
+    closed by FA007, F15), UI-FUND-001 (funding screens);
   - all production prerequisites of ADR-0025;
   - SEC-RLS-001, SEC-DEP-001, OPS-READ-001, OPS-POOL-001.

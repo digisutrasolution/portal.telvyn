@@ -32,6 +32,13 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 > commercially active (§4D). RR-2 and RR-TXSIG-001 are closed for money movement; PLATFORM-POST-001,
 > POL-REFUND-001 and X-R06 (for this operation) are closed. Commercial Beta remains NOT READY.
 
+>
+> **Phase 13-3C-V update (2026-12-02).** 13-3C merged (PR #46, `main` `1e7f1f5`; PR CI 142943462223, post-merge
+> CI 142954306929). Verification and completion (§4E): `verify-clean` rebuilt (VC-REBUILD-001 closed); the
+> authentication-domain delivery worker (TXSIG-DELIVERY-001 PARTIAL — production transport owner-gated);
+> DL-1 deterministic approval lock order; FA007 change-bound audit (RR-2-AUD narrowed). Positive posting and
+> 19 negative / concurrency / rollback cases EXECUTED through real services. Not deployed; Commercial Beta
+> remains NOT READY.
 ## 1. Verdicts
 
 | Verdict | Result |
@@ -39,6 +46,7 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 | **Financial foundation (13-2) — inert, as designed** | **ACCEPTED WITH CONDITIONS.** Every BA-01..BA-15 control required *before 13-3* exists and is verified on the normal application path. The conditions are the open trust-boundary findings below; they do not affect the foundation's correctness for an honest application, but they are mandatory gates before any money moves. |
 | **Commercial activation readiness (13-3 posting / production)** | **NOT READY — BLOCKED.** FIN-TRUST-001/002/003, production RLS, SEC-DEP-001, financial-permission governance and the 13-3 posting matrix must be resolved first (§5). |
 | **13-3C prepaid manual funding (ADR-0026)** | **IMPLEMENTED (§4D); NOT deployed, NOT commercially active.** First catalogued money-moving operation `prepaid.funding.manual` behind governed authority, maker-checker for every amount, two TOTPs, two out-of-band confirmations and DB-verified operation digests. RR-2 and RR-TXSIG-001 closed for money movement. Open before any real funding: TXSIG-DELIVERY-001 (sender), FUND-RECON-001, FUND-REV-001, FUND-REFUND-001, UI-FUND-001, plus SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the ADR-0025 production prerequisites. |
+| **13-3C-V funding verification** | **VERIFIED (§4E); NOT deployed.** Requirements R1–R15 reconciled (12 VERIFIED, 3 PARTIAL: TXSIG-DELIVERY-001 production transport, verified payment receipt / FUND-RECON-001, RR-2-AUD-META). RR-2 and RR-TXSIG-001 verified for money movement through real services; not phishing-resistant signing. |
 | **TB-RR-1 process isolation (ADR-0025)** | **SATISFIED for single-runtime-process compromise — IMPLEMENTED + VERIFIED + MERGED (§4C; PR #44, `main` `2c243b4`, PR and post-merge CI green); NOT deployed.** A general-API compromise no longer yields authn / finance credentials, MFA keys, TOTP ciphertext or financial execution without a real user's live TOTP. Not claimed against host administrators, two compromised identities or a trusted service inside its own authority (RR-2, RR-3, RR-TXSIG-001 open). |
 | **13-3B financial permission governance (OSF-GOV-001)** | **IMPLEMENTED + VERIFIED + MERGED (§4B; PR #43, `main` `7962fcd`, PR and post-merge CI green); NOT deployed.** Governed assignments + maker-checker (ADR-0024) are the only path to a `billing.*` key. No real-user assignment; production posting catalogue empty. Commercial activation and Commercial Beta stay **NOT READY**: TB-RR-1 (since satisfied on branch, §4C), 13-3C, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001, UI-GOV-001 and the owner values in §5 remain open. |
 | **13-3A trust boundary (FIN-TRUST-001/002/003)** | **REMEDIATED for credential compromise (B2–B4); NOT for application-process compromise (B5, RR-1).** The production catalogue is empty and no posting can be authorized (TB-R11). Commercial activation stays **NOT READY**: maker-checker (13-3B), counterparty treatment (13-3C), TB-RR-1 decision, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the owner decisions in §5 remain open. |
@@ -323,6 +331,222 @@ two-person control, two TOTPs, two out-of-band confirmations and DB-verified dig
 commercially active** (TXSIG-DELIVERY-001, SEC-RLS-001, SEC-DEP-001, OPS-READ-001, OPS-POOL-001 and the
 ADR-0025 production prerequisites remain).
 
+## 4E. Phase 13-3C-V funding verification and completion (2026-12-02; ADR-0026 §13-3C-V; NOT deployed)
+
+**Scope.** Owner authorization "Phase 13-3C-V" (2026-12-02, AUTO-001). Worktree `D:\Claude Dev\portal.telvyn-13-3c-v`,
+branch `feat/phase-13-3c-v-funding-verification` from `main` `1e7f1f5` (36 migrations). One additive migration
+`20261202120000_funding_delivery_lock_order_audit_binding` (37th). No real-user permission, no live payment, no
+production email provider, nothing deployed.
+
+**PR #46 CI evidence (13-3C, recorded here as authorized — no separate docs PR):** PR required job
+142943462223 + advisory audit 142943462972; post-merge (`main` `1e7f1f5`) required job 142954306929 + audit
+142954307610 — all green (EXECUTED; per-test CI counts not read).
+
+### VC-REBUILD-001 (EXECUTED; CLOSED)
+
+- **Target identity, verified before any destructive step:** container `telvyn-verify-clean-pg`
+  (`postgres:18-alpine`, compose project `telvyn-verify-clean`, volume `telvyn_verify_clean_pgdata`),
+  `127.0.0.1:5436`, database `telvyn_clean_verify`, marker `telvyn.e2e_instance = telvyn-verify-clean`, Redis
+  `127.0.0.1:6383` marker `telvyn-verify-clean`; 0 other connections; runtime roles non-superuser; all 4,508
+  users synthetic (`.test` domains); 38 `_prisma_migrations` rows = 36 applied + the 2 rolled-back attempts
+  of `20261201120000`.
+- **Diagnostic evidence kept** in `D:\Claude Dev\portal.telvyn-evidence\vc-rebuild-13-3c-v-20261202\`:
+  `pg_dump -Fc` of the old database (3,387,998 bytes, SHA-256 `dcf1339b…fffe8e`), the failed and full
+  migration rows, the preflight log.
+- **Action:** only `telvyn_clean_verify` was dropped and recreated (no container, volume, network or other
+  database touched; no prune). The first replay ran from a Windows checkout with CRLF migration files, so its
+  recorded checksums did not equal the git blobs. It was rebuilt once more from the LF blobs. History was not
+  edited and no checksum was set by hand.
+- **Result:** 36/36 applied, 0 failed or rolled back, 36/36 checksums equal to `git cat-file` blobs; drift
+  15/15 and privilege checks 4/4 OK; markers re-applied; Gate B accepts the database. Migration 37 was then
+  applied additively (37 / 0 bad). After the security-review edits to the unmerged migration 37, the
+  database was rebuilt once more from empty (same identity gate), so no edited checksum was ever kept: 37
+  / 0 bad, drift 16/16, privilege OK.
+- **Protected environments unchanged:** `fmc-dev` 5433/6380, `telvyn-ledger-dev` 5434/6381 and `local-verify`
+  5435/6382 were not connected to. Nothing listens on 5432 / 6379.
+
+### Requirements reconciliation (not inferred from CI)
+
+| # | Requirement | Classification | Evidence |
+|---|---|---|---|
+| R1 | Transaction-intent authorization (each money action needs its own confirmed, operation-bound grant) | **VERIFIED** | V1; V3a; `prepaid-funding.e2e` [3]–[9] |
+| R2 | RR-2 exact request binding (request, actor, session, tenant, account, amount, currency, reference, maker / checker action) | **VERIFIED** for money movement | DB digest (PF-5); V3a substitutions → FN003; V5c (valid grant, other arguments → FN004 / FN003; cross-request hash) |
+| R3 | RR-TXSIG-001 out-of-band confirmation of DB-rendered details | **VERIFIED** for money movement (control); production transport owner-gated | V1 (message rendered by the DB, delivered only to the actor's verified address); V2a–h; V3b |
+| R4 | Secure delivery (TXSIG-DELIVERY-001) | **PARTIAL** | Trusted-domain worker verified end to end with an in-memory transport (V1, V2a–h); production transport not connected (`AUTHN_MAIL_TRANSPORT` accepts only `disabled`) |
+| R5 | Platform counterparty ownership, LG004 | **VERIFIED** | V1: debit `cash_clearing:USD` (tenant null) / credit tenant `customer_funds`; transaction owner = account tenant |
+| R6 | Funding lifecycle and maker-checker | **VERIFIED** | V1; [2], [14]–[16]; V5c FN001 (customer-tenant actor); V4c |
+| R7 | Verified external payment receipt | **PARTIAL** | Receipt evidence (bank reference, value date ≤ today) is required and operator-attested (V5c: FN004 / 400 when missing or malformed); no bank-side verification — FUND-RECON-001 |
+| R8 | Duplicate receipt prevention | **VERIFIED** | FN011 with separator-insensitive references ([13]); per-maker idempotency FN010 ([12]) |
+| R9 | Financial audit atomicity | **VERIFIED** | V1 (audit, authorization, posting, decision in one transaction); V5b (injected failure rolls back all) |
+| R10 | X-R06 / M-R07 for `prepaid.funding.manual` | **VERIFIED** | V1 (`LedgerPostingAuthorization` + approve audit carry the same-transaction ledger id); V6b |
+| R11 | RR-2-AUD (finance writing misleading ALLOWED audit) | **PARTIAL** | FA007 (V6a) closes orphan and duplicate ALLOWED provisioning / transition rows; residual RR-2-AUD-META |
+| R12 | Idempotency and lost-response recovery | **VERIFIED** | V5a (no second confirmation or approval; committed result readable; one posting); [12], [17] |
+| R13 | Concurrency (attempt limit, approvals, approval vs revocation, cross-approvals) | **VERIFIED** | V4a (7 concurrent guesses → attempts 5); [17]; V4c; V4b DL-1 4/4 rounds |
+| R14 | Production activation restrictions | **VERIFIED** (source and migration) / activation **BLOCKED** by register gates | No real-user grant in migrations; transport `disabled` only; catalogue unchanged |
+| R15 | Positive and negative posting evidence through real services and restricted roles | **VERIFIED** (EXECUTED locally on `verify-clean`; CI below) | V1–V6, `prepaid-funding.e2e` [1]–[19] |
+
+### Positive posting evidence (V1, EXECUTED)
+
+All ten steps go through the real in-process api → authn → finance services and the restricted roles. There are
+no schema-owner shortcuts and the operators are synthetic.
+
+1–3. The maker starts a `prepaid.funding.request` confirmation. The worker (`telvyn_authn`) delivers it to the
+maker's verified address only. The message shows the account, `2,500.00 USD`, the bank reference and the value
+date. After delivery the stored body reads `Confirmation code: [redacted]`.
+
+4. The request is created (201).
+
+5. The independent checker receives their own `APPROVE` confirmation for the immutable request id. It has a
+different code and nothing reaches the maker. The approval returns 200.
+
+6–9. One balanced ledger transaction is posted:
+- debit `cash_clearing:USD` +2,500,000,000 micros (tenant null);
+- credit `customer_funds:<acct>` −2,500,000,000 micros (account tenant);
+- the legs sum to 0;
+- the `customer_funds` balance moves 0 → −2,500,000,000 (a liability to the customer of 2,500.00 USD);
+- the `cash_clearing:USD` balance moves +2,500,000,000;
+- the transaction records `prepaid_funding_request` / `prepaid.funding.manual`, owner = the account's tenant;
+- exactly one posting is made.
+
+10. One `LedgerPostingAuthorization` row exists (the checker, the grant, 2 accounts). Two ALLOWED audit rows
+exist (request by the maker, approve by the checker carrying the ledger id). The request is APPROVED. No code
+appears in audit, security events or worker logs.
+
+### Negative, concurrency and rollback results (EXECUTED; 19/19 in `prepaid-funding-verification.e2e`)
+
+- **V2 delivery:**
+  - V2a: an unverified address is refused before anything is queued.
+  - V2b: a superseded code is never delivered and is redacted.
+  - V2c: an email change stops delivery and revokes the assignment.
+  - V2d: an outage keeps the message pending, retries with the same code and logs only the id.
+  - V2e: a timeout leads to a retry and exactly one delivery.
+  - V2f: two concurrent workers deliver each message exactly once (`SKIP LOCKED`).
+  - V2g: a message near expiry is not sent late, and an expired one is redacted.
+  - V2h: `telvyn_app` and `telvyn_finance` get 42501 on the outbox, and `telvyn_authn` cannot change an
+    address or `emailVerifiedAt`.
+- **V3 compromised general API:**
+  - V3a: amount, account and reference substitutions are refused (FN003), and a used confirmation cannot be
+    reused.
+  - V3b: manufactured grants or confirmations are refused (42501 / SG005).
+- **V4 concurrency:**
+  - V4a: the attempt limit stays atomic under concurrency.
+  - V4b: DL-1 reciprocal approvals.
+  - V4c: approval racing revocation — no approval commits after the revocation.
+- **V5 lost response, rollback and refusals:**
+  - V5a: lost response after commit.
+  - V5b: an injected failure after posting rolls back everything.
+  - V5c: refusals for:
+    - wrong currency (FN006);
+    - zero, negative or oversized amounts, an empty or malformed bank reference, or a future value date
+      (FN004 in the database even with a valid grant);
+    - a missing bank reference at the API (400);
+    - a customer-tenant actor (FN001);
+    - another request's details hash (FN012, stale).
+- **V6 audit and ownership:**
+  - V6a: FA007 forgeries are refused.
+  - V6b: the runtimes cannot post, decide or rewrite a request outside the definers. `telvyn_finance` may
+    call `ledger_post` but is refused with LG0xx and no posting.
+
+### Corrections made in this workstream
+
+- **TXSIG-DELIVERY-001 (worker):** `AuthnMessageDeliveryService` runs in the authentication service as
+  `telvyn_authn`. It sends one message per transaction with `FOR UPDATE SKIP LOCKED`, and only while all of
+  these hold: the confirmation is usable for at least 15 s more; the recipient is the actor's current,
+  verified, active address; the body still carries a code. It stamps `sentAt` after the transport accepts,
+  which redacts the code. On a 10 s timeout it rejects before aborting, so a late acceptance is not treated
+  as acceptance. The sweep redacts codes that can no longer be used. The outbox guard purges bodies older
+  than 30 days (migration 37). Logs carry ids and counts only. Step-up confirmation now also requires a
+  verified email (403 otherwise).
+- **DL-1 (cross-approval deadlock, accepted residual in §4D):** `prepaid_funding_request_approve` takes the
+  advisory locks of the checker and the requester in one order: tenants first, then users, sorted. It does
+  this before `funding_actor_hold`, so two operators approving each other's **funding** requests serialize
+  and cannot deadlock. The fix is INFERRED from the lock order; the pre-fix deadlock was not reproduced.
+  V4b passes in 4 of 4 rounds. A governance approval racing a funding approval, or an email change racing
+  an approval, can still deadlock (fail-safe 40P01 / 55P03 → 503): GOV-DL-001.
+- **FA007 (RR-2-AUD):** a deferred constraint trigger, `financial_audit_change_bound`, runs at commit
+  (SECURITY DEFINER, owner `telvyn_ledger_fn`). An ALLOWED `billing_account.provision` audit row needs a
+  `BillingAccount` that the same actor provisioned in the same transaction, and only one such row is allowed
+  per account, for the row's tenant. An ALLOWED `billing_account.transition` row needs the matching
+  `BillingAccountTransition` (same account, tenant, key, actor and actor tenant, same transaction), one per
+  key. Evidence:
+  - V6a: forgeries without a change are refused;
+  - `billing-account-provisioning.e2e`: inside a real provisioning, a duplicate row is
+    refused (FA007), a misattributed-tenant row is refused by the composite account / tenant foreign key
+    (23503; the FA007 tenant clause is defence in depth), and the single true row commits.
+- **Independent security review of this workstream (read-only):** no critical / high. Fixed:
+  - FA007 tenant binding;
+  - the post-send eligibility re-check, logged by id;
+  - the retention partial index;
+  - stronger tests.
+  Recorded residuals: EMAIL-VERIFY-001, GOV-DL-001, the operation allowlist (part of RR-2-AUD-META), and
+  that V4b does not prove the pre-fix interleaving.
+
+### Residuals (owner-visible)
+
+- **TXSIG-DELIVERY-001 (PARTIAL):** connecting a production transport is an owner decision:
+  - provider;
+  - SPF / DKIM / DMARC;
+  - the secret held only in the authn trust domain;
+  - delivery monitoring.
+  Until then funding stays impossible outside tests (fail-closed).
+- **Phishing and relay:** the confirmation is out of band and shows the exact details, but it is **not
+  phishing-resistant signing**. An attacker who controls a person's mailbox and relays their TOTP can
+  complete that person's step, and a person can be socially engineered into reading a code back.
+  Maker-checker still requires a second, independent person.
+- **RR-2-AUD-META (Low):** `telvyn_finance` still composes the content (permission, grant id, before /
+  after, IP, user agent) of the provisioning and lifecycle audit rows it writes, and can write ALLOWED rows
+  under other operation names. FA007 binds the provisioning and transition rows to a real change, tenant
+  and actor, but not their metadata.
+- **EMAIL-VERIFY-001 (Low today):** the database does not clear `emailVerifiedAt` when `email` changes, and
+  the general API can write both. For funding, the EMAIL_CHANGED revocation closes the gap. It must be fixed
+  before any confirmation purpose that does not depend on a financial assignment.
+- **Delivery race:** a supersede or email change that commits during a send (≤ 10 s) cannot be prevented
+  without locking the user row. It is detected and logged by id, and the delivered code cannot authorize
+  money (a superseded code is dead; an email change revokes the assignment).
+- **One human, several accounts:** maker and checker are compared by user id (unchanged from §4D).
+- **30-day purge:** SOURCE-INSPECTED and drift-pinned only, not E2E-tested (it would need rows older than
+  30 days).
+- **Production transport, FUND-RECON-001, FUND-REV-001, FUND-REFUND-001, UI-FUND-001, UI-GOV-001:** open
+  (sequence in ROADMAP).
+
+### Regression (EXECUTED on the final code unless stated)
+
+- **Clean replay:**
+  - `telvyn_trust_scratch_13`: first draft of migration 37;
+  - `telvyn_trust_scratch_14`: final migration — 37 migrations + seed, drift 16/16, privilege 4/4 OK.
+- **`verify-clean`:**
+  - rebuilt again from empty with the final migration 37: 37 applied, 0 failed / rolled back, checksums
+    37/37 equal to the on-disk LF content (36 equal to the git blobs);
+  - drift 16/16 (`FUNDING_VERIFICATION_DRIFT_OK`) and privilege 4/4 OK, also re-run after the last E2E;
+  - E2E markers re-applied and Gate B passes.
+- **Full guarded E2E on `verify-clean`:**
+  - final code, single uninterrupted run (run 3): **45 files (42 passed, 3 skipped), 591 tests (588 passed,
+    3 skipped)**, 419 s. No lease loss, no "heartbeat stalled".
+  - Skips (unchanged): `e2e-lease-drill`, `telecom-engine-live` and `telecom-engine-apply-live` (opt-in).
+  - Key suites: `prepaid-funding-verification` 19/19, `prepaid-funding` 21/21, `billing-account-provisioning`
+    34/34 (incl. FA007), `financial-trust-boundary` (FIN-TRUST) 28/28, `financial-permission-governance`
+    45/45, `process-isolation` 11/11.
+  - Earlier runs on this branch: run 1 (before the security-review fixes) and run 2 (before the FA007
+    provisioning case existed) were each 45 files / 590 tests, 587 passed, 3 skipped.
+  - Focused runs: the verification suite failed 2 of 19 on its first run (test-shape issues, fixed). The
+    FA007 provisioning case failed once: a misattributed tenant raises 23503 (composite FK), not FA007.
+    The expectation was corrected and the docs record the distinction.
+  - Baseline on `main` `1e7f1f5` (before any change): 44 files (41 / 3 skipped), 571 tests (568 / 3 skipped).
+- **API unit:** 66 files / 894 tests passed. This includes `authn-message-delivery` 6/6 and
+  `service-config` 15/15.
+- **Web:** 39 files / 257 tests passed.
+- **Other checks:**
+  - typecheck and lint clean for api and web;
+  - `prisma validate` OK;
+  - `pnpm -r build`: api and web production builds done;
+  - gitleaks 8.30.1 (`--redact`) on the 23 changed / new files: no leaks.
+- **CI for this branch:** see the PR (recorded on merge).
+
+**13-3C-V verdict:** the funding operation, its trusted delivery path, RR-2 and RR-TXSIG-001 are VERIFIED for
+money movement through real services and restricted roles; VC-REBUILD-001 is CLOSED; RR-2-AUD is narrowed by
+FA007; TXSIG-DELIVERY-001 is PARTIAL (production transport owner-gated). **NOT deployed, NOT commercially
+active; Commercial Beta NOT READY.**
+
 ## 5. Security and production-activation register
 
 | ID | Finding | Severity | Component | Phase | Acceptance criteria | Activation impact |
@@ -350,13 +574,18 @@ ADR-0025 production prerequisites remain).
 | POL-REFUND-001 | Refund vs forfeit at closure | Owner decision | policy | 13-8 / Phase 15 | Owner decision recorded | **DECIDED (2026-12-01): refund, never forfeit** — enforced by BL008 until FUND-REFUND-001 exists |
 | CI-NODE20 | Node 20 actions deprecation | Low | CI | Maintenance | Actions upgraded | None |
 | ENV-CHK-001 | Historical local-verify S4 checksum differs (applied pre-fix) | Low (env-only) | local-verify DB | None (preserved) | Not used as evidence; CI replay authoritative | None |
-| TXSIG-DELIVERY-001 | No authentication-domain sender for `AuthnMessageOutbox` (confirmation codes) | High (activation, fail-closed) | authn / ops | Before production funding | Sender in the authn trust domain; delivery tested; general `EmailOutbox` never used | **OPEN** — funding impossible until delivered |
-| RR-2-AUD | Finance can add extra ALLOWED audit rows for provisioning / lifecycle | Low | finance service | Unscheduled | Those audit writes moved into their definers | **OPEN** |
+| TXSIG-DELIVERY-001 | No authentication-domain sender for `AuthnMessageOutbox` (confirmation codes) | High (activation, fail-closed) | authn / ops | Before production funding | Sender in the authn trust domain; delivery tested; general `EmailOutbox` never used. *13-3C-V:* worker built and verified with an in-memory transport (§4E, ADR-0026 F13) | **PARTIAL** — production transport (provider, SPF/DKIM/DMARC, authn-held secret, monitoring) owner-gated; `AUTHN_MAIL_TRANSPORT=disabled` only, funding impossible outside tests |
+| RR-2-AUD | Finance can add extra ALLOWED audit rows for provisioning / lifecycle | Low | finance service | Unscheduled | Those audit writes bound to their real change | **CLOSED for orphan / duplicate ALLOWED rows (13-3C-V, FA007, §4E V6a)**; residual RR-2-AUD-META |
 | FUND-RECON-001 | No bank reconciliation of `cash_clearing` | Medium | billing ops | Before commercial funding | Reconciliation procedure / report | **OPEN** |
 | FUND-REV-001 | No reversal of a posted funding | Medium | ledger | Before commercial funding | Catalogued reversing operation with maker-checker | **OPEN** |
 | FUND-REFUND-001 | No refund operation at closure | Medium | ledger | Before closing a funded account | Catalogued refund operation with maker-checker | **OPEN** (BL008 blocks closure meanwhile) |
 | UI-FUND-001 | No web UI for prepaid funding (API only) | Medium (constitution deviation) | web | Before commercial activation | Funding screens (request, confirmation, review with details hash, decide, history) | **OPEN** — recorded in ADR-0026 |
-| VC-REBUILD-001 | Local `verify-clean` holds two rolled-back attempts of `20261201120000`; Gate B refuses it | Low (env-only) | local verify DB | Before next local E2E there | Owner-approved rebuild from empty | **OPEN** |
+| VC-REBUILD-001 | Local `verify-clean` holds two rolled-back attempts of `20261201120000`; Gate B refuses it | Low (env-only) | local verify DB | Before next local E2E there | Owner-approved rebuild from empty | **CLOSED (13-3C-V, §4E)** — rebuilt from LF blobs; 36/36 checksums equal git; then 37 |
+| RR-2-AUD-META | Finance composes the content (details, IP, user agent) of the provisioning / lifecycle audit rows it writes | Low | finance service | Unscheduled | Audit content derived inside the definers, or external append-only sink | **OPEN** |
+| FUND-DL-001 | Cross-approval deadlock of funding approvals (accepted residual in §4D) | Low | funding definers | 13-3C-V | Deterministic lock order | **CLOSED (DL-1, ADR-0026 F14; §4E V4b; fix INFERRED, pre-fix deadlock not reproduced)** |
+| FUND-ID-001 | One human holding two governed user accounts could be maker and checker | Low (operational) | identity | Before commercial funding | Operator identity proofing (operational control) | **OPEN** (owner-visible residual) |
+| EMAIL-VERIFY-001 | `emailVerifiedAt` not cleared by the database on email change; general API writes both columns | Low (today) | DB identity | Before a non-financial confirmation purpose | Clear on change in the DB; verification written only by a definer | **OPEN** |
+| GOV-DL-001 | Governance approval vs funding approval (or email change vs approval) can deadlock across two tenants | Low (fail-safe 40P01 / 55P03 → 503) | DB definers | Unscheduled | Same sorted pre-lock in `fin_gov_request_approve` | **OPEN** |
 | M-R02 | IP / user-agent retention policy | Owner decision | audit | Before production | Decision recorded | Production |
 
 **Checksum note (EXECUTED):** on `verify-clean` all 25 applied checksums equal the committed migration

@@ -123,8 +123,11 @@ export class StepUpConfirmationService {
     const rendered = await this.render(binding, details);
     if (!rendered) throw new StepUpError("invalid_operation");
 
+    // 13-3C-V (TXSIG-DELIVERY-001): only the actor's own VERIFIED address receives a code;
+    // the delivery worker re-checks that it is still current and verified when it sends.
     const users = await this.prisma.$queryRaw<Array<{ email: string }>>`
-      SELECT "email" FROM "User" WHERE "id" = ${binding.userId}::uuid AND "deletedAt" IS NULL AND "status" = 'ACTIVE'`;
+      SELECT "email" FROM "User" WHERE "id" = ${binding.userId}::uuid AND "deletedAt" IS NULL AND "status" = 'ACTIVE'
+         AND "emailVerifiedAt" IS NOT NULL`;
     const email = users[0]?.email;
     if (!email) throw new StepUpError("not_eligible");
 

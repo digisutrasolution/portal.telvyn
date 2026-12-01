@@ -1,4 +1,4 @@
-import { DynamicModule, Module } from "@nestjs/common";
+import { DynamicModule, Logger, Module } from "@nestjs/common";
 import { AuthnPrismaService } from "@/infra/trust-prisma.service";
 import { AUTHN_CONFIG, type AuthnConfig } from "@/config/authn-env";
 import { JtiReplayCache } from "@/common/internal/caller-assertion";
@@ -14,10 +14,12 @@ import { MfaService } from "./mfa.service";
 import { StepUpIssuer } from "./step-up-issuer.service";
 import { deriveConfirmationMacKey, StepUpConfirmationService } from "./step-up-confirmation.service";
 import { TotpFailureLimiter } from "./totp-failure-limiter";
+import { AuthnMessageDeliveryService, DEFAULT_DELIVERY_OPTIONS } from "./authn-message-delivery.service";
 
 /**
  * Authentication service module graph (ADR-0025 I1): telvyn_authn client, MFA,
- * step-up issuance, out-of-band confirmation (ADR-0026 F9) and the internal controller — nothing else. Built from ONE
+ * step-up issuance, out-of-band confirmation (ADR-0026 F9), its outbox delivery / retention
+ * worker (TXSIG-DELIVERY-001) and the internal controller — nothing else. Built from ONE
  * config object (no global), so a test process can host it next to the others.
  */
 @Module({})
@@ -40,6 +42,17 @@ export class AuthnModule {
         {
           provide: StepUpConfirmationService,
           useFactory: (p: AuthnPrismaService, c: AuthnConfig) => new StepUpConfirmationService(p, deriveConfirmationMacKey(c.mfaEncryptionKey)),
+          inject: [AuthnPrismaService, AUTHN_CONFIG],
+        },
+        {
+          provide: AuthnMessageDeliveryService,
+          // No production transport is approved (config "disabled" → null): nothing is sent,
+          // the retention sweep still runs. outboxIntervalSeconds 0 = no background loop.
+          useFactory: (p: AuthnPrismaService, c: AuthnConfig) =>
+            new AuthnMessageDeliveryService(p, null, new Logger("AuthnMessageDelivery"), {
+              ...DEFAULT_DELIVERY_OPTIONS,
+              intervalMs: c.outboxIntervalSeconds * 1000,
+            }),
           inject: [AuthnPrismaService, AUTHN_CONFIG],
         },
         {

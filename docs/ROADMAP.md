@@ -127,7 +127,8 @@ work merged with 13-2A (PR #26).
 | 13-3A | Financial trust-boundary remediation (ADR-0023): three runtime identities, owner-only protected authority, catalogue-keyed single-use posting authorization, mandatory posting audit | Implemented + verified; **merged** (PR #42, `main` `5f7f10e`); FIN-TRUST-001/002/003 remediated for credential compromise; residual TB-RR-1 (process isolation) needs an owner decision; NOT deployed |
 | 13-3B | Maker-checker governance for financial-key assignment (OSF-GOV-001) — the first runtime assignment path, recognised by the 13-3A guards | **Implemented + verified** `feat/phase-13-3b-financial-governance` (ADR-0024, owner-authorized 2026-11-30); gate evidence EXECUTED; NOT deployed; no real-user assignment; governance UI deferred (UI-GOV-001) |
 | TB-RR-1 | Process isolation of authentication trust and financial execution (authn-svc / finance-svc, isolated TOTP key, operation-bound step-up attestations) | **Implemented + verified (ADR-0025, 2026-12-01)**, not deployed. Production prerequisites remain: transport mTLS / pg_hba, KMS for the TOTP key, compiled image, per-role connection limits, cross-replica jti cache. RR-TXSIG-001 (transaction signing) open |
-| 13-3C | Counterparty treatment + first catalogued operation (`prepaid.funding.manual`), mandatory positive end-to-end posting test | **Implemented** `feat/phase-13-3c-prepaid-funding` (ADR-0026, owner-authorized 2026-12-01); RR-2 + RR-TXSIG-001 closed for money movement; NOT deployed; funding screens deferred (UI-FUND-001); sender TXSIG-DELIVERY-001 open |
+| 13-3C | Counterparty treatment + first catalogued operation (`prepaid.funding.manual`), mandatory positive end-to-end posting test | **Merged** (PR #46, `main` `1e7f1f5`; PR CI 142943462223, post-merge CI 142954306929) (ADR-0026, owner-authorized 2026-12-01); RR-2 + RR-TXSIG-001 closed for money movement; NOT deployed; funding screens deferred (UI-FUND-001) |
+| 13-3C-V | Funding verification and completion: verify-clean rebuild (VC-REBUILD-001), authentication-domain delivery worker (TXSIG-DELIVERY-001), DL-1 lock order, FA007 change-bound audit (RR-2-AUD), requirements reconciliation, positive + negative posting evidence | **Implemented + verified** `feat/phase-13-3c-v-funding-verification` (owner-authorized 2026-12-02; acceptance §4E); NOT deployed; production transport owner-gated |
 | 13-3D.. | Balance read function, wallet projection, closure obligations | Not started |
 
 **13-3B decisions (ADR-0024 G1–G10, Accepted 2026-11-30; taken by engineering under the owner's 13-3B
@@ -194,6 +195,24 @@ the SECURITY DEFINER `billing.billing_account_transition`; the runtime holds no 
 `billing.account.suspend` / `billing.account.close`; fresh step-up and reason code on every transition; no
 auto-grant, no runtime assignment path. D4 ACTIVE↔SUSPENDED, ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE,
 CLOSING→CLOSED; CLOSED terminal. Closure needs a zero ledger balance; refund/forfeit stays 13-8 / Phase 15.
+
+### Remaining funding scope — implementation sequence (prepared in 13-3C-V; none started; 13-3D not started)
+
+Each step needs its own owner authorization. None assigns a real-user financial permission, takes a live
+payment, deploys, or activates anything commercially.
+
+| # | Item | Scope | Depends on | Why this position |
+|---|---|---|---|---|
+| 1 | TXSIG-DELIVERY-001 (production transport) | Owner-chosen provider behind `AuthnMailTransport`; SPF / DKIM / DMARC; secret only in the authn domain; egress limit; delivery alerting | Owner decision (provider) | Without it no funding can be confirmed outside tests |
+| 2 | UI-FUND-001 | Funding screens on the design system: request, confirmation entry, review with details hash, approve / reject / cancel, history; accessible; E2E | 1 (to be usable), existing API | Constitution definition of done (API + UI) |
+| 3 | UI-GOV-001 | Governance screens (request, review, decide, revoke, history) | existing API | Same deviation as 2; funders are assigned through governance |
+| 4 | FUND-RECON-001 | Bank reconciliation of `cash_clearing:<CUR>`: statement import or manual match, unmatched / ageing report, maker-checker exceptions | 13-3C ledger | Turns operator-attested receipts into verified receipts (R7) |
+| 5 | FUND-REV-001 | Catalogued reversing operation for a posted funding (maker-checker, out-of-band confirmation, reversal legs, linked to the original) | 4 (reason evidence) | A wrong posting can only be corrected by a reversal |
+| 6 | FUND-REFUND-001 | Refund at closure (POL-REFUND-001: refund, never forfeit); lifts BL008 for refunded accounts | 5, payment-rail decision | Needed before any funded account can close |
+
+Cross-cutting before any commercial funding: SEC-RLS-001, SEC-DEP-001, OPS-READ-001, OPS-POOL-001, the
+ADR-0025 production prerequisites, EMAIL-VERIFY-001 (before any non-financial confirmation purpose) and
+GOV-DL-001 / RR-2-AUD-META (hardening).
 
 ## Dependency spine (critical path)
 

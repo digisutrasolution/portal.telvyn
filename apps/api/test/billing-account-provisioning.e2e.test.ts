@@ -71,7 +71,7 @@ async function pgCode(fn: () => Promise<unknown>): Promise<string> {
   } catch (e: unknown) {
     const err = e as { code?: string; meta?: { code?: string }; message?: string };
     if (err.meta?.code) return err.meta.code;
-    const m = /\b(BP0\d\d|42501|23\d{3})\b/.exec(err.message ?? "");
+    const m = /\b(BP0\d\d|FA0\d\d|42501|23\d{3})\b/.exec(err.message ?? "");
     return m ? m[1] : `NO_META_CODE(${err.code ?? "?"})`;
   }
   return "NO_ERROR";
@@ -533,6 +533,47 @@ describe("atomicity — complete rollback (BA-14)", () => {
     expect(await accountsFor(t.id)).toHaveLength(0);
     expect(await fix.ledgerAccount.count({ where: { tenantId: t.id } })).toBe(0);
     expect(await consumedAt(g2)).toBeNull();
+  });
+
+  it("FA007 (RR-2-AUD): inside a real provisioning, a second ALLOWED row or one naming another tenant is refused; exactly one true row commits", async () => {
+    const a = await actor();
+    const t = await tenant();
+    const other = await tenant();
+    const run = async (rows: Array<{ tenantId: string }>, immediate: boolean) => {
+      const g = await grant(a);
+      const op = { label: uniq("fa007"), key: key() };
+      await bindStepUp(fix, a, PURPOSE, g, { targetTenantId: t.id, currency: "USD", label: op.label, isDefault: false, idempotencyKey: op.key });
+      return pgCode(() =>
+        finance.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
+          await platformContext(tx, a.userId);
+          const [acc] = await callProvision(tx, a, g, t.id, op);
+          for (const r of rows) {
+            await tx.$executeRawUnsafe(
+              `INSERT INTO "FinancialAuditEvent" ("operation","decision","actorUserId","actorTenantId","tenantId","billingAccountId","permission","stepUpGrantId","reasonCode","idempotencyKey")
+               VALUES ('billing_account.provision','ALLOWED',$1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6::uuid,'ACCOUNT_PROVISIONED',$7)`,
+              a.userId,
+              a.tenantId,
+              r.tenantId,
+              acc.billing_account_id,
+              PERM,
+              g,
+              op.key,
+            );
+          }
+          // Prisma's COMMIT error carries no SQLSTATE: make the deferred check fire now.
+          if (immediate) await tx.$executeRawUnsafe(`SET CONSTRAINTS "financial_audit_change_bound" IMMEDIATE`);
+        }, TX),
+      );
+    };
+    expect(await run([{ tenantId: t.id }, { tenantId: t.id }], true)).toBe("FA007"); // duplicate
+    // Misattributed tenant: already refused by the composite (billingAccountId, tenantId) FK;
+    // FA007's tenant clause is defence in depth behind it.
+    expect(await run([{ tenantId: other.id }], true)).toBe("23503");
+    expect(await accountsFor(t.id)).toHaveLength(0);
+    // Positive control: the single true row commits (FA007 and BP010 both satisfied at COMMIT).
+    expect(await run([{ tenantId: t.id }], false)).toBe("NO_ERROR");
+    expect(await accountsFor(t.id)).toHaveLength(1);
   });
 });
 
