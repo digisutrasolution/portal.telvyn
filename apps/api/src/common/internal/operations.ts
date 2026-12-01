@@ -3,6 +3,13 @@ import { STEP_UP_PURPOSE_PATTERN } from "@/common/step-up";
 import { ProvisionBillingAccountDto } from "@/billing/billing-account-provisioning.contract";
 import { TransitionBillingAccountDto } from "@/billing/billing-account-lifecycle.contract";
 import {
+  ApproveFundingRequestDto,
+  CancelFundingRequestDto,
+  CreateFundingRequestDto,
+  ListFundingRequestsQuery,
+  RejectFundingRequestDto,
+} from "@/billing/prepaid-funding.contract";
+import {
   ApproveFinancialPermissionRequestDto,
   CancelFinancialPermissionRequestDto,
   CreateFinancialPermissionRequestDto,
@@ -22,7 +29,15 @@ import {
  * of the authenticator (a code) and the financial service still requires a valid
  * step-up attestation for every write and re-derives authority from the database.
  */
-export const AUTHN_OPERATIONS = ["mfa.enroll", "mfa.enable", "mfa.disable", "mfa.verify_login", "step_up.issue"] as const;
+export const AUTHN_OPERATIONS = [
+  "mfa.enroll",
+  "mfa.enable",
+  "mfa.disable",
+  "mfa.verify_login",
+  "step_up.issue",
+  // ADR-0026 F9: start an out-of-band confirmation for a money-moving purpose.
+  "step_up.confirm_begin",
+] as const;
 export type AuthnOperation = (typeof AUTHN_OPERATIONS)[number];
 
 export const FINANCE_OPERATIONS = [
@@ -39,6 +54,14 @@ export const FINANCE_OPERATIONS = [
   "financial_permission.list_requests",
   "financial_permission.get_request",
   "financial_permission.list_assignments",
+  // Phase 13-3C prepaid manual funding (ADR-0026 F11). Reads go through finance for the
+  // same reason as governance: telvyn_app holds no privilege on PrepaidFundingRequest.
+  "prepaid_funding.request",
+  "prepaid_funding.approve",
+  "prepaid_funding.reject",
+  "prepaid_funding.cancel",
+  "prepaid_funding.list",
+  "prepaid_funding.get",
 ] as const;
 export type FinanceOperation = (typeof FINANCE_OPERATIONS)[number];
 
@@ -65,6 +88,20 @@ export const StepUpIssueRequest = z
     /** The immutable details of the protected request (validated per purpose). */
     operation: z.record(z.unknown()),
     code: TotpCode,
+    /** ADR-0026 F9: required (both) for a money-moving purpose, absent otherwise. */
+    confirmationId: Uuid.optional(),
+    confirmationCode: z.string().regex(/^\d{8}$/).optional(),
+  })
+  .strict()
+  .refine((v) => (v.confirmationId === undefined) === (v.confirmationCode === undefined), "confirmationId and confirmationCode go together");
+
+export const StepUpConfirmBeginRequest = z
+  .object({
+    userId: Uuid,
+    sessionId: Uuid,
+    tenantId: Uuid,
+    purpose: z.string().regex(STEP_UP_PURPOSE_PATTERN),
+    operation: z.record(z.unknown()),
   })
   .strict();
 
@@ -76,6 +113,12 @@ export interface MfaEnableResponse {
 }
 export interface MfaVerifyLoginResponse {
   ok: boolean;
+}
+export interface StepUpConfirmBeginResponse {
+  confirmationId: string;
+  expiresAt: string;
+  channel: "EMAIL";
+  destinationHint: string;
 }
 export interface StepUpIssueResponse {
   grantId: string;
@@ -160,3 +203,19 @@ export interface InternalErrorBody {
   problemCode?: string;
   reason?: string;
 }
+
+// ---- prepaid funding (ADR-0026 F11) -----------------------------------------------------
+export const FundingCreateInternal = z
+  .object({ actor: AssertedActor, request: CreateFundingRequestDto, correlationId: CorrelationId })
+  .strict();
+export const FundingApproveInternal = z
+  .object({ actor: AssertedActor, requestId: Uuid, request: ApproveFundingRequestDto, correlationId: CorrelationId })
+  .strict();
+export const FundingRejectInternal = z
+  .object({ actor: AssertedActor, requestId: Uuid, request: RejectFundingRequestDto, correlationId: CorrelationId })
+  .strict();
+export const FundingCancelInternal = z
+  .object({ actor: AssertedActor, requestId: Uuid, request: CancelFundingRequestDto, correlationId: CorrelationId })
+  .strict();
+export const FundingListInternal = z.object({ actor: AssertedActor, query: ListFundingRequestsQuery }).strict();
+export const FundingGetInternal = z.object({ actor: AssertedActor, requestId: Uuid }).strict();

@@ -44,6 +44,35 @@ import {
   GovernanceDeniedDetailsSchema,
   type GovernanceOperation,
 } from "./financial-permission-governance.contract";
+import {
+  FUNDING_ALLOWED_REASON_CODES,
+  FUNDING_APPROVE_OPERATION,
+  FUNDING_CANCEL_OPERATION,
+  FUNDING_DENIED_REASON_CODES,
+  FUNDING_REJECT_OPERATION,
+  FUNDING_REQUEST_OPERATION,
+  FundingDeniedDetailsSchema,
+  PREPAID_FUNDING_PERMISSION,
+  type FundingOperation,
+} from "./prepaid-funding.contract";
+
+/**
+ * Phase 13-3C (ADR-0026) prepaid funding operations: DENIED attempts only from this
+ * writer. ALLOWED funding events are written by the billing.prepaid_funding_*
+ * definers in the same transaction as the request change (FN090) and the ledger
+ * posting; the database refuses an ALLOWED prepaid.funding.* row from any other
+ * writer (FA006).
+ */
+function fundingAuditSpec(operation: FundingOperation): [string, FinancialAuditOperationSpec] {
+  return [
+    operation,
+    {
+      permission: PREPAID_FUNDING_PERMISSION,
+      allowed: { before: null, after: null, details: null, reasonCodes: FUNDING_ALLOWED_REASON_CODES },
+      denied: { details: FundingDeniedDetailsSchema, reasonCodes: FUNDING_DENIED_REASON_CODES },
+    },
+  ];
+}
 
 /**
  * Phase 13-3B (ADR-0024) governance operations: DENIED attempts only. The
@@ -146,6 +175,10 @@ export const FINANCIAL_AUDIT_OPERATIONS: ReadonlyMap<string, FinancialAuditOpera
   governanceAuditSpec(FIN_PERM_REJECT_OPERATION),
   governanceAuditSpec(FIN_PERM_CANCEL_OPERATION),
   governanceAuditSpec(FIN_PERM_REVOKE_OPERATION),
+  fundingAuditSpec(FUNDING_REQUEST_OPERATION),
+  fundingAuditSpec(FUNDING_APPROVE_OPERATION),
+  fundingAuditSpec(FUNDING_REJECT_OPERATION),
+  fundingAuditSpec(FUNDING_CANCEL_OPERATION),
 ]);
 
 /**

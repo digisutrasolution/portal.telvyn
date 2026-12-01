@@ -64,6 +64,11 @@ model User {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
+  // Phase 13-3C (ADR-0026): out-of-band confirmations, authn outbox, prepaid funding requests.
+  stepUpConfirmations      StepUpConfirmation[]    @relation("StepUpConfirmationUser")
+  authnMessages            AuthnMessageOutbox[]    @relation("AuthnMessageOutboxUser")
+  fundingRequestsRequested PrepaidFundingRequest[] @relation("PrepaidFundingRequestRequester")
+  fundingRequestsDecided   PrepaidFundingRequest[] @relation("PrepaidFundingRequestDecidedBy")
 
   @@index([tenantId])
 }
@@ -145,6 +150,10 @@ model Tenant {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
+  // Phase 13-3C (ADR-0026)
+  stepUpConfirmations    StepUpConfirmation[]    @relation("StepUpConfirmationTenant")
+  fundingRequests        PrepaidFundingRequest[] @relation("PrepaidFundingRequestTenant")
+  fundingRequestsAsMaker PrepaidFundingRequest[] @relation("PrepaidFundingRequestRequesterTenant")
 
   @@index([status])
 }
@@ -176,6 +185,7 @@ model Membership {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
+  fundingRequestsRequested PrepaidFundingRequest[] @relation("PrepaidFundingRequestRequesterMembership") // Phase 13-3C
 
   @@unique([userId, tenantId])
   @@index([tenantId])
@@ -285,6 +295,7 @@ model Session {
 
   refreshTokens RefreshToken[]
   stepUpGrants  StepUpGrant[]
+  stepUpConfirmations StepUpConfirmation[] @relation("StepUpConfirmationSession") // Phase 13-3C
 
   @@index([userId, revokedAt])
   @@index([expiresAt])
@@ -1356,6 +1367,7 @@ model LedgerTransaction {
   financialAuditEvents FinancialAuditEvent[]
   // Phase 13-3A: the authorization consumed by this posting.
   postingAuthorizations LedgerPostingAuthorization[]
+  fundingRequest PrepaidFundingRequest? // Phase 13-3C: the approved funding request that posted it
 
   @@index([ownerTenantId, effectiveAt])
   @@index([correlationId])
@@ -1483,6 +1495,7 @@ model BillingAccount {
   transitions BillingAccountTransition[]
   // Phase 13-3A posting authorizations — written only by billing.ledger_context_authorize.
   postingAuthorizations LedgerPostingAuthorization[]
+  fundingRequests PrepaidFundingRequest[] // Phase 13-3C (ADR-0026)
 
   @@unique([id, tenantId]) // composite-FK target for same-tenant lineage (and S2 audit attribution)
   @@unique([id, tenantId, currency]) // composite-FK target for LedgerAccount links (S4, BA-04)
@@ -1515,6 +1528,10 @@ model StepUpGrant {
   // request this grant authorizes. CHECK ^[0-9a-f]{64}$; insertable only by
   // telvyn_authn, immutable after insert (SG001); the general runtime role has no access.
   operationDigest String?
+  // ADR-0026 F9 (RR-TXSIG-001): the out-of-band confirmation this grant was issued against.
+  // Required for confirmation purposes (SG005); one grant per confirmation; immutable (SG001).
+  confirmationId  String?             @unique @db.Uuid
+  confirmation    StepUpConfirmation? @relation("StepUpGrantConfirmation", fields: [confirmationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   expiresAt  DateTime  @db.Timestamptz(6)
   consumedAt DateTime? @db.Timestamptz(6)
   createdAt  DateTime  @default(now()) @db.Timestamptz(6)
@@ -1527,6 +1544,9 @@ model StepUpGrant {
   financialPermissionRequest  FinancialPermissionRequest? @relation("FinancialPermissionRequestStepUp")
   financialPermissionDecision FinancialPermissionRequest? @relation("FinancialPermissionRequestDecisionStepUp")
   financialPermissionEvents   FinancialPermissionEvent[]  @relation("FinancialPermissionEventStepUp")
+  // Phase 13-3C (ADR-0026): funding actions this grant authorized (single use).
+  fundingRequestCreated  PrepaidFundingRequest? @relation("PrepaidFundingRequestStepUp")
+  fundingRequestDecision PrepaidFundingRequest? @relation("PrepaidFundingRequestDecisionStepUp")
 
   @@index([userId, sessionId])
   @@index([tenantId])
@@ -1641,6 +1661,9 @@ model FinancialOperation {
   permission      String
   actorScopes     String[]
   allowedStatuses BillingAccountStatus[]
+  // ADR-0026 F3: CONTEXT = billing.ledger_context_authorize may authorize it; DEDICATED = only the
+  // operation's own definer function may (ledger_context_authorize refuses it, LC008).
+  authorizationPath String                @default("CONTEXT")
   createdAt       DateTime               @default(now()) @db.Timestamptz(6)
   updatedAt       DateTime               @default(now()) @updatedAt @db.Timestamptz(6)
   deletedAt       DateTime?              @db.Timestamptz(6)
@@ -1839,4 +1862,112 @@ model FinancialPermissionEvent {
   @@index([assignmentId])
   @@index([actorUserId, createdAt])
   @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 13-3C (ADR-0026) — out-of-band transaction confirmation (RR-TXSIG-001)
+// and prepaid manual funding (maker-checker).
+// ---------------------------------------------------------------------------
+
+/// Out-of-band confirmation of ONE operation's details (ADR-0026 F9). Written ONLY
+/// by the authentication service (telvyn_authn); the general and financial runtimes
+/// hold no privilege. `codeMac` = HMAC-SHA256(HKDF(MFA_ENCRYPTION_KEY), id:code) —
+/// the code itself is never stored. Lifetime <= 300 s, <= 5 attempts, superseded by
+/// a newer confirmation of the same user and purpose; confirmed at most once.
+model StepUpConfirmation {
+  id              String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  userId          String    @db.Uuid
+  user            User      @relation("StepUpConfirmationUser", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sessionId       String    @db.Uuid
+  session         Session   @relation("StepUpConfirmationSession", fields: [sessionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  tenantId        String    @db.Uuid
+  tenant          Tenant    @relation("StepUpConfirmationTenant", fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  purpose         String // CHECK: a confirmation-required purpose (billing.step_up_requires_confirmation)
+  operationDigest String // CHECK ^[0-9a-f]{64}$
+  codeMac         String // CHECK ^[0-9a-f]{64}$
+  attempts        Int       @default(0) // CHECK 0..5, monotonic
+  expiresAt       DateTime  @db.Timestamptz(6)
+  confirmedAt     DateTime? @db.Timestamptz(6)
+  supersededAt    DateTime? @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  grant    StepUpGrant?         @relation("StepUpGrantConfirmation")
+  messages AuthnMessageOutbox[]
+
+  @@index([userId, purpose, createdAt])
+  @@index([sessionId])
+  @@index([tenantId])
+  @@index([expiresAt])
+}
+
+/// Messages the authentication service must deliver itself (ADR-0026 F9): the
+/// confirmation code and the operation details. Never written or read by the general
+/// API (whose EmailOutbox is a different trust domain). Delivery transport is deploy
+/// configuration in the authentication trust domain (TXSIG-DELIVERY-001).
+model AuthnMessageOutbox {
+  id             String              @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  userId         String              @db.Uuid
+  user           User                @relation("AuthnMessageOutboxUser", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  confirmationId String?             @db.Uuid
+  confirmation   StepUpConfirmation? @relation(fields: [confirmationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  channel        String // CHECK = 'EMAIL'
+  toAddress      String
+  subject        String
+  body           String
+  sentAt         DateTime?           @db.Timestamptz(6)
+  createdAt      DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime            @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@index([sentAt, createdAt])
+  @@index([userId, createdAt])
+  @@index([confirmationId])
+}
+
+/// Prepaid manual funding request (ADR-0026 F4) — maker-checker for every amount.
+/// Written ONLY by the billing.prepaid_funding_* SECURITY DEFINER functions (owner
+/// telvyn_ledger_fn); telvyn_finance reads it, telvyn_app has no privilege. Status
+/// PENDING -> APPROVED | REJECTED | CANCELLED | EXPIRED; terminal rows are immutable
+/// and never deleted. An APPROVED request references the ONE ledger transaction it
+/// posted (debit platform cash_clearing, credit the tenant's customer_funds).
+model PrepaidFundingRequest {
+  id                    String             @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  status                String             @default("PENDING") // CHECK IN (PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED)
+  tenantId              String             @db.Uuid
+  tenant                Tenant             @relation("PrepaidFundingRequestTenant", fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  billingAccountId      String             @db.Uuid
+  currency              Currency
+  billingAccount        BillingAccount     @relation(fields: [billingAccountId, tenantId, currency], references: [id, tenantId, currency], onDelete: Restrict, onUpdate: Restrict)
+  amountMinor           BigInt // CHECK > 0; integer minor units of `currency`
+  bankReference         String // CHECK ^[A-Z0-9][A-Z0-9./-]{3,34}$
+  valueDate             DateTime           @db.Date
+  detailsHash           String // CHECK ^v1:[0-9a-f]{64}$
+  requesterUserId       String             @db.Uuid
+  requesterUser         User               @relation("PrepaidFundingRequestRequester", fields: [requesterUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requesterTenantId     String             @db.Uuid
+  requesterTenant       Tenant             @relation("PrepaidFundingRequestRequesterTenant", fields: [requesterTenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requesterMembershipId String             @db.Uuid
+  requesterMembership   Membership         @relation("PrepaidFundingRequestRequesterMembership", fields: [requesterMembershipId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requestStepUpGrantId  String             @unique @db.Uuid
+  requestStepUpGrant    StepUpGrant        @relation("PrepaidFundingRequestStepUp", fields: [requestStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  idempotencyKey        String // CHECK ^[A-Za-z0-9._:-]{16,128}$
+  expiresAt             DateTime           @db.Timestamptz(6)
+  decidedByUserId       String?            @db.Uuid
+  decidedByUser         User?              @relation("PrepaidFundingRequestDecidedBy", fields: [decidedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionStepUpGrantId String?            @unique @db.Uuid
+  decisionStepUpGrant   StepUpGrant?       @relation("PrepaidFundingRequestDecisionStepUp", fields: [decisionStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionReasonCode    String?
+  decidedAt             DateTime?          @db.Timestamptz(6)
+  ledgerTransactionId   String?            @unique @db.Uuid
+  ledgerTransaction     LedgerTransaction? @relation(fields: [ledgerTransactionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdAt             DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime           @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@unique([requesterUserId, idempotencyKey])
+  @@index([status, createdAt])
+  @@index([tenantId, createdAt])
+  @@index([billingAccountId, createdAt])
+  @@index([requesterTenantId])
+  @@index([requesterMembershipId])
+  @@index([decidedByUserId])
 }

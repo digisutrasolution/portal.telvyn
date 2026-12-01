@@ -246,6 +246,39 @@ non-maker · `FG090` change without event · `FG091` delete / truncate / append-
 `FG093` illegal transition · `FG094` binding immutable · `FG095` FIXTURE without E2E marker · `FG096`
 binding mismatch.
 
+## Prepaid manual funding (Phase 13-3C, ADR-0026) — migrate, enable, diagnose
+
+Status: implemented; **not deployed**; no one holds `billing.funding.manual`.
+
+**Migrating:** same sequence as TB-RR-1 below (pre-window → `prisma migrate deploy` → post-window → grants
+→ drift `PREPAID_FUNDING_DRIFT_OK` → privilege `PRIV_CHECK_FUNDING_OK`). The migration refuses a database
+whose catalogue already holds a non-fixture row. If it fails, nothing is applied (single transaction); a
+failed attempt leaves a rolled-back history row that Gate B refuses — rebuild that verification database
+from empty with owner approval rather than editing history.
+
+**Enabling for an operator (owner-gated, not authorized for production):**
+1. An authentication-domain sender delivers `AuthnMessageOutbox` (TXSIG-DELIVERY-001). Without it no
+   confirmation code reaches anyone and funding stays impossible.
+2. Assign `billing.funding.manual` to at least two platform members through the 13-3B governance flow
+   (two governors, step-up each). MFA is required; changing the holder's email or disabling MFA revokes it.
+
+**Operating flow:** maker verifies the bank transfer → `POST /v1/auth/step-up/confirmations` (purpose
+`prepaid.funding.request`, the exact details) → reads the email, checks amount / account / reference →
+`POST /v1/auth/step-up` with TOTP + confirmation → `POST /v1/billing/funding-requests`. Checker reviews
+`GET …/{id}` → confirmation for `prepaid.funding.approve` with the reviewed `detailsHash` → step-up →
+`POST …/{id}/approve`.
+
+**SQLSTATEs (FN):** `FN001` actor ineligible · `FN002` key missing · `FN003` step-up / confirmation / digest
+· `FN004` arguments (incl. value date in the future or > 90 days old) · `FN005` account not found · `FN006`
+not fundable (mode, currency, no `customer_funds`) · `FN007` account status · `FN008` request not found ·
+`FN009` already decided · `FN010` idempotency conflict · `FN011` duplicate bank reference · `FN012` stale
+details · `FN013` expired · `FN014` operation unavailable (catalogue row disabled / deleted — the emergency
+stop) · `FN020` separation of duties · `FN021` requester no longer eligible · `FN022` cancel by non-maker ·
+`FN090` change without audit · `FN091` binding immutable · `FN093` illegal transition. `SG005` grant without
+a same-transaction confirmation; `LC008` context authorization of a DEDICATED operation.
+
+**A posted funding is never deleted.** Corrections need the future reversing operation (FUND-REV-001).
+
 ## Process isolation (TB-RR-1, ADR-0025) — migrate, run, diagnose
 
 Status: implemented + verified, merged via PR #44 (`main` `2c243b4`); **not deployed**.

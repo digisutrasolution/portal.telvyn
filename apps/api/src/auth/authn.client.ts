@@ -1,11 +1,16 @@
-import { Injectable } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable } from "@nestjs/common";
 import { InternalServiceClient } from "@/common/internal/internal-client";
 import type {
   MfaEnableResponse,
   MfaEnrollResponse,
   MfaVerifyLoginResponse,
+  StepUpConfirmBeginResponse,
   StepUpIssueResponse,
 } from "@/common/internal/operations";
+
+export type StepUpConfirmOutcome =
+  | { ok: true; confirmation: StepUpConfirmBeginResponse }
+  | { ok: false; reason: string };
 
 export type StepUpIssueOutcome =
   | { ok: true; grant: StepUpIssueResponse }
@@ -54,12 +59,34 @@ export class AuthnClient {
     purpose: string;
     operation: Record<string, unknown>;
     code: string;
+    confirmationId?: string;
+    confirmationCode?: string;
   }): Promise<StepUpIssueOutcome> {
     const res = await this.client.callAuthn("step_up.issue", input);
     if (res.status === 201) return { ok: true, grant: res.body as StepUpIssueResponse };
     const body = (res.body ?? {}) as { code?: unknown; reason?: unknown };
     if (res.status === 403 && body.code === "step_up_failed") {
       return { ok: false, reason: typeof body.reason === "string" ? body.reason : "unknown" };
+    }
+    this.client.relay(res);
+  }
+
+  /** ADR-0026 F9: start an out-of-band confirmation (the code never passes through this process). */
+  async beginConfirmation(input: {
+    userId: string;
+    sessionId: string;
+    tenantId: string;
+    purpose: string;
+    operation: Record<string, unknown>;
+  }): Promise<StepUpConfirmOutcome> {
+    const res = await this.client.callAuthn("step_up.confirm_begin", input);
+    if (res.status === 201) return { ok: true, confirmation: res.body as StepUpConfirmBeginResponse };
+    const body = (res.body ?? {}) as { code?: unknown; reason?: unknown };
+    if (res.status === 403 && body.code === "step_up_failed") {
+      return { ok: false, reason: typeof body.reason === "string" ? body.reason : "unknown" };
+    }
+    if (res.status === 429 && body.code === "rate_limited") {
+      throw new HttpException({ message: "Too many confirmations; retry later", code: "rate_limited" }, HttpStatus.TOO_MANY_REQUESTS);
     }
     this.client.relay(res);
   }

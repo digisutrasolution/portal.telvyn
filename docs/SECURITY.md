@@ -1242,3 +1242,26 @@ privileged or malicious operator.
   `NODE_ENV=test`.
 - **Local secrets:** `scripts/dev/isolation-secrets.mjs` writes key files (0600) to git-ignored, docker-ignored
   `.secrets/isolation/`; never prints them; never generates database credentials.
+
+## Prepaid manual funding — RR-2 and RR-TXSIG-001 closed for money movement (Phase 13-3C, 2026-12-02, ADR-0026; NOT deployed)
+
+- **RR-2 (DB-verified digest, F8):** every step-up-protected writer recomputes the operation digest from
+  its own arguments in PostgreSQL (`billing.operation_digest`, byte-identical to the TypeScript canonical
+  form — parity vectors in `prepaid-funding.contract.test.ts`). A compromised financial service can no
+  longer spend an operator's live grant on any other operation. ALLOWED `prepaid.funding.*` audit rows are
+  written only by the definers (FA006). Residual **RR-2-AUD** (Low): extra ALLOWED rows for the
+  pre-existing provisioning / lifecycle operations.
+- **RR-TXSIG-001 (out-of-band confirmation, F9):** request and approve need, besides the TOTP, an 8-digit
+  code delivered with the database-rendered transaction details (tenant, account, amount, bank reference,
+  value date) to the user's email of record. CSPRNG code; only
+  `HMAC-SHA256(HKDF-SHA256(MFA_ENCRYPTION_KEY, "telvyn/step-up-confirmation/v1"), id:code)` is stored;
+  constant-time compare; 300 s; 5 attempts; a newer confirmation supersedes; 10 per user per 15 min (429).
+  Enforced in the database (SG005: the grant insert needs a same-binding confirmation confirmed in the same
+  transaction; unique per grant). `telvyn_app` / `telvyn_finance` have no privilege on confirmations or the
+  outbox (42501 probes). Changing a user's email revokes every financial assignment (`EMAIL_CHANGED`).
+- **Maker-checker** for every amount: two people, two TOTPs, two confirmations; no self-approval (FN020);
+  requester re-checked at approval (FN021); concurrent approvals post exactly once (E2E [17]).
+- **Remaining (owner-visible):** TXSIG-DELIVERY-001 (no authn-domain sender — fail-closed); a user who
+  confirms an operation they did not intend authorizes it; one person's mailbox + relayed TOTP defeats that
+  person's confirmation (the second person still needed); RR-3 unchanged; FUND-REV-001 / FUND-RECON-001.
+- Independent read-only security review of this slice: see `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4D.

@@ -5,7 +5,25 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Added
+- 2026-12-02 — **Phase 13-3C: prepaid manual funding (ADR-0026).** Branch `feat/phase-13-3c-prepaid-funding`;
+  not deployed, not commercially active. First catalogued money-moving operation `prepaid.funding.manual`:
+  maker-checker manual funding of a PREPAID billing account from a verified bank transfer (every amount, no
+  self-approval), posting debit platform `cash_clearing:<CUR>` / credit tenant `customer_funds` in one
+  balanced ledger transaction. Migration `20261201120000_prepaid_manual_funding` (additive): `PrepaidFundingRequest`,
+  `StepUpConfirmation`, `AuthnMessageOutbox`, `StepUpGrant.confirmationId`, `FinancialOperation.authorizationPath`,
+  `billing.prepaid_funding_request_create/_approve/_reject/_cancel`, `billing.operation_digest`,
+  `funding_confirmation_view`, LC008, FA006, `EMAIL_CHANGED` revocation, one `cash_clearing` account per
+  currency, policy `billing.funding.manual` (governed, wildcard-excluded). API: `POST /v1/auth/step-up/confirmations`,
+  step-up `confirmationId` / `confirmationCode`, `POST|GET /v1/billing/funding-requests`, `GET …/{id}`,
+  `POST …/{id}/approve|reject|cancel`. Drift `PREPAID_FUNDING_DRIFT_OK`; privilege `PRIV_CHECK_FUNDING_OK`.
+
 ### Security
+- 2026-12-02 — **RR-2 closed for money movement and authority changes:** the database verifies the operation
+  digest of every step-up-protected writer (`_core` renames + wrappers; digest checked after the core so the
+  existing refusal order is kept). **RR-TXSIG-001 closed for money movement:** out-of-band confirmation of the
+  database-rendered transaction details (8-digit code, HMAC-only storage, SG005 in the database). Funding is
+  impossible until an authentication-domain sender exists (TXSIG-DELIVERY-001, fail-closed).
 - 2026-12-01 — **TB-RR-1: authentication and financial process isolation (ADR-0025).** Branch
   `feat/tb-rr-1-process-isolation`, merged via PR #44 (`main` `2c243b4`); not deployed. CI — EXECUTED — PR
   required job 142650652779 + audit 142650653240; post-merge required job 142678677918 + audit 142678677234;

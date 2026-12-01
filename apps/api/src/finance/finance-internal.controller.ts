@@ -13,6 +13,12 @@ import {
   GovernanceRejectInternal,
   GovernanceRequestInternal,
   GovernanceRevokeInternal,
+  FundingApproveInternal,
+  FundingCancelInternal,
+  FundingCreateInternal,
+  FundingGetInternal,
+  FundingListInternal,
+  FundingRejectInternal,
   INTERNAL_ROUTE_PREFIX,
   ProvisionInternalRequest,
   TransitionInternalRequest,
@@ -26,6 +32,7 @@ import {
   type GovernanceCaller,
   type GovernanceOutcome,
 } from "@/billing/financial-permission-governance.service";
+import { PrepaidFundingService } from "@/billing/prepaid-funding.service";
 import { FinanceActorResolver } from "./finance-actor";
 
 /** The financial audit never stores request network data (O6); this process has none to give. */
@@ -33,7 +40,8 @@ const NO_REQUEST_CONTEXT: RequestContext = { ipAddress: null, userAgent: null };
 
 /**
  * The financial service's ONLY operations (ADR-0025 I7): the seven step-up
- * protected writes, plus the three governance READS (deviation, documented in
+ * protected writes, the four prepaid-funding writes and two funding reads
+ * (Phase 13-3C, ADR-0026 F11), plus the three governance READS (deviation, documented in
  * ADR-0025 §Implementation notes: the governance tables are readable only by
  * telvyn_finance and there is no telvyn_app definer read function for them).
  *
@@ -52,6 +60,7 @@ export class FinanceInternalController {
     private readonly provisioning: BillingAccountProvisioningService,
     private readonly lifecycle: BillingAccountLifecycleService,
     private readonly governance: FinancialPermissionGovernanceService,
+    private readonly funding: PrepaidFundingService,
   ) {}
 
   @Post("billing_account.provision")
@@ -161,6 +170,51 @@ export class FinanceInternalController {
   @InternalOperation("financial_permission.list_assignments")
   async listAssignments(@Body(new ZodPipe(GovernanceListAssignmentsInternal)) body: z.infer<typeof GovernanceListAssignmentsInternal>) {
     return finance(200, await this.governance.listAssignments(await this.caller(body.actor, null), body.query));
+  }
+
+  // ---- prepaid manual funding (Phase 13-3C, ADR-0026 F11) ----------------------------
+
+  @Post("prepaid_funding.request")
+  @HttpCode(200)
+  @InternalOperation("prepaid_funding.request")
+  async fundingRequest(@Body(new ZodPipe(FundingCreateInternal)) body: z.infer<typeof FundingCreateInternal>) {
+    const out = await this.funding.createRequest(await this.caller(body.actor, body.correlationId), body.request);
+    return finance(out.result.replayed ? 200 : 201, out);
+  }
+
+  @Post("prepaid_funding.approve")
+  @HttpCode(200)
+  @InternalOperation("prepaid_funding.approve")
+  async fundingApprove(@Body(new ZodPipe(FundingApproveInternal)) body: z.infer<typeof FundingApproveInternal>) {
+    return finance(200, await this.funding.approveRequest(await this.caller(body.actor, body.correlationId), body.requestId, body.request));
+  }
+
+  @Post("prepaid_funding.reject")
+  @HttpCode(200)
+  @InternalOperation("prepaid_funding.reject")
+  async fundingReject(@Body(new ZodPipe(FundingRejectInternal)) body: z.infer<typeof FundingRejectInternal>) {
+    return finance(200, await this.funding.rejectRequest(await this.caller(body.actor, body.correlationId), body.requestId, body.request));
+  }
+
+  @Post("prepaid_funding.cancel")
+  @HttpCode(200)
+  @InternalOperation("prepaid_funding.cancel")
+  async fundingCancel(@Body(new ZodPipe(FundingCancelInternal)) body: z.infer<typeof FundingCancelInternal>) {
+    return finance(200, await this.funding.cancelRequest(await this.caller(body.actor, body.correlationId), body.requestId, body.request));
+  }
+
+  @Post("prepaid_funding.list")
+  @HttpCode(200)
+  @InternalOperation("prepaid_funding.list")
+  async fundingList(@Body(new ZodPipe(FundingListInternal)) body: z.infer<typeof FundingListInternal>) {
+    return finance(200, await this.funding.listRequests(await this.caller(body.actor, null), body.query));
+  }
+
+  @Post("prepaid_funding.get")
+  @HttpCode(200)
+  @InternalOperation("prepaid_funding.get")
+  async fundingGet(@Body(new ZodPipe(FundingGetInternal)) body: z.infer<typeof FundingGetInternal>) {
+    return finance(200, await this.funding.getRequest(await this.caller(body.actor, null), body.requestId));
   }
 
   private async actor(actor: AssertedActor): Promise<TenantContext> {

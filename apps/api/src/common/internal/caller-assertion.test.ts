@@ -185,6 +185,13 @@ describe("internal request schemas are strict (unknown fields refused)", () => {
       GovernanceListRequestsInternal: Ops.GovernanceListRequestsInternal,
       GovernanceGetRequestInternal: Ops.GovernanceGetRequestInternal,
       GovernanceListAssignmentsInternal: Ops.GovernanceListAssignmentsInternal,
+      StepUpConfirmBeginRequest: Ops.StepUpConfirmBeginRequest,
+      FundingCreateInternal: Ops.FundingCreateInternal,
+      FundingApproveInternal: Ops.FundingApproveInternal,
+      FundingRejectInternal: Ops.FundingRejectInternal,
+      FundingCancelInternal: Ops.FundingCancelInternal,
+      FundingListInternal: Ops.FundingListInternal,
+      FundingGetInternal: Ops.FundingGetInternal,
     };
     const uid = "01900000-0000-7000-8000-000000000001";
     const actor = { userId: uid, sessionId: uid, tenantId: uid };

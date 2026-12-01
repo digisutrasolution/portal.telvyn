@@ -711,3 +711,31 @@ Contract operations in `packages/contracts/openapi/telvyn.v1.yaml`: `createFinan
   service (e.g. the mandatory audit write failed and everything rolled back) stays a generic 500, as before.
 - Internal routes (`/internal/v1/<operation>` on authn / finance) are not part of the public API and are
   not published (`docker-compose.isolation.yml` exposes only the general API).
+
+## Prepaid manual funding (Phase 13-3C, ADR-0026; implemented, not deployed)
+
+Contract: `packages/contracts/openapi/telvyn.v1.yaml` (web types regenerated).
+
+- `POST /v1/auth/step-up/confirmations` `{purpose, operation}` — purposes `prepaid.funding.request` and
+  `prepaid.funding.approve` only. 201 `{confirmationId, expiresAt, channel: "EMAIL", destinationHint}`; the
+  code is sent out of band and never returned. 403 generic on any refusal; 429 after 10 per 15 min.
+- `POST /v1/auth/step-up` gains `confirmationId` + `confirmationCode` (8 digits; both or neither). Required
+  for the two money-moving purposes, refused for every other purpose. New purposes:
+  `prepaid.funding.request` `{billingAccountId, currency, amountMinor, bankReference, valueDate,
+  idempotencyKey}`; `prepaid.funding.approve` `{requestId, expectedDetailsHash}`; `prepaid.funding.reject`
+  `{requestId, reasonCode}`; `prepaid.funding.cancel` `{requestId}`.
+- `POST /v1/billing/funding-requests` (maker) — 201 new PENDING request, 200 identical replay
+  (`{id, status, detailsHash, expiresAt, replayed}`). Body: the six details + `stepUpGrantId` +
+  `stepUpAttestation`; `amountMinor` is a decimal string, `bankReference` is upper-cased.
+- `GET /v1/billing/funding-requests` (`status`, `billingAccountId`, `limit` 1..100, `cursor`) and
+  `GET /v1/billing/funding-requests/{id}` — PLATFORM + `billing.funding.manual`.
+- `POST /v1/billing/funding-requests/{id}/approve` `{expectedDetailsHash, …grant}` → 200
+  `{id, status, decidedAt, ledgerTransactionId}`; `/reject` `{reasonCode, …grant}`; `/cancel` `{…grant}`.
+- Refusals (problem `code`): `platform_required`, `permission_denied`, `step_up_required`,
+  `actor_ineligible` (403); `separation_of_duties`, `not_requester` (403); `account_not_found`, `not_found`
+  (404); `account_status_not_allowed`, `already_decided`, `idempotency_conflict`, `duplicate_bank_reference`,
+  `stale_approval`, `request_expired`, `operation_unavailable`, `requester_ineligible` (409);
+  `invalid_request`, `account_not_fundable` (422); `busy` (503). Each is recorded as a DENIED financial
+  audit event.
+- Internal operations: authn `step_up.confirm_begin`; finance `prepaid_funding.request|approve|reject|cancel|
+  list|get` (caller assertions, strict bodies).

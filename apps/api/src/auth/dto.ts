@@ -59,6 +59,12 @@ export const StepUpIssueDto = z
     purpose: z.string().regex(/^[a-z][a-z0-9_.]{2,63}$/),
     operation: z.record(z.unknown()),
     code: z.string().trim().regex(/^\d{6}$/),
+    /** ADR-0026 F9: required (both) for prepaid.funding.request / .approve, absent otherwise. */
+    confirmationId: z.string().uuid().optional(),
+    confirmationCode: z.string().trim().regex(/^\d{8}$/).optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => (v.confirmationId === undefined) === (v.confirmationCode === undefined), {
+    message: "confirmationId and confirmationCode go together",
+  });
 export type StepUpIssueInput = z.infer<typeof StepUpIssueDto>;

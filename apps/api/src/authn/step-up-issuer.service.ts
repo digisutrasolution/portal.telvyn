@@ -3,11 +3,19 @@ import { AuthnPrismaService } from "@/infra/trust-prisma.service";
 import { OperationDetailsError, operationDigest } from "@/common/operation-digest";
 import { signStepUpAttestation } from "@/common/internal/step-up-attestation";
 import { STEP_UP_GRANT_TTL_SECONDS, STEP_UP_PURPOSES, STEP_UP_PURPOSE_PATTERN, StepUpError, type StepUpBinding } from "@/common/step-up";
+import { CONFIRMATION_CODE_PATTERN, CONFIRMATION_REQUIRED_PURPOSES } from "@/billing/prepaid-funding.contract";
 import { MfaService } from "./mfa.service";
+import { StepUpConfirmationService } from "./step-up-confirmation.service";
 
 export interface AttestationSigner {
   key: KeyObject;
   kid: string;
+}
+
+/** The out-of-band confirmation presented with a money-moving step-up (ADR-0026 F9). */
+export interface PresentedConfirmation {
+  confirmationId: string;
+  code: string;
 }
 
 export interface IssuedStepUp {
@@ -34,15 +42,23 @@ export interface IssuedStepUp {
  *
  * The financial service consumes the grant only for a request whose recomputed
  * digest equals `od`.
+ *
+ * Money-moving purposes (ADR-0026 F9, RR-TXSIG-001) additionally need the code of
+ * an open out-of-band confirmation bound to the same user, session, tenant,
+ * purpose and `od`. It is checked BEFORE the TOTP (a wrong confirmation code does
+ * not burn the user's TOTP step), and the confirmation is confirmed in the SAME
+ * transaction that inserts the grant with `confirmationId` — the database refuses
+ * the grant otherwise (SG005). Other purposes take no confirmation.
  */
 export class StepUpIssuer {
   constructor(
     private readonly prisma: AuthnPrismaService,
     private readonly mfa: MfaService,
     private readonly signer: AttestationSigner,
+    private readonly confirmations: StepUpConfirmationService,
   ) {}
 
-  async issue(binding: StepUpBinding, operation: unknown, code: string): Promise<IssuedStepUp> {
+  async issue(binding: StepUpBinding, operation: unknown, code: string, confirmation?: PresentedConfirmation | null): Promise<IssuedStepUp> {
     if (!STEP_UP_PURPOSE_PATTERN.test(binding.purpose) || !STEP_UP_PURPOSES.has(binding.purpose)) {
       throw new StepUpError("invalid_purpose");
     }
@@ -53,15 +69,30 @@ export class StepUpIssuer {
       if (e instanceof OperationDetailsError) throw new StepUpError("invalid_operation");
       throw e;
     }
+    const needsConfirmation = CONFIRMATION_REQUIRED_PURPOSES.has(binding.purpose);
+    if (needsConfirmation && !confirmation) throw new StepUpError("confirmation_required");
+    if (!needsConfirmation && confirmation) throw new StepUpError("invalid_operation");
     if (!(await this.isEligible(binding))) throw new StepUpError("not_eligible");
+    if (confirmation) {
+      if (!CONFIRMATION_CODE_PATTERN.test(confirmation.code)) throw new StepUpError("invalid_confirmation");
+      if (!(await this.confirmations.verify(binding, od, confirmation.confirmationId, confirmation.code))) {
+        throw new StepUpError("invalid_confirmation");
+      }
+    }
     if (!(await this.mfa.verifyTotpOnly(binding.userId, code))) throw new StepUpError("invalid_code");
 
-    const rows = await this.prisma.$queryRaw<Array<{ id: string; expiresAt: Date }>>`
-      INSERT INTO "StepUpGrant" ("userId", "sessionId", "tenantId", "purpose", "operationDigest", "expiresAt")
-      VALUES (${binding.userId}::uuid, ${binding.sessionId}::uuid, ${binding.tenantId}::uuid, ${binding.purpose}, ${od},
-              now() + make_interval(secs => ${STEP_UP_GRANT_TTL_SECONDS}))
-      RETURNING "id", "expiresAt"`;
-    const grant = rows[0];
+    const confirmationId = confirmation?.confirmationId ?? null;
+    const grant = await this.prisma.$transaction(async (tx) => {
+      if (confirmationId && !(await this.confirmations.confirmInTx(tx, confirmationId))) {
+        throw new StepUpError("invalid_confirmation");
+      }
+      const rows = await tx.$queryRaw<Array<{ id: string; expiresAt: Date }>>`
+        INSERT INTO "StepUpGrant" ("userId", "sessionId", "tenantId", "purpose", "operationDigest", "confirmationId", "expiresAt")
+        VALUES (${binding.userId}::uuid, ${binding.sessionId}::uuid, ${binding.tenantId}::uuid, ${binding.purpose}, ${od},
+                ${confirmationId}::uuid, now() + make_interval(secs => ${STEP_UP_GRANT_TTL_SECONDS}))
+        RETURNING "id", "expiresAt"`;
+      return rows[0];
+    });
     if (!grant) throw new Error("step-up grant insert returned no row");
     const attestation = signStepUpAttestation(
       {
@@ -80,7 +111,7 @@ export class StepUpIssuer {
   }
 
   /** Live session of this user, bound to this tenant; active user with MFA; active membership. */
-  private async isEligible(b: StepUpBinding): Promise<boolean> {
+  async isEligible(b: StepUpBinding): Promise<boolean> {
     const rows = await this.prisma.$queryRaw<Array<{ ok: number }>>`
       SELECT 1 AS ok
       FROM "Session" s

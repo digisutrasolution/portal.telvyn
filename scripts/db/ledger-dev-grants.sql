@@ -61,7 +61,13 @@ DECLARE
     -- Phase 13-3A (ADR-0023 TB-R7/R8): owner-only catalogue and the definer-only
     -- posting authorization.
     'FinancialOperation',
-    'LedgerPostingAuthorization'
+    'LedgerPostingAuthorization',
+    -- Phase 13-3C (ADR-0026 F4/F9): funding requests are written only by the
+    -- telvyn_ledger_fn definer functions; confirmations and the authn outbox belong
+    -- to telvyn_authn. The general runtime holds nothing on any of them.
+    'PrepaidFundingRequest',
+    'StepUpConfirmation',
+    'AuthnMessageOutbox'
   ];
   -- Financial step-up grants (Phase 13-2B S1, BA-15). Phase 13-3A (ADR-0023
   -- TB-R5/R12): the GENERAL runtime role holds NOTHING here - issuance belongs to

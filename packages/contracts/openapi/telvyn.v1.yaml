@@ -1892,6 +1892,42 @@ paths:
         "403": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
+  /v1/auth/step-up/confirmations:
+    post:
+      tags: [auth]
+      summary: Start an out-of-band confirmation for a prepaid-funding step-up (RR-TXSIG-001)
+      description: >-
+        Phase 13-3C (ADR-0026 F9). Required before POST /v1/auth/step-up for the
+        purposes `prepaid.funding.request` and `prepaid.funding.approve`. The
+        authentication service validates the `operation` details for the purpose
+        (request: a PREPAID account in that currency; approve: a PENDING request
+        whose detailsHash equals `expectedDetailsHash`), renders the
+        human-readable transaction (tenant, account, amount, bank reference,
+        value date) from the database and queues it with a one-time 8-digit code
+        to the caller's email of record. The code is never returned here and is
+        stored only as an HMAC. Lifetime 300 s, at most 5 attempts, a newer
+        confirmation supersedes an older one, 10 per user per 15 minutes (429).
+        Any refusal is a generic 403 recorded as a security event. Present the
+        returned `confirmationId` and the received code with the TOTP code on
+        POST /v1/auth/step-up; the grant is then bound to that confirmation and
+        the confirmation is consumed in the same transaction.
+      operationId: stepUpBeginConfirmation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StepUpConfirmationRequest" }
+      responses:
+        "201":
+          description: Confirmation started; the code was queued to the email of record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StepUpConfirmationStarted" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/billing-accounts:
     get:
       tags: [billing]
@@ -2173,6 +2209,206 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing/funding-requests:
+    post:
+      tags: [billing]
+      summary: Request a manual prepaid funding (maker) for a verified bank transfer
+      description: >-
+        Phase 13-3C (ADR-0026, catalogued operation `prepaid.funding.manual`).
+        PLATFORM member + `billing.funding.manual` (wildcard-excluded, explicitly
+        assigned via the 13-3B governance flow) + a fresh step-up grant for purpose
+        `prepaid.funding.request` that was confirmed out of band (POST
+        /v1/auth/step-up/confirmations) and whose operation digest matches this
+        body (billingAccountId, currency, amountMinor, bankReference, valueDate,
+        idempotencyKey). PREPAID accounts in ACTIVE or SUSPENDED status only; money is a decimal
+        string of minor units; the bank reference is unique per currency among
+        live and approved requests. Nothing is posted: a different eligible
+        holder of the permission must approve (maker-checker for every amount).
+        201 a new PENDING request (expires after 24 h); 200 replay of an
+        identical earlier request with the same idempotencyKey; 409
+        `idempotency_conflict` when the key was used with different details.
+        Refusals are recorded as DENIED financial audit events.
+      operationId: createPrepaidFundingRequest
+      parameters:
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreatePrepaidFundingRequest" }
+      responses:
+        "201":
+          description: Pending request created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PrepaidFundingRequestCreated" }
+        "200":
+          description: Replay of an identical earlier request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PrepaidFundingRequestCreated" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+    get:
+      tags: [billing]
+      summary: List manual prepaid funding requests (platform, read-only)
+      description: >-
+        Phase 13-3C (ADR-0026). PLATFORM member + `billing.funding.manual`,
+        re-verified inside the read transaction. Newest first, keyset paginated.
+      operationId: listPrepaidFundingRequests
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED] } }
+        - { name: billingAccountId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: A page of funding requests
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PrepaidFundingRequestPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing/funding-requests/{id}:
+    get:
+      tags: [billing]
+      summary: Read one manual prepaid funding request (platform, read-only)
+      description: >-
+        Phase 13-3C (ADR-0026). PLATFORM member + `billing.funding.manual`. The
+        checker reviews these details and presents their `detailsHash` as
+        `expectedDetailsHash` when approving.
+      operationId: getPrepaidFundingRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The funding request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PrepaidFundingRequestRecord" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing/funding-requests/{id}/approve:
+    post:
+      tags: [billing]
+      summary: Approve a pending manual prepaid funding request (checker) and post it
+      description: >-
+        Phase 13-3C (ADR-0026). `billing.funding.manual` + a fresh step-up grant
+        for purpose `prepaid.funding.approve`, confirmed out of band, bound to
+        {requestId, expectedDetailsHash}. The checker must differ from the
+        requester (403 `separation_of_duties`, no self-approval) and the
+        requester must still be eligible (409 `requester_ineligible`). 409
+        `stale_approval` when the details changed since review, 409
+        `request_expired` when it had expired (its EXPIRED state is committed),
+        409 `operation_unavailable` when the catalogued operation is disabled.
+        Posts exactly ONE balanced ledger transaction: debit platform
+        `cash_clearing:<currency>`, credit the tenant's `customer_funds` account.
+      operationId: approvePrepaidFundingRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovePrepaidFundingRequest" }
+      responses:
+        "200":
+          description: Approved and posted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PrepaidFundingRequestDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing/funding-requests/{id}/reject:
+    post:
+      tags: [billing]
+      summary: Reject a pending manual prepaid funding request (checker)
+      description: >-
+        Phase 13-3C (ADR-0026). `billing.funding.manual` + a fresh step-up grant
+        for purpose `prepaid.funding.reject` and a reason code; the checker must
+        differ from the requester. Nothing is posted.
+      operationId: rejectPrepaidFundingRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RejectPrepaidFundingRequest" }
+      responses:
+        "200":
+          description: Rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PrepaidFundingRequestDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing/funding-requests/{id}/cancel:
+    post:
+      tags: [billing]
+      summary: Cancel an own pending manual prepaid funding request (maker)
+      description: >-
+        Phase 13-3C (ADR-0026). `billing.funding.manual` + a fresh step-up grant
+        for purpose `prepaid.funding.cancel`; only the requester may cancel (403
+        `not_requester`). Nothing is posted.
+      operationId: cancelPrepaidFundingRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CancelPrepaidFundingRequest" }
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PrepaidFundingRequestDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
   /v1/platform/financial-permission-requests:
     get:
@@ -2479,6 +2715,10 @@ components:
             - financial_permission.reject
             - financial_permission.cancel
             - financial_permission.revoke
+            - prepaid.funding.request
+            - prepaid.funding.approve
+            - prepaid.funding.reject
+            - prepaid.funding.cancel
         operation:
           type: object
           additionalProperties: true
@@ -2493,10 +2733,42 @@ components:
             financial_permission.approve: {requestId, expectedDetailsHash};
             financial_permission.reject: {requestId, reasonCode};
             financial_permission.cancel: {requestId};
-            financial_permission.revoke: {assignmentId, reasonCode}.
+            financial_permission.revoke: {assignmentId, reasonCode};
+            prepaid.funding.request: {billingAccountId, currency, amountMinor,
+            bankReference, valueDate, idempotencyKey};
+            prepaid.funding.approve: {requestId, expectedDetailsHash};
+            prepaid.funding.reject: {requestId, reasonCode};
+            prepaid.funding.cancel: {requestId}.
             `idempotencyKey` is the Idempotency-Key header value of the
             billing-account requests and the body field of the governance request.
         code: { type: string, pattern: "^[0-9]{6}$", description: "Current TOTP code (recovery codes are not accepted)" }
+        confirmationId:
+          type: string
+          format: uuid
+          description: >-
+            Required (with confirmationCode) for prepaid.funding.request and
+            prepaid.funding.approve (ADR-0026 F9): the id returned by POST
+            /v1/auth/step-up/confirmations for the same purpose and details.
+            Refused for any other purpose.
+        confirmationCode: { type: string, pattern: "^[0-9]{8}$", description: "The one-time code delivered out of band for that confirmation" }
+    StepUpConfirmationRequest:
+      type: object
+      additionalProperties: false
+      required: [purpose, operation]
+      properties:
+        purpose: { type: string, enum: [prepaid.funding.request, prepaid.funding.approve] }
+        operation:
+          type: object
+          additionalProperties: true
+          description: The same immutable details later presented on POST /v1/auth/step-up for this purpose.
+    StepUpConfirmationStarted:
+      type: object
+      required: [confirmationId, expiresAt, channel, destinationHint]
+      properties:
+        confirmationId: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+        channel: { type: string, enum: [EMAIL] }
+        destinationHint: { type: string, description: "Masked destination, e.g. o***@example.com" }
     StepUpGrant:
       type: object
       required: [grantId, purpose, expiresAt, attestation]
@@ -2513,6 +2785,85 @@ components:
             authentication service, binding user, session, tenant, purpose,
             operation digest and grant id; expires with the grant. Opaque to
             clients: present it unchanged as `stepUpAttestation`.
+    CreatePrepaidFundingRequest:
+      type: object
+      additionalProperties: false
+      required: [billingAccountId, currency, amountMinor, bankReference, valueDate, idempotencyKey, stepUpGrantId, stepUpAttestation]
+      properties:
+        billingAccountId: { type: string, format: uuid, description: "A PREPAID billing account in ACTIVE or SUSPENDED status (CLOSING / CLOSED never)" }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY], description: "Must equal the account currency" }
+        amountMinor: { type: string, pattern: "^[1-9][0-9]{0,17}$", description: "Positive amount in minor units as a decimal string; at most 10^9 currency units" }
+        bankReference: { type: string, minLength: 4, maxLength: 35, description: "Bank transfer reference; trimmed and upper-cased, then ^[A-Z0-9][A-Z0-9./-]{3,34}$" }
+        valueDate: { type: string, format: date, description: "Bank value date (YYYY-MM-DD, UTC calendar): not in the future and at most 90 days old (422 invalid_request)" }
+        idempotencyKey: { type: string, pattern: "^[A-Za-z0-9._:-]{16,128}$" }
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose prepaid.funding.request (confirmed out of band)" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    ApprovePrepaidFundingRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedDetailsHash, stepUpGrantId, stepUpAttestation]
+      properties:
+        expectedDetailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$", description: "The detailsHash of the request the checker reviewed" }
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose prepaid.funding.approve (confirmed out of band)" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    RejectPrepaidFundingRequest:
+      type: object
+      additionalProperties: false
+      required: [reasonCode, stepUpGrantId, stepUpAttestation]
+      properties:
+        reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose prepaid.funding.reject" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    CancelPrepaidFundingRequest:
+      type: object
+      additionalProperties: false
+      required: [stepUpGrantId, stepUpAttestation]
+      properties:
+        stepUpGrantId: { type: string, format: uuid, description: "Fresh grant for purpose prepaid.funding.cancel" }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    PrepaidFundingRequestCreated:
+      type: object
+      required: [id, status, detailsHash, expiresAt, replayed]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED] }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+        expiresAt: { type: string, format: date-time }
+        replayed: { type: boolean }
+    PrepaidFundingRequestDecision:
+      type: object
+      required: [id, status, decidedAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED] }
+        decidedAt: { type: string, format: date-time, nullable: true }
+        ledgerTransactionId: { type: string, format: uuid, description: "Present on approval: the one ledger transaction posted" }
+    PrepaidFundingRequestRecord:
+      type: object
+      required: [id, status, tenantId, billingAccountId, currency, amountMinor, bankReference, valueDate, detailsHash, requesterUserId, expiresAt, decidedByUserId, decisionReasonCode, decidedAt, ledgerTransactionId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED] }
+        tenantId: { type: string, format: uuid }
+        billingAccountId: { type: string, format: uuid }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        amountMinor: { type: string, pattern: "^[1-9][0-9]{0,17}$" }
+        bankReference: { type: string }
+        valueDate: { type: string, format: date }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+        requesterUserId: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+        decidedByUserId: { type: string, format: uuid, nullable: true }
+        decisionReasonCode: { type: string, nullable: true }
+        decidedAt: { type: string, format: date-time, nullable: true }
+        ledgerTransactionId: { type: string, format: uuid, nullable: true }
+        createdAt: { type: string, format: date-time }
+    PrepaidFundingRequestPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/PrepaidFundingRequestRecord" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
     ProvisionBillingAccountRequest:
       type: object
       additionalProperties: false

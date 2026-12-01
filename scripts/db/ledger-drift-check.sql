@@ -253,7 +253,8 @@ BEGIN
   IF v <> 0 THEN RAISE EXCEPTION 'DRIFT: StepUpGrant must not have deletedAt/updatedAt'; END IF;
   SELECT count(*) INTO v FROM pg_constraint
    WHERE contype='f' AND conrelid='public."StepUpGrant"'::regclass AND confdeltype = 'r';
-  IF v <> 3 THEN RAISE EXCEPTION 'DRIFT: StepUpGrant must have 3 ON DELETE RESTRICT FKs (found %)', v; END IF;
+  -- 13-3C (ADR-0026 F9): + confirmationId -> StepUpConfirmation.
+  IF v <> 4 THEN RAISE EXCEPTION 'DRIFT: StepUpGrant must have 4 ON DELETE RESTRICT FKs (found %)', v; END IF;
 
   -- CHECKs: purpose format + 300 s lifetime (owner decision G1).
   SELECT count(*) INTO v FROM pg_constraint
@@ -580,7 +581,9 @@ BEGIN
      AND p.prosecdef AND pg_get_userbyid(p.proowner)='telvyn_ledger_fn'
      AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
   IF v <> 2 THEN RAISE EXCEPTION 'DRIFT: provisioning functions must be SECURITY DEFINER, owned by telvyn_ledger_fn, hardened'; END IF;
-  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
+  -- 13-3C (ADR-0026 F8): the body is billing_account_provision_core; the public name is
+  -- the digest-binding wrapper (checked in the 13-3C block).
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.billing_account_provision_core(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)');
   IF v_txt NOT LIKE '%BP001%' OR v_txt NOT LIKE '%BP002%' OR v_txt NOT LIKE '%BP003%'
      OR v_txt NOT LIKE '%consumedAt" = transaction_timestamp()%' OR v_txt NOT LIKE '%billing.account.provision%'
      OR v_txt NOT LIKE '%''PLATFORM''%' OR v_txt NOT LIKE '%ON CONFLICT DO NOTHING%' OR v_txt NOT LIKE '%''PREPAID''%'
@@ -718,7 +721,8 @@ BEGIN
      AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
   IF v <> 3 THEN RAISE EXCEPTION 'DRIFT: lifecycle helpers must be SECURITY INVOKER, owned by telvyn_ledger_fn, hardened'; END IF;
   SELECT count(*) INTO v FROM pg_proc
-   WHERE oid IN (to_regprocedure(v_sig), to_regprocedure(v_lock)) AND 'lock_timeout=2s' = ANY(proconfig);
+   WHERE oid IN (to_regprocedure('billing.billing_account_transition_core(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)'), to_regprocedure(v_lock))
+     AND 'lock_timeout=2s' = ANY(proconfig);
   IF v <> 2 THEN RAISE EXCEPTION 'DRIFT: transition and lock_ordered must carry lock_timeout=2s (S6-D1)'; END IF;
   SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
    WHERE n.nspname='billing' AND p.proname='billing_account_transition_guard'
@@ -726,7 +730,7 @@ BEGIN
   IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: billing_account_transition_guard must be SECURITY INVOKER with hardened search_path'; END IF;
 
   -- Body anchors: authority, step-up, ordered lock, matrix, zero balance; no dynamic SQL.
-  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.billing_account_transition_core(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)');
   IF v_txt NOT LIKE '%BL001%' OR v_txt NOT LIKE '%BL002%' OR v_txt NOT LIKE '%BL003%' OR v_txt NOT LIKE '%BL007%'
      OR v_txt NOT LIKE '%BL008%' OR v_txt NOT LIKE '%consumedAt" = transaction_timestamp()%'
      OR v_txt NOT LIKE '%billing_account_lock_ordered%' OR v_txt NOT LIKE '%billing_account_edge_permission%'
@@ -996,6 +1000,11 @@ BEGIN
   LOOP
     CONTINUE WHEN NOT r.secdef AND r.is_trigger;
     CONTINUE WHEN NOT r.secdef AND r.sig = 'billing.financial_audit_json_ok(jsonb)';
+    -- 13-3C (ADR-0026 F9): pure predicate evaluated by the StepUpGrant / StepUpConfirmation
+    -- guards and CHECK when the authentication service writes (no data access).
+    CONTINUE WHEN NOT r.secdef AND r.who = 'telvyn_authn' AND r.sig = 'billing.step_up_requires_confirmation(text)';
+    -- 13-3C (ADR-0026 F9): read-only rendering of what a funding confirmation authorizes.
+    CONTINUE WHEN r.secdef AND r.who = 'telvyn_authn' AND r.sig = 'billing.funding_confirmation_view(uuid,uuid)';
     CONTINUE WHEN r.secdef AND r.who = 'telvyn_app' AND r.sig IN (
          'billing.billing_account_read_list(uuid,uuid,text,uuid,"BillingAccountStatus","Currency",uuid,integer)',
          'billing.billing_account_read(uuid,uuid,text,uuid)',
@@ -1013,7 +1022,12 @@ BEGIN
          'billing.fin_gov_request_reject(uuid,uuid,uuid,uuid,uuid,text)',
          'billing.fin_gov_request_cancel(uuid,uuid,uuid,uuid,uuid)',
          'billing.fin_gov_assignment_revoke(uuid,uuid,uuid,uuid,uuid,text)',
-         'billing.fin_gov_expire_due(integer)');
+         'billing.fin_gov_expire_due(integer)',
+         -- Phase 13-3C prepaid manual funding (ADR-0026 F5).
+         'billing.prepaid_funding_request_create(uuid,uuid,uuid,uuid,uuid,"Currency",bigint,text,date,text)',
+         'billing.prepaid_funding_request_approve(uuid,uuid,uuid,uuid,uuid,text)',
+         'billing.prepaid_funding_request_reject(uuid,uuid,uuid,uuid,uuid,text)',
+         'billing.prepaid_funding_request_cancel(uuid,uuid,uuid,uuid,uuid)');
     RAISE EXCEPTION 'DRIFT: % may execute % (security definer: %) - not on its allow-list (TB-R2)', r.who, r.sig, r.secdef;
   END LOOP;
   -- ... and the finance allow-list is complete (no silent loss either).
@@ -1034,7 +1048,7 @@ BEGIN
       ('MfaRecoveryCode',          'mfa_recovery_code_writer_guard',     'trust_writer_guard',                 28, 'telvyn_authn'),
       ('StepUpGrant',              'step_up_grant_issuer_guard',         'trust_writer_guard',                  4, 'telvyn_authn'),
       ('StepUpGrant',              'step_up_grant_consumer_guard',       'trust_writer_guard',                 16, 'telvyn_finance'),
-      ('FinancialAuditEvent',      'financial_audit_event_writer_guard', 'trust_writer_guard',                  4, 'telvyn_finance'),
+      ('FinancialAuditEvent',      'financial_audit_event_writer_guard', 'trust_writer_guard',                  4, 'telvyn_finance\000telvyn_ledger_fn'),
       ('FinancialOperation',       'financial_operation_writer_guard',   'trust_writer_guard',                 28, ''),
       ('LedgerPostingAuthorization','ledger_posting_authorization_guard','ledger_posting_authorization_guard', 28, '')
     ) AS t(tbl, tg, fn, events, arg) LOOP
@@ -1092,15 +1106,27 @@ BEGIN
       END IF;
     END LOOP;
   END LOOP;
-  -- The production catalogue is EMPTY. Only a database carrying an approved E2E
-  -- instance marker (ALTER DATABASE ... SET telvyn.e2e_instance, admin-set) may
-  -- hold schema-owner fixture rows, and only in the reserved e2e_fixture.* namespace.
+  -- The production catalogue holds EXACTLY the owner-approved operation
+  -- prepaid.funding.manual (13-3C, ADR-0026 F3), every attribute pinned. Only a
+  -- database carrying an approved E2E instance marker (ALTER DATABASE ... SET
+  -- telvyn.e2e_instance, admin-set) may hold additional schema-owner fixture rows,
+  -- and only in the reserved e2e_fixture.* namespace.
   SELECT count(*) INTO v FROM public."FinancialOperation" WHERE key NOT LIKE 'e2e\_fixture.%';
-  IF v <> 0 THEN RAISE EXCEPTION 'DRIFT: FinancialOperation holds % non-fixture row(s) - the catalogue must be empty until 13-3C (TB-R7)', v; END IF;
+  IF v <> 1 OR NOT EXISTS (
+       SELECT 1 FROM public."FinancialOperation" o
+        WHERE o."key" = 'prepaid.funding.manual' AND o."permission" = 'billing.funding.manual'
+          AND o."actorScopes" = ARRAY['PLATFORM']::text[]
+          AND o."allowedStatuses" = ARRAY['ACTIVE','SUSPENDED']::public."BillingAccountStatus"[]
+          AND o."authorizationPath" = 'DEDICATED' AND o."deletedAt" IS NULL) THEN
+    RAISE EXCEPTION 'DRIFT: FinancialOperation must hold exactly the approved prepaid.funding.manual row (found % non-fixture) (ADR-0026 F3)', v;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public."FinancialOperation" WHERE key LIKE 'e2e\_fixture.%' AND "authorizationPath" <> 'CONTEXT') THEN
+    RAISE EXCEPTION 'DRIFT: an E2E fixture operation must use the CONTEXT authorization path';
+  END IF;
   SELECT substring(c FROM '^telvyn\.e2e_instance=(.*)$') INTO v_marker
     FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) c
    WHERE d.datname = current_database() AND s.setrole = 0 AND c LIKE 'telvyn.e2e_instance=%';
-  SELECT count(*) INTO v FROM public."FinancialOperation";
+  SELECT count(*) INTO v FROM public."FinancialOperation" WHERE key LIKE 'e2e\_fixture.%';
   IF v <> 0 AND v_marker IS NULL THEN
     RAISE EXCEPTION 'DRIFT: FinancialOperation holds % fixture row(s) on a database with no E2E instance marker (TB-R7)', v;
   END IF;
@@ -1305,7 +1331,9 @@ BEGIN
    WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov'
      AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)
      AND p.prosrc !~* '\mexecute\M' AND p.prosrc !~* '\mformat\s*\(';
-  IF v <> 13 THEN RAISE EXCEPTION 'DRIFT: expected 13 hardened telvyn_fin_gov functions (found %) (G-R4)', v; END IF;
+  -- 13-3C (ADR-0026): + 5 digest-binding wrappers (the originals are now *_core),
+  -- funding_actor_hold and fin_gov_user_email_revoke_trg.
+  IF v <> 20 THEN RAISE EXCEPTION 'DRIFT: expected 20 hardened telvyn_fin_gov functions (found %) (G-R4)', v; END IF;
   SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND p.prosecdef
      AND p.proname IN ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
@@ -1317,6 +1345,7 @@ BEGIN
              CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
             WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND a.privilege_type = 'EXECUTE' LOOP
     CONTINUE WHEN r.grantee = 'telvyn_fin_gov'::regrole;
+    CONTINUE WHEN r.grantee = 'telvyn_ledger_fn'::regrole AND r.proname = 'funding_actor_hold';
     CONTINUE WHEN r.grantee = 'telvyn_finance'::regrole AND r.proname IN
       ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
        'fin_gov_assignment_revoke','fin_gov_expire_due');
@@ -1342,7 +1371,7 @@ BEGIN
   END IF;
   -- G-R9 (20261130210300 security-review hardening): subject locks, policy-checked
   -- helper, database-level FIXTURE marker, one revoke per grant, owner-only tenant type.
-  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.fin_gov_request_approve(uuid,uuid,uuid,uuid,uuid,text)'::regprocedure;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.fin_gov_request_approve_core(uuid,uuid,uuid,uuid,uuid,text)'::regprocedure;
   IF v_txt NOT LIKE '%pg_advisory_xact_lock(hashtextextended(''telvyn.fin_gov.membership:''%' THEN
     RAISE EXCEPTION 'DRIFT: fin_gov_request_approve lost its subject locks (G-R9)';
   END IF;
@@ -1370,7 +1399,7 @@ BEGIN
   IF v_txt IS NULL OR v_txt NOT LIKE '%AZ012%' THEN
     RAISE EXCEPTION 'DRIFT: Tenant.type owner-only guard missing (G-R9)';
   END IF;
-  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.fin_gov_request_approve(uuid,uuid,uuid,uuid,uuid,text)'::regprocedure;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.fin_gov_request_approve_core(uuid,uuid,uuid,uuid,uuid,text)'::regprocedure;
   IF v_txt NOT LIKE '%FOR UPDATE%' OR v_txt NOT LIKE '%FG016%' OR v_txt NOT LIKE '%FG020%' OR v_txt NOT LIKE '%FG021%'
      OR v_txt NOT LIKE '%FG022%' OR v_txt NOT LIKE '%FG012%' OR v_txt NOT LIKE '%''financial_permission.approve''%' THEN
     RAISE EXCEPTION 'DRIFT: fin_gov_request_approve lost a lock / stale / separation / revalidation check (G-R4)';
@@ -1383,7 +1412,7 @@ BEGIN
     RAISE EXCEPTION 'DRIFT: billing_account_actor_has_permission no longer resolves billing.* through governed assignments (G-R5)';
   END IF;
   SELECT prosrc INTO v_txt FROM pg_proc
-   WHERE oid = 'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)'::regprocedure;
+   WHERE oid = 'billing.billing_account_provision_core(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)'::regprocedure;
   IF v_txt LIKE '%"RolePermission"%' OR v_txt NOT LIKE '%billing_account_actor_has_permission%' THEN
     RAISE EXCEPTION 'DRIFT: billing_account_provision BP002 bypasses the governed helper (G-R5)';
   END IF;
@@ -1414,7 +1443,8 @@ BEGIN
   SELECT string_agg("permissionKey" || ':' || "grantPath", ',' ORDER BY "permissionKey") INTO v_txt
     FROM public."FinancialPermissionPolicy";
   IF v_txt IS DISTINCT FROM 'billing.account.close:GOVERNED,billing.account.provision:GOVERNED,billing.account.read:GOVERNED,'
-                            'billing.account.suspend:GOVERNED,billing.audit.read:GOVERNED,billing.governance.approve:OWNER_ONLY,'
+                            'billing.account.suspend:GOVERNED,billing.audit.read:GOVERNED,billing.funding.manual:GOVERNED,'
+                            'billing.governance.approve:OWNER_ONLY,'
                             'billing.governance.read:OWNER_ONLY,billing.governance.request:OWNER_ONLY,'
                             'billing.governance.revoke:OWNER_ONLY,billing.lifecycle.read:GOVERNED' THEN
     RAISE EXCEPTION 'DRIFT: FinancialPermissionPolicy catalogue changed (G-R7): %', coalesce(v_txt, '<none>');
@@ -1570,3 +1600,218 @@ END
 $$;
 
 \echo 'GENERAL_RUNTIME_TOTP_ISOLATION_DRIFT_OK: telvyn_app cannot read User.mfaSecretEnc / mfaLastTotpStep nor UPDATE any MFA column.'
+
+-- =============================================================================
+-- Phase 13-3C — prepaid manual funding (ADR-0026; migration 20261201120000).
+-- RR-2 digest-bound wrappers, RR-TXSIG-001 confirmation, cash_clearing, the
+-- funding request table, its definers, guards and grants.
+-- =============================================================================
+DO $$
+DECLARE
+  v int;
+  v_txt text;
+  r record;
+BEGIN
+  -- F8 wrappers: original names, SECURITY DEFINER, same owner, digest assertion, core call;
+  -- the cores keep their bodies and lose every runtime EXECUTE.
+  FOR r IN SELECT * FROM (VALUES
+      ('billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)',
+       'billing.billing_account_provision_core(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)',
+       'telvyn_ledger_fn', 'BP003', 'billing_account.provision'),
+      ('billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)',
+       'billing.billing_account_transition_core(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)',
+       'telvyn_ledger_fn', 'BL003', 'billing_account.transition'),
+      ('billing.fin_gov_request_create(uuid,uuid,uuid,uuid,uuid,text,text,text,text)',
+       'billing.fin_gov_request_create_core(uuid,uuid,uuid,uuid,uuid,text,text,text,text)',
+       'telvyn_fin_gov', 'FG003', 'financial_permission.request'),
+      ('billing.fin_gov_request_approve(uuid,uuid,uuid,uuid,uuid,text)',
+       'billing.fin_gov_request_approve_core(uuid,uuid,uuid,uuid,uuid,text)',
+       'telvyn_fin_gov', 'FG003', 'financial_permission.approve'),
+      ('billing.fin_gov_request_reject(uuid,uuid,uuid,uuid,uuid,text)',
+       'billing.fin_gov_request_reject_core(uuid,uuid,uuid,uuid,uuid,text)',
+       'telvyn_fin_gov', 'FG003', 'financial_permission.reject'),
+      ('billing.fin_gov_request_cancel(uuid,uuid,uuid,uuid,uuid)',
+       'billing.fin_gov_request_cancel_core(uuid,uuid,uuid,uuid,uuid)',
+       'telvyn_fin_gov', 'FG003', 'financial_permission.cancel'),
+      ('billing.fin_gov_assignment_revoke(uuid,uuid,uuid,uuid,uuid,text)',
+       'billing.fin_gov_assignment_revoke_core(uuid,uuid,uuid,uuid,uuid,text)',
+       'telvyn_fin_gov', 'FG003', 'financial_permission.revoke')
+    ) AS t(wrapper, core, owner, code, purpose) LOOP
+    SELECT p.prosrc INTO v_txt FROM pg_proc p
+     WHERE p.oid = to_regprocedure(r.wrapper) AND p.prosecdef AND pg_get_userbyid(p.proowner) = r.owner
+       AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig);
+    IF v_txt IS NULL OR v_txt NOT LIKE '%step_up_digest_matches%' OR v_txt NOT LIKE '%' || r.code || '%'
+       OR v_txt NOT LIKE '%''' || r.purpose || '''%'
+       OR v_txt NOT LIKE '%' || split_part(split_part(r.core, '.', 2), '(', 1) || '%'
+       OR v_txt ~* '\mexecute\M' THEN
+      RAISE EXCEPTION 'DRIFT: digest-binding wrapper % missing or changed (ADR-0026 F8)', r.wrapper;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(r.core) AND p.prosecdef
+                     AND pg_get_userbyid(p.proowner) = r.owner) THEN
+      RAISE EXCEPTION 'DRIFT: % missing or changed (ADR-0026 F8)', r.core;
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+      FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(r.wrapper) AND a.privilege_type = 'EXECUTE';
+    IF v_txt IS DISTINCT FROM 'telvyn_finance,' || r.owner AND v_txt IS DISTINCT FROM r.owner || ',telvyn_finance' THEN
+      RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', r.wrapper, coalesce(v_txt, '<none>');
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',') INTO v_txt
+      FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(r.core) AND a.privilege_type = 'EXECUTE';
+    IF v_txt IS DISTINCT FROM r.owner THEN
+      RAISE EXCEPTION 'DRIFT: % must be executable by its owner only (found %)', r.core, coalesce(v_txt, '<none>');
+    END IF;
+  END LOOP;
+
+  -- Digest parity (TypeScript vector; operation-digest unit test pins the same value).
+  IF "billing"."operation_digest"('billing_account.provision', jsonb_build_object(
+       'targetTenantId', '01900000-0000-7000-8000-0000000000e1', 'currency', 'USD', 'label', 'Main',
+       'isDefault', false, 'idempotencyKey', 'unit-digest-0001'))
+     <> 'df683cbc54451dba9b72b1fbc04a69c9c99761df80874f5b97cdd326f65fba5a' THEN
+    RAISE EXCEPTION 'DRIFT: billing.operation_digest no longer matches the TypeScript canonical digest (ADR-0026 F8)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.step_up_requires_confirmation(text)'::regprocedure;
+  IF v_txt IS NULL OR v_txt NOT LIKE '%''prepaid.funding.request''%' OR v_txt NOT LIKE '%''prepaid.funding.approve''%' THEN
+    RAISE EXCEPTION 'DRIFT: the confirmation-required purposes changed (ADR-0026 F9)';
+  END IF;
+
+  -- F5 funding definers: owner telvyn_ledger_fn, hardened, lock_timeout, actor hold + digest step-up.
+  FOR r IN SELECT * FROM (VALUES
+      ('billing.prepaid_funding_request_create(uuid,uuid,uuid,uuid,uuid,"Currency",bigint,text,date,text)', 'prepaid.funding.request'),
+      ('billing.prepaid_funding_request_approve(uuid,uuid,uuid,uuid,uuid,text)', 'prepaid.funding.approve'),
+      ('billing.prepaid_funding_request_reject(uuid,uuid,uuid,uuid,uuid,text)', 'prepaid.funding.reject'),
+      ('billing.prepaid_funding_request_cancel(uuid,uuid,uuid,uuid,uuid)', 'prepaid.funding.cancel')
+    ) AS t(sig, purpose) LOOP
+    SELECT p.prosrc INTO v_txt FROM pg_proc p
+     WHERE p.oid = to_regprocedure(r.sig) AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+       AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig) AND 'lock_timeout=2s' = ANY (p.proconfig);
+    IF v_txt IS NULL OR v_txt NOT LIKE '%funding_actor_hold%' OR v_txt NOT LIKE '%funding_step_up_ok%'
+       OR v_txt NOT LIKE '%''' || r.purpose || '''%' OR v_txt NOT LIKE '%FN003%' OR v_txt ~* '\mexecute\M' THEN
+      RAISE EXCEPTION 'DRIFT: funding definer % missing or changed (ADR-0026 F5)', r.sig;
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+      FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(r.sig) AND a.privilege_type = 'EXECUTE';
+    IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_ledger_fn' THEN
+      RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', r.sig, coalesce(v_txt, '<none>');
+    END IF;
+  END LOOP;
+  SELECT prosrc INTO v_txt FROM pg_proc
+   WHERE oid = 'billing.prepaid_funding_request_approve(uuid,uuid,uuid,uuid,uuid,text)'::regprocedure;
+  IF v_txt NOT LIKE '%FN012%' OR v_txt NOT LIKE '%FN020%' OR v_txt NOT LIKE '%''REQUESTER''%'
+     OR v_txt NOT LIKE '%"LedgerPostingAuthorization"%' OR v_txt NOT LIKE '%"billing"."ledger_post"%'
+     OR v_txt NOT LIKE '%''cash_clearing:''%' OR v_txt NOT LIKE '%''prepaid.funding:''%'
+     OR v_txt NOT LIKE '%prepaid_funding_audit%' OR v_txt NOT LIKE '%FOR UPDATE%' THEN
+    RAISE EXCEPTION 'DRIFT: prepaid_funding_request_approve lost a separation / staleness / posting / audit step';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.funding_step_up_ok(uuid,uuid,uuid,uuid,text,jsonb)'::regprocedure;
+  IF v_txt NOT LIKE '%operation_digest%' OR v_txt NOT LIKE '%"StepUpConfirmation"%'
+     OR v_txt NOT LIKE '%"consumedAt" = transaction_timestamp()%' OR v_txt NOT LIKE '%s."revokedAt" IS NULL%' THEN
+    RAISE EXCEPTION 'DRIFT: funding_step_up_ok lost its digest / confirmation / freshness checks';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'billing.funding_actor_hold(uuid,uuid,text)'::regprocedure
+                   AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov'
+                   AND p.prosrc LIKE '%FOR SHARE OF a%' AND p.prosrc LIKE '%''billing.funding.manual''%'
+                   AND position('telvyn.fin_gov.tenant:' IN p.prosrc) < position('telvyn.fin_gov.user:' IN p.prosrc)) THEN
+    RAISE EXCEPTION 'DRIFT: funding_actor_hold missing or changed (lock order / FOR SHARE)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.ledger_context_authorize(text,uuid,uuid,uuid,uuid)'::regprocedure;
+  IF v_txt NOT LIKE '%LC008%' OR v_txt NOT LIKE '%"authorizationPath" <> ''CONTEXT''%' THEN
+    RAISE EXCEPTION 'DRIFT: ledger_context_authorize no longer refuses DEDICATED operations (LC008)';
+  END IF;
+
+  -- F1 cash_clearing: one platform ASSET / DEBIT account per currency; prefix reserved.
+  SELECT count(*) INTO v FROM public."LedgerAccount" l
+   WHERE starts_with(l."code", 'cash_clearing:') AND l."tenantId" IS NULL AND l."billingAccountId" IS NULL
+     AND l."type" = 'ASSET' AND l."normalBalance" = 'DEBIT' AND l."code" = 'cash_clearing:' || l."currency"::text;
+  IF v <> cardinality(enum_range(NULL::public."Currency"))
+     OR EXISTS (SELECT 1 FROM public."LedgerAccount" l WHERE starts_with(l."code", 'cash_clearing:') AND l."tenantId" IS NOT NULL) THEN
+    RAISE EXCEPTION 'DRIFT: cash_clearing accounts changed (found % platform rows) (ADR-0026 F1)', v;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'LedgerAccount_cash_clearing_reserved_chk' AND convalidated)
+     OR NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'LedgerAccount_cash_clearing_currency_key' AND indexdef LIKE '%UNIQUE%') THEN
+    RAISE EXCEPTION 'DRIFT: cash_clearing reservation constraint / index missing';
+  END IF;
+
+  -- F4 request table: CHECKs, live-reference uniqueness, guards, deferred FN090.
+  SELECT count(*) INTO v FROM pg_constraint
+   WHERE conrelid = 'public."PrepaidFundingRequest"'::regclass AND contype = 'c' AND convalidated;
+  IF v < 8 THEN RAISE EXCEPTION 'DRIFT: PrepaidFundingRequest lost a CHECK constraint (found %)', v; END IF;
+  SELECT count(*) INTO v FROM pg_constraint
+   WHERE conrelid = 'public."PrepaidFundingRequest"'::regclass AND contype = 'f' AND confdeltype = 'r' AND confupdtype = 'r';
+  IF v <> 9 THEN RAISE EXCEPTION 'DRIFT: PrepaidFundingRequest must have 9 RESTRICT foreign keys (found %)', v; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'PrepaidFundingRequest_live_bank_reference_key'
+                    AND indexdef LIKE '%UNIQUE%' AND indexdef LIKE '%PENDING%' AND indexdef LIKE '%APPROVED%') THEN
+    RAISE EXCEPTION 'DRIFT: live bank-reference uniqueness missing (FN011)';
+  END IF;
+  SELECT count(*) INTO v FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+   WHERE t.tgrelid = 'public."PrepaidFundingRequest"'::regclass AND t.tgenabled = 'O'
+     AND ((t.tgname = 'prepaid_funding_request_guard' AND (t.tgtype & 31) = 31 AND NOT p.prosecdef)
+       OR (t.tgname = 'prepaid_funding_request_no_truncate' AND (t.tgtype & 32) = 32)
+       OR (t.tgname = 'prepaid_funding_request_writer_guard' AND p.proname = 'trust_writer_guard'
+           AND encode(t.tgargs, 'escape') = 'telvyn_ledger_fn\000')
+       OR (t.tgname = 'prepaid_funding_audit_required' AND t.tgdeferrable AND t.tginitdeferred AND p.prosecdef));
+  IF v <> 4 THEN RAISE EXCEPTION 'DRIFT: PrepaidFundingRequest triggers missing or changed (found % of 4)', v; END IF;
+
+  -- F8 audit: ALLOWED prepaid.funding.* rows only from the definer owner (FA006).
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+                  WHERE t.tgrelid = 'public."FinancialAuditEvent"'::regclass AND t.tgname = 'financial_audit_funding_guard'
+                    AND t.tgenabled = 'O' AND NOT p.prosecdef AND p.prosrc LIKE '%FA006%') THEN
+    RAISE EXCEPTION 'DRIFT: FA006 funding audit guard missing (ADR-0026 F8)';
+  END IF;
+
+  -- F9 confirmation + outbox: authn-only writers, guards, CHECKs.
+  SELECT count(*) INTO v FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+   WHERE t.tgenabled = 'O' AND (
+         (t.tgrelid = 'public."StepUpConfirmation"'::regclass AND t.tgname IN ('step_up_confirmation_guard','step_up_confirmation_no_truncate'))
+      OR (t.tgrelid = 'public."StepUpConfirmation"'::regclass AND t.tgname = 'step_up_confirmation_writer_guard'
+          AND encode(t.tgargs, 'escape') = 'telvyn_authn\000')
+      OR (t.tgrelid = 'public."AuthnMessageOutbox"'::regclass AND t.tgname IN ('authn_message_outbox_guard','authn_message_outbox_no_truncate'))
+      OR (t.tgrelid = 'public."AuthnMessageOutbox"'::regclass AND t.tgname = 'authn_message_outbox_writer_guard'
+          AND encode(t.tgargs, 'escape') = 'telvyn_authn\000'));
+  IF v <> 6 THEN RAISE EXCEPTION 'DRIFT: confirmation / outbox triggers missing or changed (found % of 6)', v; END IF;
+  SELECT pg_get_constraintdef(oid) INTO v_txt FROM pg_constraint WHERE conname = 'StepUpConfirmation_lifetime_chk';
+  IF v_txt IS NULL OR (v_txt NOT LIKE '%00:05:00%' AND v_txt NOT LIKE '%300 seconds%') THEN
+    RAISE EXCEPTION 'DRIFT: confirmation lifetime bound changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  SELECT pg_get_constraintdef(oid) INTO v_txt FROM pg_constraint WHERE conname = 'StepUpConfirmation_attempts_chk';
+  IF v_txt IS NULL OR v_txt NOT LIKE '%5%' THEN
+    RAISE EXCEPTION 'DRIFT: confirmation attempt bound changed';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'financial_permission_user_email_revoke'
+                    AND tgrelid = 'public."User"'::regclass AND tgenabled = 'O') THEN
+    RAISE EXCEPTION 'DRIFT: email-change revocation trigger missing (ADR-0026 F9)';
+  END IF;
+
+  -- Runtime grants on the 13-3C tables.
+  FOR r IN SELECT w.who, t.tbl FROM unnest(ARRAY['telvyn_app','telvyn_finance']) w(who),
+                  unnest(ARRAY['StepUpConfirmation','AuthnMessageOutbox']) t(tbl) LOOP
+    IF has_any_column_privilege(r.who, format('public.%I', r.tbl), 'SELECT,INSERT,UPDATE')
+       OR has_table_privilege(r.who, format('public.%I', r.tbl), 'DELETE,TRUNCATE') THEN
+      RAISE EXCEPTION 'DRIFT: % must hold no privilege on % (ADR-0026 F9)', r.who, r.tbl;
+    END IF;
+  END LOOP;
+  IF has_any_column_privilege('telvyn_app', 'public."PrepaidFundingRequest"', 'SELECT,INSERT,UPDATE')
+     OR has_any_column_privilege('telvyn_authn', 'public."PrepaidFundingRequest"', 'SELECT,INSERT,UPDATE')
+     OR has_any_column_privilege('telvyn_finance', 'public."PrepaidFundingRequest"', 'INSERT,UPDATE')
+     OR NOT has_table_privilege('telvyn_finance', 'public."PrepaidFundingRequest"', 'SELECT')
+     OR has_table_privilege('telvyn_finance', 'public."PrepaidFundingRequest"', 'DELETE,TRUNCATE') THEN
+    RAISE EXCEPTION 'DRIFT: PrepaidFundingRequest runtime grants changed (finance read-only, app/authn none)';
+  END IF;
+  SELECT string_agg(column_name, ',' ORDER BY column_name) INTO v_txt FROM information_schema.column_privileges
+   WHERE table_schema = 'public' AND table_name = 'StepUpConfirmation' AND grantee = 'telvyn_authn' AND privilege_type = 'UPDATE';
+  IF v_txt IS DISTINCT FROM 'attempts,confirmedAt,supersededAt,updatedAt' THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_authn StepUpConfirmation UPDATE columns are %', coalesce(v_txt, '<none>');
+  END IF;
+  SELECT string_agg(column_name, ',' ORDER BY column_name) INTO v_txt FROM information_schema.column_privileges
+   WHERE table_schema = 'public' AND table_name = 'AuthnMessageOutbox' AND grantee = 'telvyn_authn' AND privilege_type = 'UPDATE';
+  IF v_txt IS DISTINCT FROM 'sentAt,updatedAt' THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_authn AuthnMessageOutbox UPDATE columns are %', coalesce(v_txt, '<none>');
+  END IF;
+  IF NOT has_function_privilege('telvyn_authn', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_finance', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_app', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'DRIFT: funding_confirmation_view must be executable by telvyn_authn only';
+  END IF;
+END
+$$;
+
+\echo 'PREPAID_FUNDING_DRIFT_OK: digest-bound wrappers, digest parity, funding definers, cash_clearing, request guards, FA006, confirmation / outbox guards and grants verified.'

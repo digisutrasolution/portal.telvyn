@@ -609,4 +609,55 @@ $$;
 
 \echo 'PRIV_CHECK_PROCESS_ISOLATION_OK: runtime role denied the step-up operation digest and the trust identities.'
 
+
+-- =============================================================================
+-- Phase 13-3C (ADR-0026): prepaid manual funding + out-of-band confirmation.
+-- The general runtime holds nothing on funding requests, confirmations or the
+-- authentication outbox, and executes none of the funding / digest functions.
+-- =============================================================================
+DO $$
+DECLARE
+  stmt text;
+  denied text[] := ARRAY[
+    'SELECT count(*) FROM "PrepaidFundingRequest"',
+    'INSERT INTO "PrepaidFundingRequest"("tenantId") VALUES (uuidv7())',
+    'UPDATE "PrepaidFundingRequest" SET "status" = ''APPROVED'' WHERE false',
+    'DELETE FROM "PrepaidFundingRequest" WHERE false',
+    'SELECT count(*) FROM "StepUpConfirmation"',
+    'SELECT "codeMac" FROM "StepUpConfirmation" LIMIT 1',
+    'UPDATE "StepUpConfirmation" SET "attempts" = 0 WHERE false',
+    'INSERT INTO "StepUpConfirmation"("userId") VALUES (uuidv7())',
+    'SELECT "body" FROM "AuthnMessageOutbox" LIMIT 1',
+    'UPDATE "AuthnMessageOutbox" SET "sentAt" = now() WHERE false',
+    'INSERT INTO "AuthnMessageOutbox"("userId") VALUES (uuidv7())',
+    'SELECT "confirmationId" FROM "StepUpGrant" LIMIT 1',
+    'SELECT * FROM billing.prepaid_funding_request_create(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''USD'',1,''REF-0001'',current_date,''aaaaaaaaaaaaaaaa'')',
+    'SELECT * FROM billing.prepaid_funding_request_approve(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''v1:x'')',
+    'SELECT * FROM billing.prepaid_funding_request_reject(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''NOPE'')',
+    'SELECT * FROM billing.prepaid_funding_request_cancel(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7())',
+    'SELECT * FROM billing.funding_confirmation_view(uuidv7(),NULL)',
+    'SELECT billing.funding_actor_hold(uuidv7(),uuidv7(),''ACTOR'')',
+    'SELECT billing.operation_digest(''x'',''{}''::jsonb)',
+    'SELECT * FROM billing.billing_account_provision_core(uuidv7(),uuidv7(),uuidv7(),uuidv7(),''USD'',''x'',false,''x'',''x'',''x'')',
+    'SELECT * FROM billing.fin_gov_request_cancel_core(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7())'
+  ];
+BEGIN
+  IF to_regclass('public."PrepaidFundingRequest"') IS NULL OR to_regclass('public."StepUpConfirmation"') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: 13-3C tables missing (prepaid funding migration not applied)';
+  END IF;
+  FOREACH stmt IN ARRAY denied LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on the 13-3C funding surface: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: 13-3C op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+END
+$$;
+
+\echo 'PRIV_CHECK_FUNDING_OK: runtime role denied funding requests, confirmations, the authn outbox and every funding / digest function.'
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

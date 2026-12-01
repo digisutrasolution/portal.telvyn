@@ -159,6 +159,17 @@ export const PERMISSIONS: PermissionDef[] = [
     group: "billing",
     wildcardExcluded: true,
   },
+  // Phase 13-3C (ADR-0026): record and approve MANUALLY VERIFIED bank-transfer funding of a
+  // PREPAID account (maker-checker, two different holders). Platform only, governed
+  // (maker-checker assignment), wildcard-excluded, MFA-only, assigned to no system role.
+  {
+    key: "billing.funding.manual",
+    resource: "billing.funding",
+    action: "manual",
+    description: "Record or approve manually verified bank-transfer funding of prepaid accounts (platform only)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
   // audit
   { key: "audit.read", resource: "audit", action: "read", description: "View the tenant audit log", group: "audit" },
   // telecom control plane (Phase 12). Platform infra = telecom.read/telecom.manage

@@ -773,3 +773,44 @@ additively on verify-clean (31 → 33 → 34 → 35); checksums 35/35 match; 14 
 before any other database applied it); scratch databases are never reused.
 - **Pools (OPS-POOL-001):** `connection_limit` / `pool_timeout` per process: api 10/5, authn 4/5, finance 6/5;
   pool exhaustion gives 503.
+
+## Prepaid manual funding — IMPLEMENTED (Phase 13-3C, 2026-12-02, ADR-0026; not deployed)
+
+Migration `20261201120000_prepaid_manual_funding` (36th; needs the migration window,
+`scripts/db/ledger-migration-pre.sql`; additive — no existing row modified or deleted):
+
+- **Tables:**
+  - `PrepaidFundingRequest` — maker-checker request (`PENDING → APPROVED | REJECTED | CANCELLED | EXPIRED`,
+    terminal states immutable). Owner tenant, billing account, currency, `amountMinor` BIGINT, bank reference,
+    value date, `detailsHash`, requester user / tenant / membership, request and decision grant ids (unique),
+    `ledgerTransactionId` (unique), idempotency key unique per requester, partial unique index on live
+    `(currency, bankReference)`. Guard trigger (FN091 binding immutable, FN093 transitions), no TRUNCATE,
+    writer guard (definer owner only), deferred FN090 (same-transaction ALLOWED audit).
+  - `StepUpConfirmation` — out-of-band confirmation (user, session, tenant, purpose, digest, `codeMac`,
+    attempts ≤ 5, 300 s, `confirmedAt`, `supersededAt`); state-machine guard; `telvyn_authn` only.
+  - `AuthnMessageOutbox` — authentication-domain message queue (only `sentAt` changes, never deleted);
+    `telvyn_authn` only.
+- **Columns:** `StepUpGrant.confirmationId` (unique, part of the immutable SG001 binding; SG005 requires a
+  confirmation confirmed in the same transaction for `prepaid.funding.request|approve`);
+  `FinancialOperation.authorizationPath` (`CONTEXT` | `DEDICATED`).
+- **Rows:** catalogue `prepaid.funding.manual` (`DEDICATED`, `{PLATFORM}`, `{ACTIVE, SUSPENDED}`), policy
+  `billing.funding.manual` (`GOVERNED`), one platform `cash_clearing:<CUR>` ledger account per currency.
+- **Functions:** `billing.canonical_json` / `operation_digest` (TS parity), `step_up_requires_confirmation`,
+  `step_up_digest_matches`, `funding_actor_hold`, `prepaid_funding_request_create / _approve / _reject /
+  _cancel` (owner `telvyn_ledger_fn`, EXECUTE `telvyn_finance` only), `funding_confirmation_view` (EXECUTE
+  `telvyn_authn`; returns the tenant name — `telvyn_ledger_fn` reads `Tenant.name` only),
+  `ledger_context_authorize` v2 (LC008 refuses `DEDICATED`), `fin_gov_user_email_revoke_trg`
+  (`EMAIL_CHANGED`).
+- **RR-2 wrappers:** the seven pre-existing step-up writers were renamed `<name>_core` (bodies unchanged,
+  EXECUTE revoked from `PUBLIC` and `telvyn_finance`); wrappers with the original names call `_core` first,
+  then refuse a digest mismatch (BP003 / BL003 / FG003), rolling the whole statement back.
+- **Precondition:** refuses a database whose catalogue already holds a non-fixture row; E2E fixture rows
+  (`e2e_fixture.*`) are tolerated. Assertion block I pins the result.
+- **Verification:** `ledger-drift-check.sql` emits `PREPAID_FUNDING_DRIFT_OK`; `ci-privilege-check.sql` emits
+  `PRIV_CHECK_FUNDING_OK` (`telvyn_app` denied 42501 on all three tables and the funding / digest functions).
+  The grant scripts exclude the three tables from the general runtime. EXECUTED 2026-12-02: replay from empty
+  on `telvyn_trust_scratch_10` and `telvyn_trust_scratch_11` (36 migrations + seed, 15/15 drift blocks,
+  privilege checks OK; 11 holds the final migration). `verify-clean`: applied additively after two
+  rolled-back attempts (precondition / assertion assumed an empty catalogue; nothing applied) — Gate B now
+  refuses it until an owner-approved rebuild (VC-REBUILD-001); it also carries the pre-reorder wrapper text.
+  `telvyn_trust_scratch_7`..`_9` were used during development; scratch databases are never reused.
