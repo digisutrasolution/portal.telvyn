@@ -313,7 +313,7 @@ No new credential or environment variable: governance actions run on the existin
 only through `scripts/db/fin-gov-bootstrap.sql` (`RUNBOOK.md`) — **not authorized for production users in
 13-3B**. Process isolation (TB-RR-1) is implemented by ADR-0025 — see the next section.
 
-## Process isolation topology (TB-RR-1, ADR-0025) — IMPLEMENTED + VERIFIED on branch (not deployed)
+## Process isolation topology (TB-RR-1, ADR-0025) — IMPLEMENTED + VERIFIED, merged (PR #44); not deployed
 
 Three processes from one image (`apps/api/Dockerfile`), each with only its own secrets:
 

@@ -248,7 +248,7 @@ binding mismatch.
 
 ## Process isolation (TB-RR-1, ADR-0025) — migrate, run, diagnose
 
-Status: implemented + verified on `feat/tb-rr-1-process-isolation`; **not deployed**.
+Status: implemented + verified, merged via PR #44 (`main` `2c243b4`); **not deployed**.
 
 **Migrating a database** (owner, per target, never a protected instance 5432/5433/5434):
 1. `scripts/db/ledger-migration-pre.sql` — opens the window; `20261201090100` replaces

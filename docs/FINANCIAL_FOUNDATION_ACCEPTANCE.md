@@ -23,7 +23,7 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 > activation; Commercial Beta is NOT READY.
 >
 > **TB-RR-1 update (2026-12-01, ADR-0025).** Authentication and financial process isolation is
-> **implemented + verified on branch `feat/tb-rr-1-process-isolation`** — not deployed (§4C). Commercial
+> **implemented + verified and merged (PR #44, `main` `2c243b4`; PR and post-merge CI green)** — not deployed (§4C). Commercial
 > Beta remains NOT READY.
 
 ## 1. Verdicts
@@ -32,7 +32,7 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 |---|---|
 | **Financial foundation (13-2) — inert, as designed** | **ACCEPTED WITH CONDITIONS.** Every BA-01..BA-15 control required *before 13-3* exists and is verified on the normal application path. The conditions are the open trust-boundary findings below; they do not affect the foundation's correctness for an honest application, but they are mandatory gates before any money moves. |
 | **Commercial activation readiness (13-3 posting / production)** | **NOT READY — BLOCKED.** FIN-TRUST-001/002/003, production RLS, SEC-DEP-001, financial-permission governance and the 13-3 posting matrix must be resolved first (§5). |
-| **TB-RR-1 process isolation (ADR-0025)** | **SATISFIED for single-runtime-process compromise — IMPLEMENTED + VERIFIED on branch (§4C); NOT deployed.** A general-API compromise no longer yields authn / finance credentials, MFA keys, TOTP ciphertext or financial execution without a real user's live TOTP. Not claimed against host administrators, two compromised identities or a trusted service inside its own authority (RR-2, RR-3, RR-TXSIG-001 open). |
+| **TB-RR-1 process isolation (ADR-0025)** | **SATISFIED for single-runtime-process compromise — IMPLEMENTED + VERIFIED + MERGED (§4C; PR #44, `main` `2c243b4`, PR and post-merge CI green); NOT deployed.** A general-API compromise no longer yields authn / finance credentials, MFA keys, TOTP ciphertext or financial execution without a real user's live TOTP. Not claimed against host administrators, two compromised identities or a trusted service inside its own authority (RR-2, RR-3, RR-TXSIG-001 open). |
 | **13-3B financial permission governance (OSF-GOV-001)** | **IMPLEMENTED + VERIFIED + MERGED (§4B; PR #43, `main` `7962fcd`, PR and post-merge CI green); NOT deployed.** Governed assignments + maker-checker (ADR-0024) are the only path to a `billing.*` key. No real-user assignment; production posting catalogue empty. Commercial activation and Commercial Beta stay **NOT READY**: TB-RR-1 (since satisfied on branch, §4C), 13-3C, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001, UI-GOV-001 and the owner values in §5 remain open. |
 | **13-3A trust boundary (FIN-TRUST-001/002/003)** | **REMEDIATED for credential compromise (B2–B4); NOT for application-process compromise (B5, RR-1).** The production catalogue is empty and no posting can be authorized (TB-R11). Commercial activation stays **NOT READY**: maker-checker (13-3B), counterparty treatment (13-3C), TB-RR-1 decision, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the owner decisions in §5 remain open. |
 
@@ -215,7 +215,7 @@ compromised `telvyn_finance` holding a governor's live 300 s grant could act as 
 completing an assignment needs two different governors' live grants for two purposes at once. RR-3, RR-4
 (non-financial) and RR-5 (SEC-RLS-001) are unchanged. RLS is not claimed to fix any of them.
 
-## 4C. TB-RR-1 process isolation (ADR-0025; implemented + verified on branch, not deployed)
+## 4C. TB-RR-1 process isolation (ADR-0025; merged via PR #44, `main` `2c243b4`; not deployed)
 
 **Scope.** Owner-authorized TB-RR-1 ("authentication and financial process isolation"), worktree
 `D:\Claude Dev\portal.telvyn-tb-rr-1`, branch `feat/tb-rr-1-process-isolation` from `main` `7962fcd`. The
@@ -262,7 +262,7 @@ a compromised trusted service acting inside its own authority:
   permanently revokes every assignment — but is a non-financial takeover (RR-4).
 - Egress from `authn` / `finance` is not restricted in the local topology (production prerequisite).
 
-**TB-RR-1 verdict: SATISFIED for single-runtime-process compromise (implemented + verified on branch).** It no
+**TB-RR-1 verdict: SATISFIED for single-runtime-process compromise (implemented, verified and merged — PR #44).** It no
 longer blocks commercial activation on its own; RR-2, RR-TXSIG-001 must be re-assessed before any
 money-moving operation is catalogued (13-3C), and the production prerequisites (compiled image, mTLS /
 network policy, `pg_hba` per identity, KMS-held secrets, shared jti / limiter store, re-encryption of every
@@ -275,7 +275,7 @@ legacy TOTP secret, per-role `CONNECTION LIMIT`) remain before deployment.
 | FIN-TRUST-001 | Direct `ledger_post` by runtime role | Critical (activation) | DB ACL / ledger | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** for B2–B4; residual RR-1 |
 | FIN-TRUST-002 | Step-up grant manufacture | High | `StepUpGrant` ACL | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)**; residual RR-2/RR-3 |
 | FIN-TRUST-003 | Runtime-writable authority tables | High | authz tables / DEFINER trust | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** fail-closed; residual RR-4; governance = 13-3B |
-| TB-RR-1 | One API process holds all three credentials + the MFA key (ADR-0023 RR-1) | High (activation) | architecture | Before commercial activation | Separate auth / finance processes with separately held credentials. *13-3B:* design PROPOSED; ADR-0024 G9 mandatory. *2026-12-01:* ADR-0025 implemented — three processes, caller assertions, operation-bound attestation, TOTP read isolation (§4C) | **SATISFIED on branch (§4C)** for single-process compromise; production prerequisites (mTLS, `pg_hba`, KMS, shared jti / limiter store, legacy TOTP re-encryption) before deployment |
+| TB-RR-1 | One API process holds all three credentials + the MFA key (ADR-0023 RR-1) | High (activation) | architecture | Before commercial activation | Separate auth / finance processes with separately held credentials. *13-3B:* design PROPOSED; ADR-0024 G9 mandatory. *2026-12-01:* ADR-0025 implemented — three processes, caller assertions, operation-bound attestation, TOTP read isolation (§4C) | **SATISFIED (§4C; merged PR #44, `main` `2c243b4`)** for single-process compromise; production prerequisites (mTLS, `pg_hba`, KMS, shared jti / limiter store, legacy TOTP re-encryption) before deployment |
 | RR-2 | `telvyn_finance` can consume a genuine operator grant within its 300 s life and write audit rows of its choosing; **since 13-3B also governance actions** (completing an assignment needs two governors' live grants) | Medium | finance service | TB-RR-1 / 13-3C | *2026-12-01:* reduced by ADR-0025 — the grant must match the attested operation's purpose and actor, finance cannot mint grants or attestations; external append-only audit sink still open | **OPEN (reduced)** — re-assess before the first money-moving operation |
 | RR-3 | `telvyn_authn` can mint grants / change MFA state for any user (TOTP verified in the application) | Medium | authn service | TB-RR-1 | *2026-12-01:* the DB credential alone yields no attestation (signing key outside the DB); the authn SERVICE still holds the TOTP key — KMS / HSM-held key before production | **OPEN (reduced to the authn-service boundary)** |
 | RR-4 | `telvyn_app` can impersonate users for non-financial purposes and re-activate suspended memberships / users (financial impact removed by ADR-0024 auto-revocation) | Medium | DB identity | Unscheduled | Non-financial session / credential writes moved out of the general runtime | **OPEN** (non-financial) |
@@ -334,7 +334,7 @@ without its secrets (variable named, no value). Focused E2E after the review fix
 guarded E2E (each a single run with its own lease): run 1 and run 2 aborted fail-closed ("heartbeat stalled"; one
 with a 30 s governance HTTP-surface timeout); run 3 uninterrupted 43 files (40 passed / 3 skipped), 548 tests (545
 passed / 3 skipped); run 4 on the final code uninterrupted 43 files (40 passed / 3 skipped), 550 tests (547 passed
-/ 3 skipped). Skips by design (live-engine and lease-drill suites). PR CI and post-merge CI: recorded on the PR.
+/ 3 skipped). Skips by design (live-engine and lease-drill suites). CI — EXECUTED — PR #44 (commit `e276eee`): required job 142650652779 + advisory dependency audit 142650653240 green (Gate A+B ran against 35 migrations; per-test CI counts not read); merged to `main` as `2c243b4`; post-merge required job 142678677918 + audit 142678677234 green.
 
 ## 7. Phase 13-3 plan (PROPOSED — not implemented, needs owner authorization)
 

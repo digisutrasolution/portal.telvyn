@@ -7,7 +7,9 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ### Security
 - 2026-12-01 — **TB-RR-1: authentication and financial process isolation (ADR-0025).** Branch
-  `feat/tb-rr-1-process-isolation`; not deployed. The general API (`telvyn_app`) no longer holds the
+  `feat/tb-rr-1-process-isolation`, merged via PR #44 (`main` `2c243b4`); not deployed. CI — EXECUTED — PR
+  required job 142650652779 + audit 142650653240; post-merge required job 142678677918 + audit 142678677234;
+  all green (per-test CI counts not read). The general API (`telvyn_app`) no longer holds the
   `telvyn_authn` / `telvyn_finance` credentials, the TOTP key, or any key that can sign step-up evidence, and
   can no longer READ the TOTP material. New processes `src/authn/main.ts` (TOTP enrol/enable/disable/verify,
   step-up issuance; TOTP secrets re-encrypted as `m1:` AES-256-GCM under `MFA_ENCRYPTION_KEY`, legacy ciphertext
