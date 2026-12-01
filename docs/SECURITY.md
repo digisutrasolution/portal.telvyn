@@ -1269,3 +1269,50 @@ privileged or malicious operator.
   comparison, F3 code redacted from the outbox on delivery, F4 separator-insensitive bank-reference
   uniqueness — all fixed (`FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4D PF-11). Accepted residuals: two
   user accounts of one person, cross-approval deadlock (fail-safe 503).
+
+### Phase 13-3C-V — funding verification and completion (2026-12-02; not deployed)
+
+Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4E; ADR-0026 F13–F15. Migration
+`20261202120000_funding_delivery_lock_order_audit_binding`.
+
+- **Confirmation delivery (TXSIG-DELIVERY-001, PARTIAL).**
+  - *Trust domain.* `AuthnMessageDeliveryService` runs only in the authentication service, as
+    `telvyn_authn`. `telvyn_app` and `telvyn_finance` have no privilege on the outbox (42501, E2E V2h).
+  - *Recipient.* The recipient is re-checked at send time: it must be the actor's current, verified, active
+    address. An email change stops delivery (and revokes financial assignments). A change that races the
+    send is detected afterwards and logged by id.
+  - *Verified email.* Starting a confirmation requires `emailVerifiedAt`. `telvyn_authn` may read that column
+    but not change it, nor `email`.
+  - *What is sent and when.* The code is generated and MAC'd in the authentication service and stored only
+    as a verifier. The plaintext sits only in the pending message body:
+    - it is redacted on delivery;
+    - it is redacted by the sweep once unusable (expired, superseded, confirmed, recipient changed);
+    - the body is purged after 30 days (partial index keeps the sweep bounded).
+    A retry never creates a new code; `FOR UPDATE SKIP LOCKED` keeps two workers from sending the same
+    message at once.
+  - *Failure handling.* A failed or delayed delivery stays pending until 15 s before expiry and is never
+    sent late.
+  - *No secret in logs.* Logs carry ids and counts only. No code appears in audit, security events, error
+    responses or worker logs (E2E V1, V2d).
+  - *Transport.* The only accepted transport is `disabled` (fail-closed). A production transport needs owner
+    approval (provider, SPF / DKIM / DMARC, a secret held only in the authentication domain).
+- **Compromised general API (RR-2 / RR-TXSIG-001, VERIFIED for money movement):** it cannot do any of the
+  following (E2E V3a, V3b, V5c, V2h):
+  - substitute the amount, account or reference (FN003);
+  - present another request's hash (FN012);
+  - redirect the email to a verified address of its choosing (residual EMAIL-VERIFY-001 is neutralised for
+    funding by the EMAIL_CHANGED revocation);
+  - read a pending code;
+  - reuse a confirmation;
+  - manufacture a grant (42501 / SG005).
+- **Not phishing-resistant signing.** Mailbox compromise plus a relayed TOTP defeats one person's step, and a
+  person can be talked into reading a code back. Maker-checker still requires a second independent person.
+- **DL-1:** funding approvals take tenant, then user advisory locks in one order. Reciprocal funding
+  approvals no longer deadlock (E2E V4b). GOV-DL-001: governance vs funding approvals can still deadlock
+  (fail-safe 503).
+- **FA007 (RR-2-AUD):** ALLOWED provisioning / transition audit rows must match a real change by the same
+  actor, for the same tenant, in the same transaction, once (deferred trigger, definer-owned). Residual
+  **RR-2-AUD-META** (Low): the financial service still writes those rows' descriptive content and may use
+  other ALLOWED operation names.
+- Independent read-only security review of 13-3C-V: no critical / high; low findings fixed or recorded
+  (§4E).

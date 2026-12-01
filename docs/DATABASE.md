@@ -816,3 +816,34 @@ Migration `20261201120000_prepaid_manual_funding` (36th; needs the migration win
   rolled-back attempts (precondition / assertion assumed an empty catalogue; nothing applied) — Gate B now
   refuses it until an owner-approved rebuild (VC-REBUILD-001); it also carries the pre-reorder wrapper text.
   `telvyn_trust_scratch_7`..`_9` were used during development; scratch databases are never reused.
+
+## Funding delivery, lock order and audit binding — migration 37 (Phase 13-3C-V, 2026-12-02; not deployed)
+
+`20261202120000_funding_delivery_lock_order_audit_binding` (additive; PostgreSQL 18; precondition
+`pg_has_role(telvyn_ledger_fn, SET)`):
+
+- `GRANT SELECT ("emailVerifiedAt") ON "User" TO telvyn_authn` (read-only; asserted that `telvyn_authn`
+  cannot update `email` / `emailVerifiedAt`).
+- `billing.authn_message_outbox_guard()` replaced with a superset. It still redacts the code line on any
+  update, and a row older than 30 days also gets its body replaced with
+  `[purged: the 30-day retention period ended]`. Partial index `AuthnMessageOutbox_retention_due_idx`
+  (`"createdAt"` where the body is not yet purged) bounds the sweep.
+- `billing.prepaid_funding_request_approve` replaced (owner `telvyn_ledger_fn`, created under
+  `SET LOCAL ROLE`; temporary `CREATE` on `billing` granted and revoked). **DL-1** reads the requester
+  without a lock, then takes `pg_advisory_xact_lock` on the checker's and requester's tenants (class 1) and
+  users (class 2), sorted, before `funding_actor_hold`.
+- `billing.financial_audit_change_bound()` — SECURITY DEFINER, owner `telvyn_ledger_fn`, pinned
+  `search_path`, EXECUTE only `telvyn_migrator`. It is attached as the constraint trigger
+  `financial_audit_change_bound` (AFTER INSERT on `FinancialAuditEvent`, `DEFERRABLE INITIALLY DEFERRED`),
+  which raises **FA007**:
+  - for an ALLOWED `billing_account.provision` row with no `BillingAccount` of that tenant that the same
+    actor provisioned in this transaction, or with a second such row;
+  - for an ALLOWED `billing_account.transition` row with no matching `BillingAccountTransition` (account,
+    tenant, idempotency key, actor, actor tenant, this transaction), or with a second such row.
+- Assertion block E checks grants, owners, the DL-1 text, the trigger's deferral and the guard text.
+  Drift: `scripts/db/ledger-drift-check.sql` block `FUNDING_VERIFICATION_DRIFT_OK` (16 blocks; also pins
+  the tenant binding and the retention index).
+- Evidence (EXECUTED): replay from empty on `telvyn_trust_scratch_13` (draft) and `_14` (final): 37
+  migrations + seed, 16/16 drift, privilege OK. `verify-clean` rebuilt from empty (VC-REBUILD-001 closed):
+  first 36/36 checksums equal to the git blobs, then rebuilt with the final 37 — 0 failed rows, 37/37
+  checksums equal to the files. Next free scratch: `_15`. Scratch databases are never reused.

@@ -85,6 +85,10 @@ export async function startInProcessServices(source: EnvSource): Promise<InProce
     attestationSigningKey: k.attestationSigningKey,
     attestationKeyId: k.attestationKeyId,
     apiCallerPublicKey: k.callerPublicKey,
+    // Delivery stays disabled and the background loop off: E2E drives the delivery worker
+    // explicitly (as telvyn_authn, with a capture transport) so no timer races a test.
+    mailTransport: "disabled",
+    outboxIntervalSeconds: 0,
   };
   const financeConfig: FinanceConfig = {
     nodeEnv: "test",

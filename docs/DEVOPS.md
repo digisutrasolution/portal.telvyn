@@ -412,11 +412,29 @@ lease query. Guarded batches remain the fallback evidence and are never reported
 - **TXSIG-DELIVERY-001:** confirmation codes are queued in `AuthnMessageOutbox`, readable only by
   `telvyn_authn`. A sender must run **in the authentication trust domain** (authn network and credential,
   its own SMTP secret) and stamp `sentAt`; the general API's `EmailOutbox` / mailer must never carry these
-  messages. Not built; until it exists funding is impossible (fail-closed).
+  messages. *13-3C-V:* the worker exists (below); the production transport is not connected, so funding is
+  still impossible outside tests (fail-closed).
 - No new process, port or secret: the confirmation MAC key is derived (HKDF) from the authn service's
   existing `MFA_ENCRYPTION_KEY`; rotating that key invalidates open confirmations (≤ 300 s), nothing else.
 - Emergency stop: soft-delete or disable the `prepaid.funding.manual` catalogue row (owner migration);
   every funding action then fails with FN014 / 409 `operation_unavailable`.
+
+## Authentication message delivery configuration (Phase 13-3C-V) — not deployed
+
+| Variable (authn service only) | Values | Default | Meaning |
+|---|---|---|---|
+| `AUTHN_MAIL_TRANSPORT` | `disabled` | `disabled` | Only value accepted. Any other value (`smtp`, `ses`, `log`, `console`, …) refuses boot. A real transport is a future owner-approved change. |
+| `AUTHN_OUTBOX_INTERVAL_SECONDS` | 5–300 | 15 | Delivery / sweep interval of `AuthnMessageDeliveryService`. |
+
+- **TXSIG-DELIVERY-001 status:** PARTIAL. The worker exists in the authentication trust domain and is
+  verified with an in-memory E2E transport.
+- **Production transport prerequisites (owner-gated):**
+  - provider choice;
+  - sender domain with SPF / DKIM / DMARC;
+  - the transport secret mounted only into the authn container (`<NAME>_FILE`, never the API or finance);
+  - egress from authn limited to the provider;
+  - alerting on the "not delivered" and "accepted after … changed" log lines.
+- The general API's `EmailOutbox` / mailer must never carry confirmation messages.
 
 ## To fill in as they land
 

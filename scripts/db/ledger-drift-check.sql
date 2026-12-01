@@ -1508,7 +1508,8 @@ BEGIN
     SELECT w.who, w.tbl, a.attname,
            a.attname = ANY(w.allowed) AS allowed
       FROM (VALUES
-              ('telvyn_authn',   'User',       ARRAY['id','email','status','deletedAt','mfaEnabled','mfaSecretEnc','mfaLastTotpStep']),
+              -- 13-3C-V: + emailVerifiedAt (confirmations go to the verified address only).
+              ('telvyn_authn',   'User',       ARRAY['id','email','emailVerifiedAt','status','deletedAt','mfaEnabled','mfaSecretEnc','mfaLastTotpStep']),
               ('telvyn_finance', 'User',       ARRAY['id','status','deletedAt','mfaEnabled']),
               ('telvyn_finance', 'Membership', ARRAY['id','userId','tenantId','status','deletedAt'])
            ) AS w(who, tbl, allowed)
@@ -1819,3 +1820,59 @@ END
 $$;
 
 \echo 'PREPAID_FUNDING_DRIFT_OK: digest-bound wrappers, digest parity, funding definers, cash_clearing, request guards, FA006, confirmation / outbox guards and grants verified.'
+
+-- =============================================================================
+-- FUNDING VERIFICATION (Phase 13-3C-V; migration 20261202120000).
+-- Delivery reads the verified recipient, delivered bodies have bounded retention,
+-- approvals lock both parties in one order (DL-1), and ALLOWED provisioning /
+-- transition audit rows are bound to their real same-transaction change (FA007).
+-- =============================================================================
+DO $$
+DECLARE
+  v_txt text;
+BEGIN
+  IF NOT has_column_privilege('telvyn_authn', 'public."User"', 'emailVerifiedAt', 'SELECT')
+     OR has_column_privilege('telvyn_authn', 'public."User"', 'emailVerifiedAt', 'UPDATE')
+     OR has_column_privilege('telvyn_authn', 'public."User"', 'email', 'UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_authn must read (never write) User.email / emailVerifiedAt';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.authn_message_outbox_guard()'::regprocedure;
+  IF v_txt NOT LIKE '%Confirmation code: [redacted]%' OR v_txt NOT LIKE '%interval ''30 days''%'
+     OR v_txt NOT LIKE '%[purged: the 30-day retention period ended]%' THEN
+    RAISE EXCEPTION 'DRIFT: authn_message_outbox_guard lost its redaction or retention';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.prepaid_funding_request_approve(uuid,uuid,uuid,uuid,uuid,text)'::regprocedure;
+  IF v_txt NOT LIKE '%DL-1%' OR v_txt NOT LIKE '%ORDER BY s.cls, s.id%' OR v_txt NOT LIKE '%pg_advisory_xact_lock(v_key)%'
+     OR position('pg_advisory_xact_lock(v_key)' IN v_txt) > position('"billing"."funding_actor_hold"' IN v_txt) THEN
+    RAISE EXCEPTION 'DRIFT: prepaid_funding_request_approve lost its deterministic lock order (DL-1)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'billing.financial_audit_change_bound()'::regprocedure
+                    AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+                    AND EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c = 'search_path=pg_catalog, pg_temp')) THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_change_bound must be SECURITY DEFINER, owner telvyn_ledger_fn, pinned search_path';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.financial_audit_change_bound()'::regprocedure;
+  IF v_txt NOT LIKE '%FA007%' OR v_txt NOT LIKE '%"BillingAccountTransition"%' OR v_txt NOT LIKE '%transaction_timestamp()%'
+     OR v_txt NOT LIKE '%<> 1%' OR v_txt NOT LIKE '%b."tenantId" = NEW."tenantId"%'
+     OR v_txt NOT LIKE '%t."actorTenantId" = NEW."actorTenantId"%' THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_change_bound lost its change binding';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'AuthnMessageOutbox_retention_due_idx'
+                    AND indexdef LIKE '%WHERE%purged: the 30-day retention period ended%') THEN
+    RAISE EXCEPTION 'DRIFT: AuthnMessageOutbox retention index missing';
+  END IF;
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a
+   WHERE p.oid = 'billing.financial_audit_change_bound()'::regprocedure AND a.privilege_type = 'EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_ledger_fn,telvyn_migrator' THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_change_bound EXECUTE grantees changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'financial_audit_change_bound'
+                    AND tgrelid = 'public."FinancialAuditEvent"'::regclass
+                    AND tgdeferrable AND tginitdeferred AND tgenabled = 'O') THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_change_bound must be an enabled DEFERRABLE INITIALLY DEFERRED trigger';
+  END IF;
+END
+$$;
+
+\echo 'FUNDING_VERIFICATION_DRIFT_OK: verified-recipient read, outbox retention, approval lock order (DL-1) and ALLOWED audit change binding (FA007) verified.'

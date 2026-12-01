@@ -249,8 +249,46 @@ OPS-READ-001/-002, OPS-POOL-001 (three pools), LIFECYCLE-POLICY-001, CLOSE-OBL-0
 ENV-CHK-001, M-R02. Owner values open: dual-control thresholds, assignment re-certification, governance-event
 retention, production holders of `billing.governance.revoke`, refund/forfeit at closure, export rules.
 
-**Phase 13-3C — prepaid manual funding (2026-12-02, ADR-0026 Accepted) — CURRENT PHASE: IMPLEMENTED on
-branch, NOT deployed, NOT commercially active.** Owner-authorized (13-3C authorization, AUTO-001; approved
+**Phase 13-3C-V — prepaid funding verification and completion (2026-12-02) — CURRENT PHASE: IMPLEMENTED +
+VERIFIED on branch, NOT deployed, NOT commercially active.** Owner authorization "13-3C-V" (AUTO-001).
+Worktree `D:\Claude Dev\portal.telvyn-13-3c-v`, branch `feat/phase-13-3c-v-funding-verification` from
+`main` `1e7f1f5` (13-3C merged via PR #46; PR CI 142943462223 + audit 142943462972, post-merge CI
+142954306929 + audit 142954307610, all green).
+
+- **VC-REBUILD-001 CLOSED.** Only `telvyn_clean_verify` was dropped and recreated, after the identity,
+  marker, data and connection checks and a `pg_dump` backup (evidence
+  `D:\Claude Dev\portal.telvyn-evidence\vc-rebuild-13-3c-v-20261202\`). It was replayed from the LF blobs
+  with checksums equal to git, then rebuilt again with migration 37. Protected environments were untouched.
+- **Migration 37** `20261202120000_funding_delivery_lock_order_audit_binding`:
+  - `telvyn_authn` reads `User.emailVerifiedAt`;
+  - outbox 30-day purge plus a partial retention index;
+  - DL-1 sorted advisory pre-lock in `prepaid_funding_request_approve`;
+  - FA007 deferred change-bound audit for ALLOWED provisioning / transition rows (tenant-bound).
+- **TXSIG-DELIVERY-001 PARTIAL.** `AuthnMessageDeliveryService` is in the authentication service, delivers
+  only to the current verified address, uses `SKIP LOCKED`, a timeout, the same code on retry, redaction
+  and purge, and logs ids only. `AUTHN_MAIL_TRANSPORT=disabled` is the only value; the production
+  transport is owner-gated.
+- **Verification (EXECUTED).** `prepaid-funding-verification.e2e` V1–V6, 19 tests:
+  - positive posting of 2,500.00 USD: debit `cash_clearing:USD` +2,500,000,000 micros, credit
+    `customer_funds` −2,500,000,000 micros, one posting, atomic audit;
+  - delivery, substitution, concurrency, lost-response, rollback, refusal and audit-integrity cases.
+- **Requirements R1–R15** are reconciled in acceptance §4E: 12 VERIFIED, 3 PARTIAL.
+- **Independent security review:** no critical / high; low findings fixed or recorded (EMAIL-VERIFY-001,
+  GOV-DL-001, RR-2-AUD-META).
+- **Regression:** replay `telvyn_trust_scratch_14` 37 / drift 16 / privilege OK; verify-clean 37/37 checksums; full guarded
+  E2E run 3 on the final code 45 files (42 / 3 skipped), 591 tests (588 passed / 3 skipped), no lease loss;
+  API unit 66 / 894; web 39 / 257; typecheck, lint, `prisma validate`, both builds, gitleaks clean.
+- **Open:** TXSIG-DELIVERY-001 (production transport), FUND-RECON-001, FUND-REV-001, FUND-REFUND-001,
+  UI-FUND-001, UI-GOV-001, RR-2-AUD-META, EMAIL-VERIFY-001, GOV-DL-001, FUND-ID-001, plus RR-3, RR-4, RR-5,
+  GOV-RATE-001, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/-002, OPS-POOL-001, LIFECYCLE-POLICY-001,
+  CLOSE-OBL-001, QA-LEASE-001, CI-NODE20, ENV-CHK-001, M-R02 and the ADR-0025 production prerequisites.
+- **Closed:** VC-REBUILD-001, FUND-DL-001 (funding cross-approval deadlock), RR-2-AUD (orphan / duplicate
+  ALLOWED rows).
+- **Next (owner-gated):** the sequence in ROADMAP "Remaining funding scope". 13-3D not started.
+  **Commercial Beta NOT READY.**
+
+**Phase 13-3C — prepaid manual funding (2026-12-02, ADR-0026 Accepted) — PREVIOUS PHASE: MERGED (PR #46, `main`
+`1e7f1f5`), NOT deployed, NOT commercially active.** Owner-authorized (13-3C authorization, AUTO-001; approved
 policy: `prepaid.funding.manual`, verified bank transfer, PREPAID only, maker-checker for every amount,
 independent transaction-bound authorization, no self-approval, refund-not-forfeit, debit platform
 `cash_clearing` / credit tenant `customer_funds`). No separate 13-3C master prompt was found in the repository;
@@ -1307,3 +1345,4 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-11-30 | **Phase 13-3B — financial permission governance + maker-checker IMPLEMENTED + VERIFIED** (ADR-0024 Accepted; ADR-0022 Amendment 11 and ADR-0023 pointers). Worktree `D:\Claude Dev\portal.telvyn-13-3b`, branch `feat/phase-13-3b-financial-governance` from `main` `5f7f10e`. Migrations `20261130210000` + `20261130210100` (ACL correction); NOLOGIN owner `telvyn_fin_gov`; eight governance endpoints; `fin-gov-bootstrap.sql`; TB-RR-1 process-isolation design PROPOSED. Docs updated (ADR index, acceptance §4B + register incl. UI-GOV-001, SECURITY, DATABASE, BILLING, API, DEVOPS, RUNBOOK, ROADMAP, CHANGELOG). Gate evidence EXECUTED (see 13-3B evidence above). Merged via PR #43 (`main` `7962fcd`; PR and post-merge CI green); not deployed; no real-user financial permission; production catalogue empty; Commercial Beta NOT READY. |
 | 2026-12-01 | **TB-RR-1 — process isolation IMPLEMENTED + VERIFIED + MERGED** (ADR-0025 Accepted). Worktree `D:\Claude Dev\portal.telvyn-tb-rr-1`, branch `feat/tb-rr-1-process-isolation` from `7962fcd`. Three processes (api / authn / finance), caller assertions, operation-bound step-up attestation, migrations `20261201090000` / `090100` (governance actor serialization) / `090200` (general-runtime TOTP read isolation) / `090300` (security-review fixes: lock order, per-column `User` UPDATE), hardened isolation compose + Dockerfile + secrets script. EXECUTED: replay 35/35, checksums 35/35, 14/14 drift, privilege OK, API unit 62/831, web 39/257, builds, image probe, full guarded E2E single run 547 passed / 3 skipped (runs 1–2 aborted fail-closed — QA-LEASE-001 open), process-isolation 11/11, governance 45/45 incl. RACE-1..5. Acceptance §4C. Merged via PR #44 (`main` `2c243b4`; PR CI 142650652779 + post-merge CI 142678677918 green). Not deployed. |
 | 2026-12-02 | **Phase 13-3C — prepaid manual funding IMPLEMENTED** (ADR-0026 Accepted). Worktree `D:\Claude Dev\portal.telvyn-13-3c`, branch `feat/phase-13-3c-prepaid-funding` from `8ec3621`. Migration `20261201120000_prepaid_manual_funding` (36): RR-2 + RR-TXSIG-001 closed for money movement, maker-checker `prepaid.funding.manual` (debit `cash_clearing`, credit `customer_funds`). Security review F1–F4 fixed. Scratch 12 replay 36/36, 15 drift blocks, privilege OK; API unit 884, web 257, builds green. Local E2E not run (verify-clean Gate B refuses two rolled-back attempts — VC-REBUILD-001); E2E in CI. Not deployed. |
+| 2026-12-02 | **Phase 13-3C-V — funding verification and completion IMPLEMENTED + VERIFIED.** Worktree `D:\Claude Dev\portal.telvyn-13-3c-v`, branch `feat/phase-13-3c-v-funding-verification` from `1e7f1f5`. verify-clean rebuilt (VC-REBUILD-001 closed; checksums equal git). Migration 37: delivery read grant + retention, DL-1, FA007. Authn-domain delivery worker (TXSIG-DELIVERY-001 PARTIAL, transport `disabled`). V1–V6 verification E2E incl. positive posting. PR #46 CI ids recorded. Full E2E 591 (588 / 3 skipped), unit 894, web 257, builds green; security review no critical / high. Not deployed. |

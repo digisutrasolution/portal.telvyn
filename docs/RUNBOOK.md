@@ -498,3 +498,55 @@ ops cron / k8s CronJob at the endpoint every few minutes with a platform identit
 A sweep that repeatedly reports a high `concurrentReleased` means calls are being
 authorized but not finalized — check the call path's complete/abandon reporting,
 not the sweep.
+
+## Authentication message delivery (TXSIG-DELIVERY-001; Phase 13-3C-V) — not deployed
+
+The authentication service (`src/authn/main.ts`) runs `AuthnMessageDeliveryService` every
+`AUTHN_OUTBOX_INTERVAL_SECONDS` (default 15, allowed 5–300).
+
+- **State today:** `AUTHN_MAIL_TRANSPORT=disabled` is the only accepted value. The service logs at start
+  `authentication message delivery is DISABLED (no transport)`, and no confirmation can be delivered, so
+  funding is impossible. This is expected until an owner-approved transport exists.
+- **Each iteration:**
+  - delivers due messages (only with a transport);
+  - redacts the codes of unsendable messages;
+  - purges bodies older than 30 days (500 per run).
+  The log carries counts and message ids only.
+- **"authentication message <id> not delivered via <transport>":** the message stays pending and is retried
+  until 15 s before its confirmation ends, then redacted. The user starts a new confirmation (which
+  supersedes the old one). Never copy a message body out of the database to deliver it by hand.
+- **"authentication message <id> was accepted after its confirmation or recipient changed":** a supersede
+  or email change committed while the message was being sent. No action is needed for funding: the code is
+  dead, or the email change revoked the actor's assignments. Investigate repeated occurrences for one user
+  as a possible account-takeover attempt.
+- **Diagnosis (read-only, as the authentication identity):** count unsent messages per minute:
+
+```sql
+SELECT date_trunc('minute', "createdAt") AS minute, count(*)
+  FROM "AuthnMessageOutbox" WHERE "sentAt" IS NULL GROUP BY 1 ORDER BY 1 DESC LIMIT 30;
+```
+
+## Rebuilding the local `verify-clean` database (VC-REBUILD-001 procedure, 2026-12-02)
+
+Only for the disposable `verify-clean` instance (`telvyn-verify-clean-pg`, `127.0.0.1:5436`, database
+`telvyn_clean_verify`, Redis `127.0.0.1:6383`), and only with owner approval.
+
+1. **Verify identity:**
+   - container, image, port, compose project and volume;
+   - the database marker `telvyn.e2e_instance = telvyn-verify-clean` and the Redis key
+     `telvyn:e2e:instance-marker`;
+   - no other connections;
+   - synthetic data only.
+   Record the `_prisma_migrations` rows.
+2. **Back up:** `pg_dump -Fc` into `D:\Claude Dev\portal.telvyn-evidence\<run>\` and record its SHA-256.
+3. **Drop and recreate only `telvyn_clean_verify`.** Leave every other container, volume, network and
+   database alone, and do not prune.
+4. **Restore the LF blobs first.** On a Windows worktree with `core.autocrlf=true`, migration files check out
+   as CRLF and Prisma would record CRLF checksums. Restore them with `git cat-file blob HEAD:<path> > <path>`
+   for every committed `apps/api/prisma/migrations/*/migration.sql` and `scripts/db/*.sql`.
+5. **Rebuild:** run `scripts/db/ci-bootstrap-roles.sql`, `trust-roles-bootstrap.sql`,
+   `ledger-migration-pre.sql`, then `prisma migrate deploy` and seed, then `ledger-migration-post.sql` and
+   `ci-bootstrap-grants.sql`, then the drift and privilege checks.
+6. **Re-mark the instance:** `./scripts/test/e2e-local.ps1 -Profile verify-clean -Mark`.
+7. **Compare checksums:** compare every `_prisma_migrations.checksum` with the SHA-256 of the committed
+   migration blob. All must be equal.

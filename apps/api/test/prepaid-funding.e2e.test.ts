@@ -101,7 +101,8 @@ async function member(o: { keys?: string[]; rolePerms?: string[]; mfa?: boolean 
   const secret = authenticator.generateSecret();
   const email = `${uniq("u")}@funding.test`;
   const user = await fix.user.create({
-    data: { email, passwordHash: "x", status: "ACTIVE", mfaEnabled: o.mfa !== false, mfaSecretEnc: encryptSecret(secret, loadEnv().APP_ENCRYPTION_KEY) },
+    // 13-3C-V: confirmations go to a VERIFIED address only.
+    data: { email, emailVerifiedAt: new Date(), passwordHash: "x", status: "ACTIVE", mfaEnabled: o.mfa !== false, mfaSecretEnc: encryptSecret(secret, loadEnv().APP_ENCRYPTION_KEY) },
   });
   const m = await fix.membership.create({ data: { userId: user.id, tenantId: fx.P, status: "ACTIVE" } });
   if (o.keys?.length) await grantFixtureAssignments(fix, m.id, o.keys);
