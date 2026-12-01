@@ -204,13 +204,17 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
       "billing_account_ledger_accounts_read", "billing_account_read", "billing_account_read_list",
       "billing_account_transitions_read", "financial_audit_read",
     ]);
-    expect(await definers(authn)).toEqual([]);
+    // Phase 13-3C (ADR-0026 F9): the read-only confirmation rendering (empty unless the actor may fund).
+    expect(await definers(authn)).toEqual(["funding_confirmation_view"]);
     // Phase 13-3B (ADR-0024 G10): + the six governance entry points (owner telvyn_fin_gov).
+    // Phase 13-3C (ADR-0026 F5): + the four prepaid funding workflow functions (owner telvyn_ledger_fn).
     expect(await definers(finance)).toEqual([
       "billing_account_provision", "billing_account_transition",
       "fin_gov_assignment_revoke", "fin_gov_expire_due", "fin_gov_request_approve", "fin_gov_request_cancel",
       "fin_gov_request_create", "fin_gov_request_reject",
       "ledger_context_authorize", "ledger_post",
+      "prepaid_funding_request_approve", "prepaid_funding_request_cancel", "prepaid_funding_request_create",
+      "prepaid_funding_request_reject",
     ]);
   });
   it("no runtime identity is a member of, or can assume, another role", async () => {

@@ -132,8 +132,9 @@ async function prepaidAccount(currency = "USD"): Promise<{ id: string; tenantId:
     prov.sessionId,
     prov.tenantId,
   );
-  const body = { targetTenantId: tenantId, currency, label: "Prepaid", isDefault: false, stepUpGrantId: g[0].id };
-  const att = await bindStepUp(fix, prov, "billing_account.provision", g[0].id, { ...body, idempotencyKey: key });
+  const details = { targetTenantId: tenantId, currency, label: "Prepaid", isDefault: false };
+  const body = { ...details, stepUpGrantId: g[0].id };
+  const att = await bindStepUp(fix, prov, "billing_account.provision", g[0].id, { ...details, idempotencyKey: key });
   const res = await request(http)
     .post("/v1/platform/billing-accounts")
     .set("Authorization", `Bearer ${prov.token}`)

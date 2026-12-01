@@ -665,7 +665,14 @@ describe("step-up grants (FG003)", () => {
   it("[11a] a reused grant is refused: FG003 without re-consumption, SG002 on re-consumption, 403 step_up_required over HTTP", async () => {
     const maker = await governor(G_REQ);
     const g = await grant(maker, P_REQ);
-    expect((await dbCreate(maker, (await member()).membershipId, READ, { grantId: g })).code).toBe("OK");
+    // ADR-0026 F8 (RR-2): the grant is bound to exactly the first request.
+    const s1 = (await member()).membershipId;
+    const k1 = idem();
+    await bindStepUp(fix, maker, P_REQ, g, {
+      subjectMembershipId: s1, permissionKey: READ, reasonCode: "OPERATIONAL_NEED",
+      justification: "E2E governance justification", idempotencyKey: k1,
+    });
+    expect((await dbCreate(maker, s1, READ, { grantId: g, idem: k1 })).code).toBe("OK");
     expect((await dbCreate(maker, (await member()).membershipId, READ, { grantId: g, consume: false })).code).toBe("FG003");
     expect((await dbCreate(maker, (await member()).membershipId, READ, { grantId: g })).code).toBe("SG002");
     const res = await httpPost(maker, REQ_URL, createBody((await member()).membershipId, READ, g));
@@ -1144,6 +1151,9 @@ describe("security-review hardening (ADR-0024 security review M1/M3/L1)", () => 
     const [a1] = await assignmentsOf(h1.membershipId);
     const [a2] = await assignmentsOf(h2.membershipId);
     const g = await grant(revoker, P_REVOKE);
+    // ADR-0026 F8 (RR-2): bound to the first revocation; the second call reaches the per-grant
+    // uniqueness inside the core before the wrapper's digest check.
+    await bindStepUp(fix, revoker, P_REVOKE, g, { assignmentId: a1.id, reasonCode: "EMERGENCY_REVOCATION" });
     const r = await dbRevoke(revoker, a1.id, {
       grantId: g,
       rollback: true,
