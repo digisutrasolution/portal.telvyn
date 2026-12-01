@@ -295,6 +295,7 @@ commercial activation.
 | PF-7 | FA006: ALLOWED `prepaid.funding.*` audit rows only from the definers; ledger tx id taken from the same-transaction posting result (closes X-R06 for this operation) | E2E [1], [18]; deferred FN090 / LG041 completeness |
 | PF-8 | Account checks: PREPAID mode, matching currency, linked `customer_funds`, status ACTIVE / SUSPENDED | E2E [11] (FN005, FN006); FN007 by catalogue `allowedStatuses` |
 | PF-9 | Refund, never forfeit (POL-REFUND-001 owner decision): a funded account cannot complete closure (BL008) | ADR-0026 F6; E2E [19] |
+| PF-11 | Independent read-only security review: no critical / high; F1 (confirmation rendering gated on funder eligibility), F2 (atomic attempt reservation), F3 (code redacted from the outbox on delivery), F4 (separator-insensitive bank-reference uniqueness) fixed | Migration + service changes; E2E [7a], [7b], [13] (normalized FN011); replay from empty on `telvyn_trust_scratch_12` (36, 15/15 drift, privilege OK) |
 | PF-10 | Error contract FN001–FN022 → HTTP, FN014 → 409 `operation_unavailable`, lock contention → 503 `busy`; every refusal DENIED-audited, no database text echoed | `prepaid-funding.contract.test.ts`, `prepaid-funding.service.test.ts` (unit) |
 
 **Residual risks (owner-visible):**
@@ -304,6 +305,10 @@ commercial activation.
   pre-existing provisioning / lifecycle operations (their completeness triggers guarantee each real change
   has its row). Close by moving those writes into their definers.
 - Mailbox + relayed TOTP of one person defeats that person's confirmation; maker-checker requires two.
+- Maker and checker are distinguished by **user id**: one person holding two governed user accounts could
+  approve their own request (each assignment needed two governors). Owner-visible; identity proofing of
+  platform operators is an operational control.
+- Cross-approvals can deadlock; PostgreSQL aborts one (40P01 → 503 `busy`) — fail-safe.
 - A compromised authentication service still defeats MFA (RR-3, unchanged).
 - **FUND-RECON-001** (bank reconciliation of `cash_clearing`), **FUND-REV-001** (reversal of a posted
   funding), **FUND-REFUND-001** (refund at closure) — not built; a posted funding cannot be reversed yet.

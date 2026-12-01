@@ -1004,7 +1004,7 @@ BEGIN
     -- guards and CHECK when the authentication service writes (no data access).
     CONTINUE WHEN NOT r.secdef AND r.who = 'telvyn_authn' AND r.sig = 'billing.step_up_requires_confirmation(text)';
     -- 13-3C (ADR-0026 F9): read-only rendering of what a funding confirmation authorizes.
-    CONTINUE WHEN r.secdef AND r.who = 'telvyn_authn' AND r.sig = 'billing.funding_confirmation_view(uuid,uuid)';
+    CONTINUE WHEN r.secdef AND r.who = 'telvyn_authn' AND r.sig = 'billing.funding_confirmation_view(uuid,uuid,uuid,uuid)';
     CONTINUE WHEN r.secdef AND r.who = 'telvyn_app' AND r.sig IN (
          'billing.billing_account_read_list(uuid,uuid,text,uuid,"BillingAccountStatus","Currency",uuid,integer)',
          'billing.billing_account_read(uuid,uuid,text,uuid)',
@@ -1332,8 +1332,8 @@ BEGIN
      AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)
      AND p.prosrc !~* '\mexecute\M' AND p.prosrc !~* '\mformat\s*\(';
   -- 13-3C (ADR-0026): + 5 digest-binding wrappers (the originals are now *_core),
-  -- funding_actor_hold and fin_gov_user_email_revoke_trg.
-  IF v <> 20 THEN RAISE EXCEPTION 'DRIFT: expected 20 hardened telvyn_fin_gov functions (found %) (G-R4)', v; END IF;
+  -- funding_actor_hold, funding_actor_eligible and fin_gov_user_email_revoke_trg.
+  IF v <> 21 THEN RAISE EXCEPTION 'DRIFT: expected 21 hardened telvyn_fin_gov functions (found %) (G-R4)', v; END IF;
   SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND p.prosecdef
      AND p.proname IN ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
@@ -1345,7 +1345,7 @@ BEGIN
              CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
             WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND a.privilege_type = 'EXECUTE' LOOP
     CONTINUE WHEN r.grantee = 'telvyn_fin_gov'::regrole;
-    CONTINUE WHEN r.grantee = 'telvyn_ledger_fn'::regrole AND r.proname = 'funding_actor_hold';
+    CONTINUE WHEN r.grantee = 'telvyn_ledger_fn'::regrole AND r.proname IN ('funding_actor_hold', 'funding_actor_eligible');
     CONTINUE WHEN r.grantee = 'telvyn_finance'::regrole AND r.proname IN
       ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
        'fin_gov_assignment_revoke','fin_gov_expire_due');
@@ -1739,7 +1739,8 @@ BEGIN
    WHERE conrelid = 'public."PrepaidFundingRequest"'::regclass AND contype = 'f' AND confdeltype = 'r' AND confupdtype = 'r';
   IF v <> 9 THEN RAISE EXCEPTION 'DRIFT: PrepaidFundingRequest must have 9 RESTRICT foreign keys (found %)', v; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'PrepaidFundingRequest_live_bank_reference_key'
-                    AND indexdef LIKE '%UNIQUE%' AND indexdef LIKE '%PENDING%' AND indexdef LIKE '%APPROVED%') THEN
+                    AND indexdef LIKE '%UNIQUE%' AND indexdef LIKE '%PENDING%' AND indexdef LIKE '%APPROVED%'
+                    AND indexdef LIKE '%regexp_replace%') THEN
     RAISE EXCEPTION 'DRIFT: live bank-reference uniqueness missing (FN011)';
   END IF;
   SELECT count(*) INTO v FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
@@ -1806,9 +1807,12 @@ BEGIN
   IF v_txt IS DISTINCT FROM 'sentAt,updatedAt' THEN
     RAISE EXCEPTION 'DRIFT: telvyn_authn AuthnMessageOutbox UPDATE columns are %', coalesce(v_txt, '<none>');
   END IF;
-  IF NOT has_function_privilege('telvyn_authn', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE')
-     OR has_function_privilege('telvyn_finance', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE')
-     OR has_function_privilege('telvyn_app', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE') THEN
+  IF NOT has_function_privilege('telvyn_authn', 'billing.funding_confirmation_view(uuid,uuid,uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_finance', 'billing.funding_confirmation_view(uuid,uuid,uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_app', 'billing.funding_confirmation_view(uuid,uuid,uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_authn', 'billing.funding_actor_eligible(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_finance', 'billing.funding_actor_eligible(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_app', 'billing.funding_actor_eligible(uuid,uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'DRIFT: funding_confirmation_view must be executable by telvyn_authn only';
   END IF;
 END

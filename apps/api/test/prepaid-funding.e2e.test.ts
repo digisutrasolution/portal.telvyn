@@ -500,8 +500,51 @@ describe("out-of-band transaction confirmation (RR-TXSIG-001, ADR-0026 F9)", () 
       expect(await probe(c, `SELECT 1 FROM "AuthnMessageOutbox" LIMIT 1`)).toBe("42501");
     }
     expect(await probe(app, `SELECT 1 FROM "PrepaidFundingRequest" LIMIT 1`)).toBe("42501");
-    expect(await probe(app, `SELECT * FROM billing.funding_confirmation_view(NULL, NULL)`)).toBe("42501");
-    expect(await probe(finance, `SELECT * FROM billing.funding_confirmation_view(NULL, NULL)`)).toBe("42501");
+    expect(await probe(app, `SELECT * FROM billing.funding_confirmation_view(NULL, NULL, NULL, NULL)`)).toBe("42501");
+    expect(await probe(finance, `SELECT * FROM billing.funding_confirmation_view(NULL, NULL, NULL, NULL)`)).toBe("42501");
+    for (const c of [app, finance, authn]) {
+      expect(await probe(c, `SELECT billing.funding_actor_eligible(NULL, NULL)`)).toBe("42501");
+    }
+  });
+
+  it("[7a] only an eligible funder can start a confirmation: no account detail reaches anyone else (review F1)", async () => {
+    const acct = await prepaidAccount();
+    const outsider = await member(); // MFA platform member WITHOUT billing.funding.manual
+    const res = await beginConfirmation(outsider, "prepaid.funding.request", requestDetails(acct.id));
+    expect(res.status).toBe(403);
+    const queued = await fix.$queryRawUnsafe<Array<{ n: number }>>(
+      `SELECT count(*)::int AS n FROM "AuthnMessageOutbox" WHERE "userId" = $1::uuid`,
+      outsider.userId,
+    );
+    expect(queued[0].n).toBe(0);
+    // The view itself returns nothing for an ineligible actor, even to the authentication identity.
+    const rows = await authn.$queryRawUnsafe<unknown[]>(
+      `SELECT * FROM billing.funding_confirmation_view($1::uuid, $2::uuid, $3::uuid, NULL)`,
+      outsider.userId,
+      outsider.tenantId,
+      acct.id,
+    );
+    expect(rows).toHaveLength(0);
+  });
+
+  it("[7b] the one-time code is redacted from the outbox when the message is delivered (review F3)", async () => {
+    const acct = await prepaidAccount();
+    const maker = await funder();
+    const begun = await beginConfirmation(maker, "prepaid.funding.request", requestDetails(acct.id));
+    expect(begun.status).toBe(201);
+    const { code } = await confirmationCode(begun.body.confirmationId);
+    await authn.$executeRawUnsafe(`UPDATE "AuthnMessageOutbox" SET "sentAt" = now() WHERE "confirmationId" = $1::uuid`, begun.body.confirmationId);
+    const after = await fix.$queryRawUnsafe<Array<{ body: string; sent: boolean }>>(
+      `SELECT "body", "sentAt" IS NOT NULL AS sent FROM "AuthnMessageOutbox" WHERE "confirmationId" = $1::uuid`,
+      begun.body.confirmationId,
+    );
+    expect(after[0].sent).toBe(true);
+    expect(after[0].body).not.toContain(code);
+    expect(after[0].body).toContain("Confirmation code: [redacted]");
+    // A delivered message is final; its body cannot be rewritten.
+    expect(
+      await probe(authn, `UPDATE "AuthnMessageOutbox" SET "sentAt" = now() + interval '1 second' WHERE "confirmationId" = $1::uuid`, begun.body.confirmationId),
+    ).toBe("SC005");
   });
 
   it("[8] changing a user's email revokes every financial assignment of that user (EMAIL_CHANGED)", async () => {
@@ -555,6 +598,9 @@ describe("funding definers re-verify everything (ADR-0026 F5/F8/F10)", () => {
     const ref = bankRef();
     expect((await dbCreate(await funder(), requestDetails(acct.id, { bankReference: ref }))).code).toBe("OK");
     expect((await dbCreate(await funder(), requestDetails(acct.id, { bankReference: ref }))).code).toBe("FN011");
+    // The same transfer typed with separators is the same reference (review F4).
+    const spaced = `${ref.slice(0, 4)}-${ref.slice(4, 8)}/${ref.slice(8)}`;
+    expect((await dbCreate(await funder(), requestDetails(acct.id, { bankReference: spaced }))).code).toBe("FN011");
   });
 
   it("[14] checker refusals: stale hash (FN012), self-approval (FN020), reject by the maker (FN020), cancel by another (FN022); decided requests are final (FN009)", async () => {

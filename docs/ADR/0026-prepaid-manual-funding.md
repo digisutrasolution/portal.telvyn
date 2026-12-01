@@ -201,8 +201,9 @@ TOTP code alone is no longer sufficient.
    operation **from the database**: for a request, the billing account number, tenant
    name, amount, currency, bank reference and value date; for an approval, the stored
    request those same fields describe, checked against `expectedDetailsHash` and PENDING.
-   It generates an 8-digit code (CSPRNG) and stores only
-   `HMAC-SHA256(HKDF(MFA_ENCRYPTION_KEY, "telvyn/step-up-confirmation/v1"), id:code)`.
+   It generates an 8-digit code (CSPRNG); the confirmation stores only
+   `HMAC-SHA256(HKDF(MFA_ENCRYPTION_KEY, "telvyn/step-up-confirmation/v1"), id:code)`, and the
+   queued message carries the code only until delivery (the outbox guard redacts it).
    Lifetime 300 s, at most 5 attempts. A new confirmation supersedes the user's open one
    for the purpose, and there are at most 10 per user per 15 minutes. The service queues
    the message (details + code) in `AuthnMessageOutbox`, addressed to the user's
@@ -319,6 +320,23 @@ only by a future reversing operation (FUND-REV-001), never by deletion.
   carry E2E fixture rows, so an "empty catalogue" assertion would refuse them; the
   production catalogue must hold exactly `prepaid.funding.manual` afterwards, which the
   migration asserts with the same filter.
+- **Independent security review (read-only, 2026-12-02)** — no critical / high finding; fixed before
+  merge:
+  - F1: a confirmation could be started by any MFA user for a known account id, mailing them that
+    account's tenant name and number. `funding_confirmation_view(actor_user, actor_tenant, account,
+    request)` now returns nothing unless `billing.funding_actor_eligible` (owner `telvyn_fin_gov`,
+    lock-free, same conditions as `funding_actor_hold`) holds.
+  - F2: the 5-attempt limit could be raced. The authentication service now reserves the attempt
+    atomically (`UPDATE … attempts + 1 … RETURNING codeMac`) before comparing; confirming requires a
+    reserved attempt (SC002).
+  - F3: the plaintext code stayed in `AuthnMessageOutbox.body` permanently. The outbox guard now
+    replaces the code line on any update (the sender's delivery stamp, or a redaction-only update of an
+    expired unsent message).
+  - F4: duplicate bank references were matched exactly. The live-reference uniqueness and FN011 now
+    compare the reference with `.` `/` `-` removed.
+  - Accepted residuals: cross-approvals can deadlock (40P01 → 503 `busy`, fail-safe); maker and checker
+    are distinguished by user id — one person with two governed user accounts could approve their own
+    request (each assignment itself needed two governors); reject / cancel need TOTP only (policy).
 - The web screens are not part of this slice: **UI-FUND-001** (same treatment as
   UI-GOV-001). The API and contract are complete.
 

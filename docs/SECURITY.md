@@ -1264,4 +1264,8 @@ privileged or malicious operator.
 - **Remaining (owner-visible):** TXSIG-DELIVERY-001 (no authn-domain sender — fail-closed); a user who
   confirms an operation they did not intend authorizes it; one person's mailbox + relayed TOTP defeats that
   person's confirmation (the second person still needed); RR-3 unchanged; FUND-REV-001 / FUND-RECON-001.
-- Independent read-only security review of this slice: see `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4D.
+- Independent read-only security review (2026-12-02): no critical / high; F1 confirmation rendering gated
+  on funder eligibility (no account details to non-funders), F2 attempt reserved atomically before the
+  comparison, F3 code redacted from the outbox on delivery, F4 separator-insensitive bank-reference
+  uniqueness — all fixed (`FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4D PF-11). Accepted residuals: two
+  user accounts of one person, cross-approval deadlock (fail-safe 503).

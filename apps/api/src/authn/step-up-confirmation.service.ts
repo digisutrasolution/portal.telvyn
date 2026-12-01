@@ -94,7 +94,8 @@ const isoDate = (d: Date) => new Date(d).toISOString().slice(0, 10);
  * neither read (no privilege on StepUpConfirmation / AuthnMessageOutbox) nor
  * redirect (an email change revokes every financial assignment, EMAIL_CHANGED).
  *
- * Only the HMAC of the code is stored. A confirmation lives 300 s, allows 5
+ * Only the HMAC of the code is stored in StepUpConfirmation; the queued message carries the code
+ * until delivery, when the outbox guard redacts it (SC006 path, ADR-0026 F9). A confirmation lives 300 s, allows 5
  * attempts, is superseded by a newer one for the same user and purpose, and is
  * confirmed at most once — in the SAME transaction that inserts the grant (the
  * database refuses the grant otherwise, SG005).
@@ -119,7 +120,7 @@ export class StepUpConfirmationService {
     }
     if (!(await eligible(binding))) throw new StepUpError("not_eligible");
 
-    const rendered = await this.render(binding.purpose, details);
+    const rendered = await this.render(binding, details);
     if (!rendered) throw new StepUpError("invalid_operation");
 
     const users = await this.prisma.$queryRaw<Array<{ email: string }>>`
@@ -166,44 +167,47 @@ export class StepUpConfirmationService {
   }
 
   /**
-   * Check `code` for the confirmation bound to this binding + digest. A wrong
-   * code consumes one attempt (committed on its own, so a failed issuance does
-   * not refund it). Returns true when the code is correct and the confirmation is
-   * still open; the caller then confirms it with `confirmInTx` in the grant's
-   * transaction.
+   * Check `code` for the confirmation bound to this binding + digest. The attempt is RESERVED
+   * atomically before the comparison (one committed UPDATE ... attempts + 1 ... RETURNING), so
+   * concurrent guesses can never exceed 5 comparisons; a reserved attempt is never refunded.
+   * Returns true when the code is correct; the caller then confirms the confirmation with
+   * `confirmInTx` in the grant's transaction.
    */
   async verify(binding: StepUpBinding, od: string, confirmationId: string, code: string): Promise<boolean> {
-    const rows = await this.prisma.$queryRaw<Array<{ codeMac: string; attempts: number }>>`
-      SELECT "codeMac", "attempts" FROM "StepUpConfirmation"
+    const rows = await this.prisma.$queryRaw<Array<{ codeMac: string }>>`
+      UPDATE "StepUpConfirmation" SET "attempts" = "attempts" + 1
        WHERE "id" = ${confirmationId}::uuid AND "userId" = ${binding.userId}::uuid
          AND "sessionId" = ${binding.sessionId}::uuid AND "tenantId" = ${binding.tenantId}::uuid
          AND "purpose" = ${binding.purpose} AND "operationDigest" = ${od}
-         AND "confirmedAt" IS NULL AND "supersededAt" IS NULL AND "expiresAt" > now()`;
+         AND "confirmedAt" IS NULL AND "supersededAt" IS NULL AND "expiresAt" > now()
+         AND "attempts" < ${CONFIRMATION_MAX_ATTEMPTS}
+      RETURNING "codeMac"`;
     const row = rows[0];
-    if (!row || row.attempts >= CONFIRMATION_MAX_ATTEMPTS) return false;
+    if (!row) return false;
     const expected = Buffer.from(row.codeMac, "hex");
     const presented = Buffer.from(confirmationCodeMac(this.macKey, confirmationId, code), "hex");
-    if (expected.length === presented.length && timingSafeEqual(expected, presented)) return true;
-    await this.prisma.$executeRaw`
-      UPDATE "StepUpConfirmation" SET "attempts" = "attempts" + 1
-       WHERE "id" = ${confirmationId}::uuid AND "confirmedAt" IS NULL AND "supersededAt" IS NULL
-         AND "attempts" < ${CONFIRMATION_MAX_ATTEMPTS}`;
-    return false;
+    return expected.length === presented.length && timingSafeEqual(expected, presented);
   }
 
-  /** Confirm (attempt + 1, confirmedAt) inside the grant's transaction; false when it is no longer open. */
+  /** Confirm (confirmedAt; the attempt was reserved by `verify`) inside the grant's transaction; false when no longer open. */
   async confirmInTx(tx: Prisma.TransactionClient, confirmationId: string): Promise<boolean> {
     const n = await tx.$executeRaw`
-      UPDATE "StepUpConfirmation" SET "attempts" = "attempts" + 1, "confirmedAt" = now()
+      UPDATE "StepUpConfirmation" SET "confirmedAt" = now()
        WHERE "id" = ${confirmationId}::uuid AND "confirmedAt" IS NULL AND "supersededAt" IS NULL
-         AND "attempts" < ${CONFIRMATION_MAX_ATTEMPTS} AND "expiresAt" > now()`;
+         AND "attempts" >= 1 AND "expiresAt" > now()`;
     return n === 1;
   }
 
-  private async render(purpose: string, details: Record<string, unknown>): Promise<RenderedOperation | null> {
+  /**
+   * Render from the database. The view returns nothing unless the ACTOR (user + tenant of the
+   * binding) is an active MFA platform member holding an ACTIVE billing.funding.manual assignment,
+   * so no other user learns anything about an account or a request from this endpoint.
+   */
+  private async render(binding: StepUpBinding, details: Record<string, unknown>): Promise<RenderedOperation | null> {
+    const purpose = binding.purpose;
     if (purpose === FUNDING_REQUEST_OPERATION) {
       const rows = await this.prisma.$queryRaw<ViewRow[]>`
-        SELECT * FROM billing.funding_confirmation_view(${details.billingAccountId as string}::uuid, NULL::uuid)`;
+        SELECT * FROM billing.funding_confirmation_view(${binding.userId}::uuid, ${binding.tenantId}::uuid, ${details.billingAccountId as string}::uuid, NULL::uuid)`;
       const v = rows[0];
       if (!v || v.account_mode !== "PREPAID" || v.account_currency !== details.currency) return null;
       return {
@@ -219,7 +223,7 @@ export class StepUpConfirmationService {
     }
     if (purpose === FUNDING_APPROVE_OPERATION) {
       const rows = await this.prisma.$queryRaw<ViewRow[]>`
-        SELECT * FROM billing.funding_confirmation_view(NULL::uuid, ${details.requestId as string}::uuid)`;
+        SELECT * FROM billing.funding_confirmation_view(${binding.userId}::uuid, ${binding.tenantId}::uuid, NULL::uuid, ${details.requestId as string}::uuid)`;
       const v = rows[0];
       if (!v || v.request_status !== "PENDING" || v.details_hash !== details.expectedDetailsHash) return null;
       if (v.amount_minor === null || !v.bank_reference || !v.value_date) return null;

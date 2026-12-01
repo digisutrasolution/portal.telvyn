@@ -1904,8 +1904,9 @@ paths:
         whose detailsHash equals `expectedDetailsHash`), renders the
         human-readable transaction (tenant, account, amount, bank reference,
         value date) from the database and queues it with a one-time 8-digit code
-        to the caller's email of record. The code is never returned here and is
-        stored only as an HMAC. Lifetime 300 s, at most 5 attempts, a newer
+        to the caller's email of record. The code is never returned here; the
+        confirmation stores only its HMAC and the queued message is redacted on
+        delivery. Only a holder of `billing.funding.manual` can start one. Lifetime 300 s, at most 5 attempts, a newer
         confirmation supersedes an older one, 10 per user per 15 minutes (429).
         Any refusal is a generic 403 recorded as a security event. Present the
         returned `confirmationId` and the received code with the TOTP code on

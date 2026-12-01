@@ -315,8 +315,10 @@ ALTER TABLE "AuthnMessageOutbox"
   ADD CONSTRAINT "AuthnMessageOutbox_body_chk" CHECK (char_length("body") BETWEEN 1 AND 8192);
 
 -- C1. Confirmation state machine (SECURITY INVOKER, fires for every writer).
---     SC001 binding immutable; SC002 confirm once, before expiry, within 5 attempts,
---     never after superseding; SC003 attempts only grow by one; SC004 never deleted.
+--     SC001 binding immutable; SC002 confirm once, before expiry, only after an attempt was
+--     reserved (attempts >= 1; the authentication service reserves the attempt atomically
+--     BEFORE it compares the code), never after superseding; SC003 attempts only grow by
+--     one; SC004 never deleted.
 CREATE FUNCTION "billing"."step_up_confirmation_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 BEGIN
@@ -348,7 +350,7 @@ BEGIN
     RAISE EXCEPTION 'confirmation attempts only grow by one' USING ERRCODE = 'SC003';
   END IF;
   IF NEW."confirmedAt" IS NOT NULL THEN
-    IF NEW."supersededAt" IS NOT NULL OR NEW."attempts" <> OLD."attempts" + 1
+    IF NEW."supersededAt" IS NOT NULL OR NEW."attempts" < 1
        OR OLD."expiresAt" <= clock_timestamp() OR OLD."expiresAt" <= transaction_timestamp() THEN
       RAISE EXCEPTION 'the confirmation cannot be confirmed' USING ERRCODE = 'SC002';
     END IF;
@@ -369,7 +371,10 @@ CREATE TRIGGER "step_up_confirmation_no_truncate" BEFORE TRUNCATE ON "StepUpConf
 CREATE TRIGGER "step_up_confirmation_writer_guard" BEFORE INSERT OR UPDATE OR DELETE ON "StepUpConfirmation"
   FOR EACH ROW EXECUTE FUNCTION "billing"."trust_writer_guard"('telvyn_authn');
 
--- C2. Outbox: authn-written; only the delivery stamp changes; never deleted.
+-- C2. Outbox: authn-written; only the delivery stamp changes; never deleted. Any
+--     update (the sender's delivery stamp, or a redaction-only update of an expired
+--     unsent message) replaces the one-time code line, so a code is stored in plain
+--     text only while it can still be delivered (review finding F3).
 CREATE FUNCTION "billing"."authn_message_outbox_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 BEGIN
@@ -385,10 +390,13 @@ BEGIN
     RETURN NEW;
   END IF;
   IF (to_jsonb(NEW) - ARRAY['sentAt', 'updatedAt']) IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['sentAt', 'updatedAt'])
-     OR OLD."sentAt" IS NOT NULL OR NEW."sentAt" IS NULL THEN
-    RAISE EXCEPTION 'only the delivery of a queued message is recorded' USING ERRCODE = 'SC005';
+     OR (OLD."sentAt" IS NOT NULL AND NEW."sentAt" IS DISTINCT FROM OLD."sentAt") THEN
+    RAISE EXCEPTION 'only the delivery or redaction of a queued message is recorded' USING ERRCODE = 'SC005';
   END IF;
-  NEW."sentAt" := now();
+  NEW."body" := regexp_replace(OLD."body", '^Confirmation code: [0-9]{8}$', 'Confirmation code: [redacted]', 'n');
+  IF OLD."sentAt" IS NULL AND NEW."sentAt" IS NOT NULL THEN
+    NEW."sentAt" := now();
+  END IF;
   NEW."updatedAt" := now();
   RETURN NEW;
 END
@@ -501,9 +509,10 @@ ALTER TABLE "PrepaidFundingRequest"
        AND "decidedAt" IS NOT NULL AND "ledgerTransactionId" IS NULL)
     OR ("status" = 'EXPIRED' AND "decidedByUserId" IS NULL AND "decisionStepUpGrantId" IS NULL
        AND "decisionReasonCode" IS NULL AND "decidedAt" IS NOT NULL AND "ledgerTransactionId" IS NULL));
--- FN011: one live (PENDING or APPROVED) request per bank reference and currency.
+-- FN011: one live (PENDING or APPROVED) request per currency and NORMALIZED bank reference
+-- (separators . / - removed: REF-123, REF123 and REF/123 are the same transfer).
 CREATE UNIQUE INDEX "PrepaidFundingRequest_live_bank_reference_key"
-  ON "PrepaidFundingRequest"("currency", "bankReference") WHERE "status" IN ('PENDING', 'APPROVED');
+  ON "PrepaidFundingRequest"("currency", (regexp_replace("bankReference", '[./-]', '', 'g'))) WHERE "status" IN ('PENDING', 'APPROVED');
 
 -- D4. Request guard (SECURITY INVOKER): FN091 binding immutable, FN093 only
 --     PENDING -> terminal, FN092 never deleted. The writer is telvyn_ledger_fn (C5).
@@ -844,6 +853,28 @@ $fn$;
 REVOKE ALL ON FUNCTION "billing"."funding_actor_hold"(uuid, uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "billing"."funding_actor_hold"(uuid, uuid, text) TO telvyn_ledger_fn;
 
+-- F3b. Lock-free eligibility predicate (review finding F1): the same conditions as
+--      funding_actor_hold('ACTOR') without locks, for the confirmation rendering only.
+--      The definers still take the locks and re-check under them.
+CREATE FUNCTION "billing"."funding_actor_eligible"(p_user_id uuid, p_tenant_id uuid)
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT EXISTS (
+    SELECT 1
+      FROM public."Membership" m
+      JOIN public."User" u ON u."id" = m."userId"
+      JOIN public."Tenant" t ON t."id" = m."tenantId"
+      JOIN public."FinancialPermissionAssignment" a ON a."membershipId" = m."id"
+      JOIN public."FinancialPermissionPolicy" pol ON pol."permissionKey" = a."permissionKey"
+     WHERE m."userId" = p_user_id AND m."tenantId" = p_tenant_id
+       AND m."status" = 'ACTIVE' AND m."deletedAt" IS NULL
+       AND u."status" = 'ACTIVE' AND u."deletedAt" IS NULL AND u."mfaEnabled"
+       AND t."type" = 'PLATFORM' AND t."status" = 'ACTIVE' AND t."deletedAt" IS NULL
+       AND a."permissionKey" = 'billing.funding.manual' AND a."status" = 'ACTIVE'
+       AND 'PLATFORM'::public."TenantType" = ANY (pol."allowedTenantTypes"))
+$fn$;
+REVOKE ALL ON FUNCTION "billing"."funding_actor_eligible"(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION "billing"."funding_actor_eligible"(uuid, uuid) TO telvyn_ledger_fn;
+
 -- F4. Email change revokes every financial assignment of the user (EMAIL_CHANGED).
 CREATE FUNCTION "billing"."fin_gov_user_email_revoke_trg"() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -1117,14 +1148,16 @@ BEGIN
 
   -- A live request with this bank reference that has passed its TTL is expired first.
   SELECT r."id" INTO v_stale FROM public."PrepaidFundingRequest" r
-   WHERE r."currency" = p_currency AND r."bankReference" = p_bank_reference
+   WHERE r."currency" = p_currency
+     AND regexp_replace(r."bankReference", '[./-]', '', 'g') = regexp_replace(p_bank_reference, '[./-]', '', 'g')
      AND r."status" = 'PENDING' AND r."expiresAt" <= now()
      FOR UPDATE;
   IF FOUND THEN
     PERFORM "billing"."prepaid_funding_expire_locked"(v_stale, p_actor_user_id, p_actor_tenant_id);
   END IF;
   IF EXISTS (SELECT 1 FROM public."PrepaidFundingRequest" r
-              WHERE r."currency" = p_currency AND r."bankReference" = p_bank_reference
+              WHERE r."currency" = p_currency
+                AND regexp_replace(r."bankReference", '[./-]', '', 'g') = regexp_replace(p_bank_reference, '[./-]', '', 'g')
                 AND r."status" IN ('PENDING', 'APPROVED')) THEN
     RAISE EXCEPTION 'this bank reference is already recorded' USING ERRCODE = 'FN011';
   END IF;
@@ -1359,8 +1392,11 @@ $fn$;
 -- G10. Confirmation rendering (F9): the authentication service shows the user what
 --      a confirmation authorizes, read from the database - never from the caller.
 --      Returns the billing account (and, for an approval, the stored request) only;
---      no idempotency key, no step-up grant id. EXECUTE telvyn_authn only.
-CREATE FUNCTION "billing"."funding_confirmation_view"(p_billing_account_id uuid, p_request_id uuid)
+--      no idempotency key, no step-up grant id. EXECUTE telvyn_authn only. Returns
+--      NOTHING unless the actor is eligible to fund (funding_actor_eligible), so no
+--      other user learns any account or request detail through a confirmation.
+CREATE FUNCTION "billing"."funding_confirmation_view"(p_actor_user_id uuid, p_actor_tenant_id uuid,
+                                                      p_billing_account_id uuid, p_request_id uuid)
   RETURNS TABLE (billing_account_id uuid, tenant_id uuid, tenant_name text, account_number text,
                  account_currency public."Currency",
                  account_mode public."BillingMode", account_status public."BillingAccountStatus",
@@ -1376,9 +1412,10 @@ CREATE FUNCTION "billing"."funding_confirmation_view"(p_billing_account_id uuid,
    WHERE b."id" = coalesce(p_billing_account_id,
                            (SELECT q."billingAccountId" FROM public."PrepaidFundingRequest" q WHERE q."id" = p_request_id))
      AND (p_request_id IS NULL OR r."id" IS NOT NULL)
+     AND "billing"."funding_actor_eligible"(p_actor_user_id, p_actor_tenant_id)
 $fn$;
-REVOKE ALL ON FUNCTION "billing"."funding_confirmation_view"(uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION "billing"."funding_confirmation_view"(uuid, uuid) TO telvyn_authn;
+REVOKE ALL ON FUNCTION "billing"."funding_confirmation_view"(uuid, uuid, uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION "billing"."funding_confirmation_view"(uuid, uuid, uuid, uuid) TO telvyn_authn;
 
 REVOKE ALL ON FUNCTION "billing"."funding_step_up_ok"(uuid, uuid, uuid, uuid, text, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION "billing"."prepaid_funding_audit"(text, text, uuid, uuid, uuid, uuid, text, text, uuid) FROM PUBLIC;
@@ -1496,6 +1533,7 @@ BEGIN
     ('billing.fin_gov_request_cancel_core(uuid,uuid,uuid,uuid,uuid)'),
     ('billing.fin_gov_assignment_revoke_core(uuid,uuid,uuid,uuid,uuid,text)'),
     ('billing.funding_actor_hold(uuid,uuid,text)'),
+    ('billing.funding_actor_eligible(uuid,uuid)'),
     ('billing.funding_step_up_ok(uuid,uuid,uuid,uuid,text,jsonb)'),
     ('billing.prepaid_funding_audit(text,text,uuid,uuid,uuid,uuid,text,text,uuid)'),
     ('billing.prepaid_funding_expire_locked(uuid,uuid,uuid)')) AS t(fn)
@@ -1560,9 +1598,9 @@ BEGIN
   END IF;
   IF has_any_column_privilege('telvyn_authn', 'public."PrepaidFundingRequest"', 'SELECT,INSERT,UPDATE')
      OR has_any_column_privilege('telvyn_authn', 'public."BillingAccount"', 'SELECT,INSERT,UPDATE')
-     OR NOT has_function_privilege('telvyn_authn', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE')
-     OR has_function_privilege('telvyn_finance', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE')
-     OR has_function_privilege('telvyn_app', 'billing.funding_confirmation_view(uuid,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('telvyn_authn', 'billing.funding_confirmation_view(uuid,uuid,uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_finance', 'billing.funding_confirmation_view(uuid,uuid,uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('telvyn_app', 'billing.funding_confirmation_view(uuid,uuid,uuid,uuid)', 'EXECUTE')
      OR has_column_privilege('telvyn_authn', 'public."StepUpConfirmation"', 'codeMac', 'UPDATE')
      OR has_column_privilege('telvyn_authn', 'public."StepUpConfirmation"', 'operationDigest', 'UPDATE')
      OR has_table_privilege('telvyn_authn', 'public."StepUpConfirmation"', 'DELETE')

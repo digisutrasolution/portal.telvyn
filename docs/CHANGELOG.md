@@ -23,7 +23,9 @@ Format: Keep a Changelog; SemVer once releases begin.
   digest of every step-up-protected writer (`_core` renames + wrappers; digest checked after the core so the
   existing refusal order is kept). **RR-TXSIG-001 closed for money movement:** out-of-band confirmation of the
   database-rendered transaction details (8-digit code, HMAC-only storage, SG005 in the database). Funding is
-  impossible until an authentication-domain sender exists (TXSIG-DELIVERY-001, fail-closed).
+  impossible until an authentication-domain sender exists (TXSIG-DELIVERY-001, fail-closed). Independent
+  security review fixes: confirmation rendering only for eligible funders, atomic attempt reservation,
+  one-time code redacted from the outbox on delivery, separator-insensitive bank-reference uniqueness.
 - 2026-12-01 — **TB-RR-1: authentication and financial process isolation (ADR-0025).** Branch
   `feat/tb-rr-1-process-isolation`, merged via PR #44 (`main` `2c243b4`); not deployed. CI — EXECUTED — PR
   required job 142650652779 + audit 142650653240; post-merge required job 142678677918 + audit 142678677234;
