@@ -208,13 +208,30 @@ interface CallOpts {
   then?: (tx: Tx) => Promise<void>; // runs in the same transaction after the call
 }
 
-async function govCall<T>(a: Member, purpose: string, sql: string, args: (g: string, s: string, t: string) => unknown[], o: CallOpts): Promise<Res<T>> {
-  const g = o.grantId ?? (await grant(a, purpose));
+/**
+ * ADR-0026 F8 (RR-2): the definers refuse a grant whose digest is not that of their own
+ * arguments, so a default grant is bound (owner stand-in for authn issuance) to exactly
+ * `details` — the operation the call performs. A grant supplied by the test is used as is.
+ */
+async function govCall<T>(
+  a: Member,
+  purpose: string,
+  sql: string,
+  args: (g: string, s: string, t: string) => unknown[],
+  o: CallOpts,
+  details: Record<string, unknown>,
+): Promise<Res<T>> {
+  let g = o.grantId;
+  if (!g) {
+    g = await grant(a, purpose);
+    await bindStepUp(fix, a, purpose, g, details);
+  }
+  const grantId = g;
   const r = await inTx(
     o.client ?? finance,
     async (tx) => {
-      if (o.consume !== false) await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
-      const rows = await tx.$queryRawUnsafe<T[]>(sql, ...args(g, o.sessionId ?? a.sessionId, o.actorTenantId ?? a.tenantId));
+      if (o.consume !== false) await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, grantId);
+      const rows = await tx.$queryRawUnsafe<T[]>(sql, ...args(grantId, o.sessionId ?? a.sessionId, o.actorTenantId ?? a.tenantId));
       if (o.then) await o.then(tx);
       return rows[0];
     },
@@ -222,14 +239,19 @@ async function govCall<T>(a: Member, purpose: string, sql: string, args: (g: str
   );
   return r;
 }
-const dbCreate = (maker: Member, subjectMembershipId: string, key: string, o: CallOpts & { idem?: string; reason?: string; justification?: string } = {}) =>
-  govCall<CreateRow>(
+const dbCreate = (maker: Member, subjectMembershipId: string, key: string, o: CallOpts & { idem?: string; reason?: string; justification?: string } = {}) => {
+  const reasonCode = o.reason ?? "OPERATIONAL_NEED";
+  const justification = o.justification ?? "E2E governance justification";
+  const idempotencyKey = o.idem ?? idem();
+  return govCall<CreateRow>(
     maker,
     P_REQ,
     `SELECT * FROM billing.fin_gov_request_create($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6,$7,$8,$9)`,
-    (g, s, t) => [maker.userId, t, s, g, subjectMembershipId, key, o.reason ?? "OPERATIONAL_NEED", o.justification ?? "E2E governance justification", o.idem ?? idem()],
+    (g, s, t) => [maker.userId, t, s, g, subjectMembershipId, key, reasonCode, justification, idempotencyKey],
     o,
+    { subjectMembershipId, permissionKey: key, reasonCode, justification, idempotencyKey },
   );
+};
 const dbApprove = (checker: Member, requestId: string, hash: string, o: CallOpts = {}) =>
   govCall<ApproveRow>(
     checker,
@@ -237,6 +259,7 @@ const dbApprove = (checker: Member, requestId: string, hash: string, o: CallOpts
     `SELECT * FROM billing.fin_gov_request_approve($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6)`,
     (g, s, t) => [checker.userId, t, s, g, requestId, hash],
     o,
+    { requestId, expectedDetailsHash: hash },
   );
 const dbReject = (checker: Member, requestId: string, o: CallOpts = {}) =>
   govCall<DecisionRow>(
@@ -245,6 +268,7 @@ const dbReject = (checker: Member, requestId: string, o: CallOpts = {}) =>
     `SELECT * FROM billing.fin_gov_request_reject($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6)`,
     (g, s, t) => [checker.userId, t, s, g, requestId, "NOT_JUSTIFIED"],
     o,
+    { requestId, reasonCode: "NOT_JUSTIFIED" },
   );
 const dbCancel = (maker: Member, requestId: string, o: CallOpts = {}) =>
   govCall<DecisionRow>(
@@ -253,6 +277,7 @@ const dbCancel = (maker: Member, requestId: string, o: CallOpts = {}) =>
     `SELECT * FROM billing.fin_gov_request_cancel($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`,
     (g, s, t) => [maker.userId, t, s, g, requestId],
     o,
+    { requestId },
   );
 const dbRevoke = (revoker: Member, assignmentId: string, o: CallOpts = {}) =>
   govCall<RevokeRow>(
@@ -261,6 +286,7 @@ const dbRevoke = (revoker: Member, assignmentId: string, o: CallOpts = {}) =>
     `SELECT * FROM billing.fin_gov_assignment_revoke($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6)`,
     (g, s, t) => [revoker.userId, t, s, g, assignmentId, "EMERGENCY_REVOCATION"],
     o,
+    { assignmentId, reasonCode: "EMERGENCY_REVOCATION" },
   );
 
 /** A committed PENDING request for `subject` (fresh maker unless given). */

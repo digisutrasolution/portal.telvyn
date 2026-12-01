@@ -575,21 +575,26 @@ describe("atomicity and append-only history", () => {
     const a = await actor();
     const acc = await account();
     const g = await grant(a);
+    // ADR-0026 F8 (RR-2): the grant is bound to exactly this transition.
+    const k1 = key();
+    await bindStepUp(fix, a, PURPOSE, g, { billingAccountId: acc.id, toStatus: "SUSPENDED", reasonCode: "OPERATIONAL_HOLD", idempotencyKey: k1 });
     const code = await pgCode(() =>
       finance.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
         await platformContext(tx, a.userId);
-        await callTransition(tx, a, g, acc.id, "SUSPENDED");
+        await callTransition(tx, a, g, acc.id, "SUSPENDED", k1);
         await tx.$executeRawUnsafe(`SET CONSTRAINTS billing_account_transition_complete IMMEDIATE`);
       }, TX),
     );
     expect(code).toBe("BL010");
     const g2 = await grant(a);
+    const k2 = key();
+    await bindStepUp(fix, a, PURPOSE, g2, { billingAccountId: acc.id, toStatus: "SUSPENDED", reasonCode: "OPERATIONAL_HOLD", idempotencyKey: k2 });
     await expect(
       finance.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g2);
         await platformContext(tx, a.userId);
-        await callTransition(tx, a, g2, acc.id, "SUSPENDED");
+        await callTransition(tx, a, g2, acc.id, "SUSPENDED", k2);
       }, TX),
     ).rejects.toThrow();
     expect(await statusOf(acc.id)).toBe("ACTIVE");
