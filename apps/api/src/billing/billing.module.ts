@@ -7,6 +7,7 @@ import { BillingAccountLifecycleController } from "./billing-account-lifecycle.c
 import { FinancialReadService } from "./financial-read.service";
 import { PlatformFinancialReadController, TenantFinancialReadController } from "./financial-read.controller";
 import { FinancialPermissionGovernanceController } from "./financial-permission-governance.controller";
+import { PrepaidFundingController } from "./prepaid-funding.controller";
 import { FinanceClient } from "./finance.client";
 
 /**
@@ -33,6 +34,7 @@ import { FinanceClient } from "./finance.client";
     TenantFinancialReadController,
     PlatformFinancialReadController,
     FinancialPermissionGovernanceController,
+    PrepaidFundingController,
   ],
   providers: [PrismaService, FinancialReadService, FinanceClient],
 })

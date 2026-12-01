@@ -25,6 +25,12 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 > **TB-RR-1 update (2026-12-01, ADR-0025).** Authentication and financial process isolation is
 > **implemented + verified and merged (PR #44, `main` `2c243b4`; PR and post-merge CI green)** — not deployed (§4C). Commercial
 > Beta remains NOT READY.
+>
+> **Phase 13-3C update (2026-12-02, ADR-0026).** The first catalogued money-moving operation,
+> `prepaid.funding.manual` (maker-checker manual funding of a PREPAID account from a verified bank
+> transfer), is **implemented** on branch `feat/phase-13-3c-prepaid-funding` — not deployed, not
+> commercially active (§4D). RR-2 and RR-TXSIG-001 are closed for money movement; PLATFORM-POST-001,
+> POL-REFUND-001 and X-R06 (for this operation) are closed. Commercial Beta remains NOT READY.
 
 ## 1. Verdicts
 
@@ -32,6 +38,7 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 |---|---|
 | **Financial foundation (13-2) — inert, as designed** | **ACCEPTED WITH CONDITIONS.** Every BA-01..BA-15 control required *before 13-3* exists and is verified on the normal application path. The conditions are the open trust-boundary findings below; they do not affect the foundation's correctness for an honest application, but they are mandatory gates before any money moves. |
 | **Commercial activation readiness (13-3 posting / production)** | **NOT READY — BLOCKED.** FIN-TRUST-001/002/003, production RLS, SEC-DEP-001, financial-permission governance and the 13-3 posting matrix must be resolved first (§5). |
+| **13-3C prepaid manual funding (ADR-0026)** | **IMPLEMENTED (§4D); NOT deployed, NOT commercially active.** First catalogued money-moving operation `prepaid.funding.manual` behind governed authority, maker-checker for every amount, two TOTPs, two out-of-band confirmations and DB-verified operation digests. RR-2 and RR-TXSIG-001 closed for money movement. Open before any real funding: TXSIG-DELIVERY-001 (sender), FUND-RECON-001, FUND-REV-001, FUND-REFUND-001, UI-FUND-001, plus SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the ADR-0025 production prerequisites. |
 | **TB-RR-1 process isolation (ADR-0025)** | **SATISFIED for single-runtime-process compromise — IMPLEMENTED + VERIFIED + MERGED (§4C; PR #44, `main` `2c243b4`, PR and post-merge CI green); NOT deployed.** A general-API compromise no longer yields authn / finance credentials, MFA keys, TOTP ciphertext or financial execution without a real user's live TOTP. Not claimed against host administrators, two compromised identities or a trusted service inside its own authority (RR-2, RR-3, RR-TXSIG-001 open). |
 | **13-3B financial permission governance (OSF-GOV-001)** | **IMPLEMENTED + VERIFIED + MERGED (§4B; PR #43, `main` `7962fcd`, PR and post-merge CI green); NOT deployed.** Governed assignments + maker-checker (ADR-0024) are the only path to a `billing.*` key. No real-user assignment; production posting catalogue empty. Commercial activation and Commercial Beta stay **NOT READY**: TB-RR-1 (since satisfied on branch, §4C), 13-3C, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001, UI-GOV-001 and the owner values in §5 remain open. |
 | **13-3A trust boundary (FIN-TRUST-001/002/003)** | **REMEDIATED for credential compromise (B2–B4); NOT for application-process compromise (B5, RR-1).** The production catalogue is empty and no posting can be authorized (TB-R11). Commercial activation stays **NOT READY**: maker-checker (13-3B), counterparty treatment (13-3C), TB-RR-1 decision, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the owner decisions in §5 remain open. |
@@ -268,6 +275,54 @@ money-moving operation is catalogued (13-3C), and the production prerequisites (
 network policy, `pg_hba` per identity, KMS-held secrets, shared jti / limiter store, re-encryption of every
 legacy TOTP secret, per-role `CONNECTION LIMIT`) remain before deployment.
 
+## 4D. Phase 13-3C prepaid manual funding (ADR-0026; implemented, NOT deployed)
+
+**Scope.** Owner-authorized Phase 13-3C (2026-12-01), worktree `D:\Claude Dev\portal.telvyn-13-3c`, branch
+`feat/phase-13-3c-prepaid-funding` from `main` `8ec3621`. Migration `20261201120000_prepaid_manual_funding`
+(36th). First catalogued money-moving operation `prepaid.funding.manual`: a manually verified bank transfer
+credited to a PREPAID billing account, maker-checker for every amount, debit platform `cash_clearing:<CUR>` /
+credit tenant `customer_funds`. No real-user permission is assigned by the migration, nothing is deployed, no
+commercial activation.
+
+| ID | Control | Evidence |
+|---|---|---|
+| PF-1 | Accounting treatment validated against LG004 (one tenant per ledger transaction; platform legs carry no tenant) | ADR-0026 F1/F2; E2E [1] (ledger legs `cash_clearing:USD` debit / `customer_funds` credit, one transaction) |
+| PF-2 | Catalogue holds exactly `prepaid.funding.manual` (`DEDICATED`; `ledger_context_authorize` refuses it, LC008; unknown keys LC007) | Migration assertion block I; drift `PREPAID_FUNDING_DRIFT_OK`; `financial-trust-boundary.e2e` catalogue case |
+| PF-3 | Maker-checker, no self-approval, maker still eligible at approval, cancel by maker only | Definers FN020 / FN021 / FN022; E2E [2], [14], [15], [16] |
+| PF-4 | Idempotency and duplicate protection: per-maker idempotency key (FN010), one live request per `(currency, bankReference)` (FN011), ledger key `prepaid.funding:<requestId>` (posts at most once) | E2E [12], [13], [17] (two concurrent approvals → exactly one ledger transaction) |
+| PF-5 | **RR-2 closed for money movement and authority changes:** the database recomputes the operation digest from the function's own arguments (funding definers; `_core` wrappers for provisioning, lifecycle and governance) | `billing.operation_digest` TS/SQL parity vectors (unit); E2E [9] (FN003); drift pins `_core` revocations and wrapper grants |
+| PF-6 | **RR-TXSIG-001 closed for money movement:** request and approve need an out-of-band confirmation of the DB-rendered details (8-digit code, HMAC-only storage, 300 s, 5 attempts, supersede, 10 / 15 min), confirmed in the grant's transaction (SG005); email change revokes financial assignments (`EMAIL_CHANGED`) | Unit (`step-up-confirmation.test.ts`); E2E [3]–[8] incl. 42501 isolation probes for `telvyn_app` / `telvyn_finance` |
+| PF-7 | FA006: ALLOWED `prepaid.funding.*` audit rows only from the definers; ledger tx id taken from the same-transaction posting result (closes X-R06 for this operation) | E2E [1], [18]; deferred FN090 / LG041 completeness |
+| PF-8 | Account checks: PREPAID mode, matching currency, linked `customer_funds`, status ACTIVE / SUSPENDED | E2E [11] (FN005, FN006); FN007 by catalogue `allowedStatuses` |
+| PF-9 | Refund, never forfeit (POL-REFUND-001 owner decision): a funded account cannot complete closure (BL008) | ADR-0026 F6; E2E [19] |
+| PF-11 | Independent read-only security review: no critical / high; F1 (confirmation rendering gated on funder eligibility), F2 (atomic attempt reservation), F3 (code redacted from the outbox on delivery), F4 (separator-insensitive bank-reference uniqueness) fixed | Migration + service changes; E2E [7a], [7b], [13] (normalized FN011); replay from empty on `telvyn_trust_scratch_12` (36, 15/15 drift, privilege OK) |
+| PF-10 | Error contract FN001–FN022 → HTTP, FN014 → 409 `operation_unavailable`, lock contention → 503 `busy`; every refusal DENIED-audited, no database text echoed | `prepaid-funding.contract.test.ts`, `prepaid-funding.service.test.ts` (unit) |
+
+**Residual risks (owner-visible):**
+- **TXSIG-DELIVERY-001** — no authentication-domain sender for `AuthnMessageOutbox` exists yet; until one is
+  deployed, no confirmation can be read and funding is impossible (fail-closed). Production prerequisite.
+- **RR-2-AUD** (Low) — the financial service can still write *additional* ALLOWED audit rows for the
+  pre-existing provisioning / lifecycle operations (their completeness triggers guarantee each real change
+  has its row). Close by moving those writes into their definers.
+- Mailbox + relayed TOTP of one person defeats that person's confirmation; maker-checker requires two.
+- Maker and checker are distinguished by **user id**: one person holding two governed user accounts could
+  approve their own request (each assignment needed two governors). Owner-visible; identity proofing of
+  platform operators is an operational control.
+- Cross-approvals can deadlock; PostgreSQL aborts one (40P01 → 503 `busy`) — fail-safe.
+- A compromised authentication service still defeats MFA (RR-3, unchanged).
+- **FUND-RECON-001** (bank reconciliation of `cash_clearing`), **FUND-REV-001** (reversal of a posted
+  funding), **FUND-REFUND-001** (refund at closure) — not built; a posted funding cannot be reversed yet.
+- **UI-FUND-001** — API and contract only; funding screens deferred (same treatment as UI-GOV-001).
+- **VC-REBUILD-001** — the local `verify-clean` database holds two rolled-back attempts of `20261201120000`
+  (the precondition first assumed an empty catalogue; nothing was applied). Gate B correctly refuses it
+  (`MIGRATION_INCOMPLETE`), so local E2E for this slice ran in CI's ephemeral lane only; an owner-approved
+  rebuild of `verify-clean` from empty is required before it is used again.
+
+**13-3C verdict: implemented; first money-moving operation available only behind governed authority,
+two-person control, two TOTPs, two out-of-band confirmations and DB-verified digests. NOT deployed, NOT
+commercially active** (TXSIG-DELIVERY-001, SEC-RLS-001, SEC-DEP-001, OPS-READ-001, OPS-POOL-001 and the
+ADR-0025 production prerequisites remain).
+
 ## 5. Security and production-activation register
 
 | ID | Finding | Severity | Component | Phase | Acceptance criteria | Activation impact |
@@ -276,14 +331,14 @@ legacy TOTP secret, per-role `CONNECTION LIMIT`) remain before deployment.
 | FIN-TRUST-002 | Step-up grant manufacture | High | `StepUpGrant` ACL | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)**; residual RR-2/RR-3 |
 | FIN-TRUST-003 | Runtime-writable authority tables | High | authz tables / DEFINER trust | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** fail-closed; residual RR-4; governance = 13-3B |
 | TB-RR-1 | One API process holds all three credentials + the MFA key (ADR-0023 RR-1) | High (activation) | architecture | Before commercial activation | Separate auth / finance processes with separately held credentials. *13-3B:* design PROPOSED; ADR-0024 G9 mandatory. *2026-12-01:* ADR-0025 implemented — three processes, caller assertions, operation-bound attestation, TOTP read isolation (§4C) | **SATISFIED (§4C; merged PR #44, `main` `2c243b4`)** for single-process compromise; production prerequisites (mTLS, `pg_hba`, KMS, shared jti / limiter store, legacy TOTP re-encryption) before deployment |
-| RR-2 | `telvyn_finance` can consume a genuine operator grant within its 300 s life and write audit rows of its choosing; **since 13-3B also governance actions** (completing an assignment needs two governors' live grants) | Medium | finance service | TB-RR-1 / 13-3C | *2026-12-01:* reduced by ADR-0025 — the grant must match the attested operation's purpose and actor, finance cannot mint grants or attestations; external append-only audit sink still open | **OPEN (reduced)** — re-assess before the first money-moving operation |
+| RR-2 | `telvyn_finance` can consume a genuine operator grant within its 300 s life and write audit rows of its choosing; **since 13-3B also governance actions** (completing an assignment needs two governors' live grants) | Medium | finance service | TB-RR-1 / 13-3C | *2026-12-01:* reduced by ADR-0025 — the grant must match the attested operation's purpose and actor, finance cannot mint grants or attestations; external append-only audit sink still open | **CLOSED for money movement and authority changes (13-3C, ADR-0026 F8, §4D PF-5)** — DB verifies the digest; residual RR-2-AUD (Low) |
 | RR-3 | `telvyn_authn` can mint grants / change MFA state for any user (TOTP verified in the application) | Medium | authn service | TB-RR-1 | *2026-12-01:* the DB credential alone yields no attestation (signing key outside the DB); the authn SERVICE still holds the TOTP key — KMS / HSM-held key before production | **OPEN (reduced to the authn-service boundary)** |
 | RR-4 | `telvyn_app` can impersonate users for non-financial purposes and re-activate suspended memberships / users (financial impact removed by ADR-0024 auto-revocation) | Medium | DB identity | Unscheduled | Non-financial session / credential writes moved out of the general runtime | **OPEN** (non-financial) |
-| RR-TXSIG-001 | A UI / API relaying a genuine TOTP can spend that user's one step-up on an operation of the attacker's choice (TOTP carries no transaction binding) | Medium | step-up | Before money-moving operations | Transaction signing / out-of-band confirmation of the operation details, or owner risk acceptance | **OPEN** (ADR-0025 I11) |
-| PLATFORM-POST-001 | Platform-owned / actor-less postings cannot be authorized (authorization requires tenant, account, actor) | Info (fail-closed) | ledger | 13-3C | Approved counterparty treatment + catalogue row | Blocks the first posting operation |
+| RR-TXSIG-001 | A UI / API relaying a genuine TOTP can spend that user's one step-up on an operation of the attacker's choice (TOTP carries no transaction binding) | Medium | step-up | Before money-moving operations | Transaction signing / out-of-band confirmation of the operation details, or owner risk acceptance | **CLOSED for money movement (13-3C, ADR-0026 F9, §4D PF-6)**; delivery transport TXSIG-DELIVERY-001 open (fail-closed) |
+| PLATFORM-POST-001 | Platform-owned / actor-less postings cannot be authorized (authorization requires tenant, account, actor) | Info (fail-closed) | ledger | 13-3C | Approved counterparty treatment + catalogue row | **CLOSED (13-3C, ADR-0026 F1–F3)** — `cash_clearing` platform account, `DEDICATED` catalogue row |
 | OSF-GOV-001 | No governed assignment/delegation of financial keys (provision, suspend, close, 3 read keys) | High (operational) | RBAC | 13-3B | Maker-checker, step-up, audited assignment; no self-assignment; holding ≠ delegating; a DEFINER path owned by a dedicated NOLOGIN role recognised by the TB-R3 guards | **REMEDIATED by 13-3B (ADR-0024)** — gate evidence EXECUTED (§4B/§6); PR #43 and post-merge CI green (§6); not deployed |
 | UI-GOV-001 | No web UI for financial permission governance (API only) | Medium (constitution deviation) | web | Before commercial activation | Governance screens (request, review with details hash, decide, revoke, history) on the design system, accessible, E2E-tested | **OPEN** — deviation from the "API and UI screens" definition of done, recorded in ADR-0024 |
-| X-R06 / M-R07 | Audit cannot verify a supplied `ledgerTransactionId` | Medium | audit writer | First 13-3 posting op | Ledger tx id taken from the same-tx posting result only, verified in DB | Blocks that op |
+| X-R06 / M-R07 | Audit cannot verify a supplied `ledgerTransactionId` | Medium | audit writer | First 13-3 posting op | Ledger tx id taken from the same-tx posting result only, verified in DB | **CLOSED for `prepaid.funding.manual` (§4D PF-7)**; applies again to every future posting operation |
 | SEC-RLS-001 | Production RLS (ADR-0005) | High | DB | Before production | Policies on tenant tables; tested | **Blocks production** |
 | SEC-DEP-001 | 44 advisories (4 critical, 18 high) | High | dependencies | Before Commercial Beta | No exploitable critical/high in production deps | **Blocks Beta** |
 | QA-LEASE-001 | E2E run lease lost mid-run (intermittent) | Low (reliability) | test harness | Ongoing | Root cause found; no false aborts in N runs. *2026-12-01:* one cause DEMONSTRATED and fixed (Prisma `max_idle_connection_lifetime` retired the pinned lease connection at ~300 s — a true loss); full runs 3 and 4 uninterrupted, runs 1–2 aborted fail-closed with "heartbeat stalled" (cause not demonstrated; stall diagnostics added). Lease protection unchanged | **OPEN (narrowed)** — None (CI evidence) |
@@ -292,9 +347,16 @@ legacy TOTP secret, per-role `CONNECTION LIMIT`) remain before deployment.
 | OPS-READ-002 | Overload tested only locally (150+75 → 503, 0×500) | Low | API | Before production | Load test in staging | Production |
 | LIFECYCLE-POLICY-001 | Transition-specific reason codes | Low | S6 contract | Before commercial lifecycle use | Owner-ratified edge mapping | Commercial lifecycle |
 | CLOSE-OBL-001 | Closure obligations (reservations, open invoices) | Medium | S6 closure | 13-3 / 13-7 | Checked under lock | Closure of funded accounts |
-| POL-REFUND-001 | Refund vs forfeit at closure | Owner decision | policy | 13-8 / Phase 15 | Owner decision recorded | Closure of funded accounts |
+| POL-REFUND-001 | Refund vs forfeit at closure | Owner decision | policy | 13-8 / Phase 15 | Owner decision recorded | **DECIDED (2026-12-01): refund, never forfeit** — enforced by BL008 until FUND-REFUND-001 exists |
 | CI-NODE20 | Node 20 actions deprecation | Low | CI | Maintenance | Actions upgraded | None |
 | ENV-CHK-001 | Historical local-verify S4 checksum differs (applied pre-fix) | Low (env-only) | local-verify DB | None (preserved) | Not used as evidence; CI replay authoritative | None |
+| TXSIG-DELIVERY-001 | No authentication-domain sender for `AuthnMessageOutbox` (confirmation codes) | High (activation, fail-closed) | authn / ops | Before production funding | Sender in the authn trust domain; delivery tested; general `EmailOutbox` never used | **OPEN** — funding impossible until delivered |
+| RR-2-AUD | Finance can add extra ALLOWED audit rows for provisioning / lifecycle | Low | finance service | Unscheduled | Those audit writes moved into their definers | **OPEN** |
+| FUND-RECON-001 | No bank reconciliation of `cash_clearing` | Medium | billing ops | Before commercial funding | Reconciliation procedure / report | **OPEN** |
+| FUND-REV-001 | No reversal of a posted funding | Medium | ledger | Before commercial funding | Catalogued reversing operation with maker-checker | **OPEN** |
+| FUND-REFUND-001 | No refund operation at closure | Medium | ledger | Before closing a funded account | Catalogued refund operation with maker-checker | **OPEN** (BL008 blocks closure meanwhile) |
+| UI-FUND-001 | No web UI for prepaid funding (API only) | Medium (constitution deviation) | web | Before commercial activation | Funding screens (request, confirmation, review with details hash, decide, history) | **OPEN** — recorded in ADR-0026 |
+| VC-REBUILD-001 | Local `verify-clean` holds two rolled-back attempts of `20261201120000`; Gate B refuses it | Low (env-only) | local verify DB | Before next local E2E there | Owner-approved rebuild from empty | **OPEN** |
 | M-R02 | IP / user-agent retention policy | Owner decision | audit | Before production | Decision recorded | Production |
 
 **Checksum note (EXECUTED):** on `verify-clean` all 25 applied checksums equal the committed migration
@@ -336,7 +398,7 @@ with a 30 s governance HTTP-surface timeout); run 3 uninterrupted 43 files (40 p
 passed / 3 skipped); run 4 on the final code uninterrupted 43 files (40 passed / 3 skipped), 550 tests (547 passed
 / 3 skipped). Skips by design (live-engine and lease-drill suites). CI — EXECUTED — PR #44 (commit `e276eee`): required job 142650652779 + advisory dependency audit 142650653240 green (Gate A+B ran against 35 migrations; per-test CI counts not read); merged to `main` as `2c243b4`; post-merge required job 142678677918 + audit 142678677234 green.
 
-## 7. Phase 13-3 plan (PROPOSED — not implemented, needs owner authorization)
+## 7. Phase 13-3 plan (historical proposal; 13-3C delivered the first operation — see §4D and ADR-0026)
 
 **Goal:** the first prepaid money movement, behind every control above.
 

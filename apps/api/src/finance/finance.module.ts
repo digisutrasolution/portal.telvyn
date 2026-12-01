@@ -15,6 +15,7 @@ import { BillingAccountProvisioningService } from "@/billing/billing-account-pro
 import { BillingAccountLifecycleService } from "@/billing/billing-account-lifecycle.service";
 import { FinancialAuthorizationService } from "@/billing/financial-authorization.service";
 import { FinancialPermissionGovernanceService } from "@/billing/financial-permission-governance.service";
+import { PrepaidFundingService } from "@/billing/prepaid-funding.service";
 import { FinanceActorResolver, StepUpAttestationVerifier } from "./finance-actor";
 import { FinanceInternalController } from "./finance-internal.controller";
 import { StepUpConsumer } from "./step-up-consumer";
@@ -57,6 +58,7 @@ export class FinanceModule {
         BillingAccountLifecycleService,
         FinancialAuthorizationService,
         FinancialPermissionGovernanceService,
+        PrepaidFundingService,
       ],
     };
   }

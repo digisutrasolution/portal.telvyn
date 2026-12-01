@@ -50,7 +50,7 @@ function reason(fn: () => unknown): string {
 }
 
 describe("operation catalog (F1, S5)", () => {
-  it("the production catalog names exactly the S5 provisioning, S6 lifecycle, S7 minting-decision and 13-3B governance operations", () => {
+  it("the production catalog names exactly the S5 provisioning, S6 lifecycle, S7 minting-decision, 13-3B governance and 13-3C funding operations", () => {
     expect([...FINANCIAL_AUDIT_OPERATIONS.keys()]).toEqual([
       "billing_account.provision",
       "billing_account.transition",
@@ -60,7 +60,17 @@ describe("operation catalog (F1, S5)", () => {
       "financial_permission.reject",
       "financial_permission.cancel",
       "financial_permission.revoke",
+      "prepaid.funding.request",
+      "prepaid.funding.approve",
+      "prepaid.funding.reject",
+      "prepaid.funding.cancel",
     ]);
+    // 13-3C: funding ALLOWED events are written only by the definers (FA006) — DENIED-only here.
+    for (const op of ["request", "approve", "reject", "cancel"]) {
+      const spec = FINANCIAL_AUDIT_OPERATIONS.get(`prepaid.funding.${op}`);
+      expect(spec?.allowed.reasonCodes).toEqual([]);
+      expect(spec?.permission).toBe("billing.funding.manual");
+    }
     // 13-3B: governance operations are DENIED-only (no approved ALLOWED reason code).
     for (const op of ["request", "approve", "reject", "cancel", "revoke"]) {
       expect(FINANCIAL_AUDIT_OPERATIONS.get(`financial_permission.${op}`)?.allowed.reasonCodes).toEqual([]);
@@ -192,7 +202,7 @@ describe("metadata (F5)", () => {
 });
 
 describe("caller boundary (S2 → S5)", () => {
-  it("only FinanceModule (ADR-0025: the financial process), the S5 provisioning / S6 lifecycle services, the S7 minting service and the 13-3B governance service import the writer", () => {
+  it("only FinanceModule (ADR-0025: the financial process), the S5 provisioning / S6 lifecycle services, the S7 minting service, the 13-3B governance service and the 13-3C funding service import the writer", () => {
     const root = join(__dirname, "..");
     const files: string[] = [];
     const walk = (d: string) => {
@@ -212,6 +222,7 @@ describe("caller boundary (S2 → S5)", () => {
       "billing/billing-account-provisioning.service.ts",
       "billing/financial-authorization.service.ts",
       "billing/financial-permission-governance.service.ts",
+      "billing/prepaid-funding.service.ts",
       "finance/finance.module.ts",
     ]);
   });

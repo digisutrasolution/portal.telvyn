@@ -12,6 +12,7 @@ import { RateLimitService, RATE_RULES } from "./rate-limit.service";
 import { SecurityEventsService } from "./security-events.service";
 import { AuthnClient } from "./authn.client";
 import { StepUpIssueDto, type StepUpIssueInput } from "./dto";
+import { BeginConfirmationDto, type BeginConfirmationInput } from "@/billing/prepaid-funding.contract";
 
 /**
  * Financial step-up issuance (ADR-0022 Amendment 5 BA-15; Phase 13-2B S5;
@@ -60,6 +61,9 @@ export class StepUpController {
       purpose: body.purpose,
       operation: body.operation,
       code: body.code,
+      ...(body.confirmationId && body.confirmationCode
+        ? { confirmationId: body.confirmationId, confirmationCode: body.confirmationCode }
+        : {}),
     });
     if (!outcome.ok) {
       await this.events.record("step_up.failed", rc, auth.sub, { purpose: body.purpose, reason: outcome.reason.slice(0, 32) });
@@ -72,5 +76,39 @@ export class StepUpController {
       expiresAt: outcome.grant.expiresAt,
       attestation: outcome.grant.attestation,
     };
+  }
+
+  /**
+   * ADR-0026 F9 (RR-TXSIG-001): start the out-of-band confirmation a money-moving
+   * step-up needs. The authentication service renders the operation from the
+   * database and sends the details + a one-time code to the user's email of
+   * record; this process never sees the code. Same generic 403 on any refusal.
+   */
+  @Post("confirmations")
+  @HttpCode(201)
+  async beginConfirmation(
+    @Auth() auth: AccessClaims,
+    @CurrentTenant() ctx: TenantContext,
+    @Body(new ZodPipe(BeginConfirmationDto)) body: BeginConfirmationInput,
+    @Req() req: Request,
+  ) {
+    const rc = requestContext(req);
+    await this.rate.consume(RATE_RULES.stepUp, auth.sub);
+    const outcome = await this.authn.beginConfirmation({
+      userId: auth.sub,
+      sessionId: auth.sid,
+      tenantId: ctx.tenantId,
+      purpose: body.purpose,
+      operation: body.operation,
+    });
+    if (!outcome.ok) {
+      await this.events.record("step_up.confirmation_failed", rc, auth.sub, { purpose: body.purpose, reason: outcome.reason.slice(0, 32) });
+      throw new ForbiddenException("Step-up verification failed");
+    }
+    await this.events.record("step_up.confirmation_started", rc, auth.sub, {
+      purpose: body.purpose,
+      confirmationId: outcome.confirmation.confirmationId,
+    });
+    return outcome.confirmation;
   }
 }

@@ -12,11 +12,12 @@ import {
 import { AuthnInternalController } from "./authn-internal.controller";
 import { MfaService } from "./mfa.service";
 import { StepUpIssuer } from "./step-up-issuer.service";
+import { deriveConfirmationMacKey, StepUpConfirmationService } from "./step-up-confirmation.service";
 import { TotpFailureLimiter } from "./totp-failure-limiter";
 
 /**
  * Authentication service module graph (ADR-0025 I1): telvyn_authn client, MFA,
- * step-up issuance and the internal controller — nothing else. Built from ONE
+ * step-up issuance, out-of-band confirmation (ADR-0026 F9) and the internal controller — nothing else. Built from ONE
  * config object (no global), so a test process can host it next to the others.
  */
 @Module({})
@@ -37,10 +38,15 @@ export class AuthnModule {
           inject: [AuthnPrismaService, AUTHN_CONFIG, TotpFailureLimiter],
         },
         {
+          provide: StepUpConfirmationService,
+          useFactory: (p: AuthnPrismaService, c: AuthnConfig) => new StepUpConfirmationService(p, deriveConfirmationMacKey(c.mfaEncryptionKey)),
+          inject: [AuthnPrismaService, AUTHN_CONFIG],
+        },
+        {
           provide: StepUpIssuer,
-          useFactory: (p: AuthnPrismaService, m: MfaService, c: AuthnConfig) =>
-            new StepUpIssuer(p, m, { key: c.attestationSigningKey, kid: c.attestationKeyId }),
-          inject: [AuthnPrismaService, MfaService, AUTHN_CONFIG],
+          useFactory: (p: AuthnPrismaService, m: MfaService, c: AuthnConfig, s: StepUpConfirmationService) =>
+            new StepUpIssuer(p, m, { key: c.attestationSigningKey, kid: c.attestationKeyId }, s),
+          inject: [AuthnPrismaService, MfaService, AUTHN_CONFIG, StepUpConfirmationService],
         },
         {
           provide: INTERNAL_CALLEE,

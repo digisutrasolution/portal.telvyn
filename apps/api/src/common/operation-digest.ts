@@ -10,6 +10,12 @@ import {
   GOVERNED_PERMISSION_KEY_PATTERN,
   JustificationSchema,
 } from "@/billing/financial-permission-governance.contract";
+import {
+  AmountMinorSchema,
+  BankReferenceSchema,
+  FUNDING_IDEMPOTENCY_KEY_PATTERN,
+  ValueDateSchema,
+} from "@/billing/prepaid-funding.contract";
 
 /**
  * Operation digest (ADR-0025 I4): binds step-up evidence to the immutable
@@ -67,6 +73,24 @@ export const OPERATION_DETAILS_SCHEMAS = {
   "financial_permission.reject": z.object({ requestId: Uuid, reasonCode: ReasonCode }).strict(),
   "financial_permission.cancel": z.object({ requestId: Uuid }).strict(),
   "financial_permission.revoke": z.object({ assignmentId: Uuid, reasonCode: ReasonCode }).strict(),
+  // Phase 13-3C (ADR-0026). Money is a decimal STRING of minor units (canonicalJson never
+  // hashes numbers, and the database digest uses the same text form). The database
+  // recomputes these digests from its own arguments (RR-2, billing.step_up_digest_matches).
+  "prepaid.funding.request": z
+    .object({
+      billingAccountId: Uuid,
+      currency: z.nativeEnum(Currency),
+      amountMinor: AmountMinorSchema,
+      bankReference: BankReferenceSchema,
+      valueDate: ValueDateSchema,
+      idempotencyKey: z.string().regex(FUNDING_IDEMPOTENCY_KEY_PATTERN),
+    })
+    .strict(),
+  "prepaid.funding.approve": z
+    .object({ requestId: Uuid, expectedDetailsHash: z.string().regex(DETAILS_HASH_PATTERN) })
+    .strict(),
+  "prepaid.funding.reject": z.object({ requestId: Uuid, reasonCode: ReasonCode }).strict(),
+  "prepaid.funding.cancel": z.object({ requestId: Uuid }).strict(),
 } as const;
 
 export type OperationPurpose = keyof typeof OPERATION_DETAILS_SCHEMAS;

@@ -28,6 +28,7 @@ import { PrismaService } from "../src/infra/prisma.service";
 import { AuthnPrismaService, FinancePrismaService } from "../src/infra/trust-prisma.service";
 import { MfaService } from "../src/authn/mfa.service";
 import { StepUpIssuer } from "../src/authn/step-up-issuer.service";
+import { StepUpConfirmationService } from "../src/authn/step-up-confirmation.service";
 import { StepUpConsumer } from "../src/finance/step-up-consumer";
 import { StepUpError, STEP_UP_GRANT_TTL_SECONDS, type StepUpBinding } from "../src/common/step-up";
 import { operationDigest } from "../src/common/operation-digest";
@@ -43,7 +44,7 @@ const finance = new FinancePrismaService(process.env.FINANCE_DATABASE_URL as str
 const mfa = new MfaService(authn, { keys: { current: randomBytes(32).toString("base64"), legacy: loadEnv().APP_ENCRYPTION_KEY }, issuer: "Telvyn" });
 const attestationKey = generateKeyPairSync("ed25519");
 const KID = "s1-e2e";
-const issuer = new StepUpIssuer(authn, mfa, { key: attestationKey.privateKey, kid: KID });
+const issuer = new StepUpIssuer(authn, mfa, { key: attestationKey.privateKey, kid: KID }, new StepUpConfirmationService(authn, randomBytes(32)));
 const consumer = new StepUpConsumer();
 
 const RUN = `s1-${Date.now().toString(36)}`;

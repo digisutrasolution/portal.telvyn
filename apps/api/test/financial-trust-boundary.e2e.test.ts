@@ -204,13 +204,17 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
       "billing_account_ledger_accounts_read", "billing_account_read", "billing_account_read_list",
       "billing_account_transitions_read", "financial_audit_read",
     ]);
-    expect(await definers(authn)).toEqual([]);
+    // Phase 13-3C (ADR-0026 F9): the read-only confirmation rendering (empty unless the actor may fund).
+    expect(await definers(authn)).toEqual(["funding_confirmation_view"]);
     // Phase 13-3B (ADR-0024 G10): + the six governance entry points (owner telvyn_fin_gov).
+    // Phase 13-3C (ADR-0026 F5): + the four prepaid funding workflow functions (owner telvyn_ledger_fn).
     expect(await definers(finance)).toEqual([
       "billing_account_provision", "billing_account_transition",
       "fin_gov_assignment_revoke", "fin_gov_expire_due", "fin_gov_request_approve", "fin_gov_request_cancel",
       "fin_gov_request_create", "fin_gov_request_reject",
       "ledger_context_authorize", "ledger_post",
+      "prepaid_funding_request_approve", "prepaid_funding_request_cancel", "prepaid_funding_request_create",
+      "prepaid_funding_request_reject",
     ]);
   });
   it("no runtime identity is a member of, or can assume, another role", async () => {
@@ -249,13 +253,17 @@ describe("FIN-TRUST-001 — no posting without catalogue, same-transaction autho
     expect(await code(finance, `ALTER TABLE "LedgerTransaction" DISABLE TRIGGER ledger_tx_audit_required`)).toBe("42501");
   });
 
-  it("authorize v2 derives everything from the catalogue: production operations do not exist (LC007)", async () => {
-    const r = await rolledBack(finance, (tx) =>
-      tx.$queryRawUnsafe(`SELECT * FROM billing.ledger_context_authorize($1,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`,
-        "prepaid.funding.manual", fx.userId, fx.P, "01900000-0000-7000-8000-0000000000f1", fx.acctA1));
-    expect(r).toBe("LC007");
-    const prod = await fix.$queryRawUnsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM "FinancialOperation" WHERE "key" NOT LIKE 'e2e_fixture.%'`);
-    expect(prod[0].n).toBe(0);
+  it("authorize v2 derives everything from the catalogue: unknown operations do not exist (LC007); the one production operation is DEDICATED (LC008)", async () => {
+    const authorize = (op: string) =>
+      rolledBack(finance, (tx) =>
+        tx.$queryRawUnsafe(`SELECT * FROM billing.ledger_context_authorize($1,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`,
+          op, fx.userId, fx.P, "01900000-0000-7000-8000-0000000000f1", fx.acctA1));
+    expect(await authorize("prepaid.funding.unknown")).toBe("LC007");
+    // 13-3C (ADR-0026 F3): prepaid.funding.manual posts ONLY through its maker-checker definers.
+    expect(await authorize("prepaid.funding.manual")).toBe("LC008");
+    const prod = await fix.$queryRawUnsafe<Array<{ key: string; path: string }>>(
+      `SELECT "key", "authorizationPath" AS path FROM "FinancialOperation" WHERE "key" NOT LIKE 'e2e_fixture.%'`);
+    expect(prod).toEqual([{ key: "prepaid.funding.manual", path: "DEDICATED" }]);
   });
 
   it("an authorization created by ANOTHER transaction is refused (LG040)", async () => {

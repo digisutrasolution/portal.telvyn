@@ -407,6 +407,17 @@ governance HTTP-surface test. The cause is NOT demonstrated. `watch()` now repor
 flight and the maximum timer lag, so the next occurrence distinguishes a blocked event loop from a slow
 lease query. Guarded batches remain the fallback evidence and are never reported as a full pass.
 
+## Prepaid funding delivery prerequisite (Phase 13-3C, ADR-0026) — not deployed
+
+- **TXSIG-DELIVERY-001:** confirmation codes are queued in `AuthnMessageOutbox`, readable only by
+  `telvyn_authn`. A sender must run **in the authentication trust domain** (authn network and credential,
+  its own SMTP secret) and stamp `sentAt`; the general API's `EmailOutbox` / mailer must never carry these
+  messages. Not built; until it exists funding is impossible (fail-closed).
+- No new process, port or secret: the confirmation MAC key is derived (HKDF) from the authn service's
+  existing `MFA_ENCRYPTION_KEY`; rotating that key invalidates open confirmations (≤ 300 s), nothing else.
+- Emergency stop: soft-delete or disable the `prepaid.funding.manual` catalogue row (owner migration);
+  every funding action then fails with FN014 / 409 `operation_unavailable`.
+
 ## To fill in as they land
 
 Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod hosting

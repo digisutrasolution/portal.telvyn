@@ -31,3 +31,4 @@ ADR that references the old one. Template: `template.md`.
 | 0023 | Financial trust boundary: separate runtime database identities | Accepted (TB-R3 meaning of a role-held `billing.*` key superseded in part by 0024) |
 | 0024 | Financial permission governance: governed assignments and maker-checker | Accepted |
 | 0025 | Process isolation of authentication trust and financial execution (TB-RR-1) | Accepted (amends 0023 RR-1; closes the 0024 actor-race residual) |
+| 0026 | Prepaid manual funding: counterparty treatment, transaction-bound authorization (13-3C) | Accepted (supersedes 0022 S4 D2 for `cash_clearing` and 0023 TB-R11 for `prepaid.funding.manual`; closes RR-2, RR-TXSIG-001, PLATFORM-POST-001, POL-REFUND-001) |

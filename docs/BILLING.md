@@ -232,8 +232,36 @@ operations and the dual-control thresholds remain open owner values (BA-08 / BA-
 isolation is implemented (ADR-0025, 2026-12-01; not deployed): every financial write now executes in the
 separate financial service and needs an authn-signed step-up attestation bound to the exact request; the
 public step-up body carries `operation` and the seven financial write bodies carry `stepUpAttestation`.
-Commercial Beta is NOT READY. Next: 13-3C counterparty
-treatment + first catalogued operation (proposed `prepaid.funding.manual`) — **not authorized**.
+Commercial Beta is NOT READY. 13-3C delivered the first catalogued operation — see
+"Prepaid manual funding" below.
+
+## Prepaid manual funding — Phase 13-3C (2026-12-02, ADR-0026; implemented, NOT deployed)
+
+The first catalogued money-moving operation, `prepaid.funding.manual`: a platform operator records a
+**manually verified bank transfer** for a **PREPAID** billing account (status ACTIVE or SUSPENDED), and a
+**different** holder approves it. Approval posts exactly one balanced ledger transaction:
+
+| Leg | Account | Owner | Direction |
+|---|---|---|---|
+| 1 | `cash_clearing:<CUR>` (ASSET, one per currency, created by the migration) | platform (no tenant) | debit |
+| 2 | the billing account's `customer_funds` (LIABILITY) | tenant | credit |
+
+- Money is an integer minor-unit string at the API (`amountMinor`), at most 10^9 currency units per request;
+  the ledger stores micros. LG004 holds: one tenant per transaction, platform legs carry no tenant (F2).
+- **Maker-checker for every amount** (owner policy): no threshold, no self-approval (FN020), the maker must
+  still hold `billing.funding.manual` when the checker approves (FN021), only the maker may cancel (FN022).
+  Requests expire after 24 h. Duplicate protection: one live request per `(currency, bankReference)` and an
+  idempotency key per maker; the ledger key `prepaid.funding:<requestId>` posts at most once.
+- **Authorization** for request and approve: `billing.funding.manual` through an ACTIVE governed assignment
+  (13-3B), TOTP step-up **plus** an out-of-band confirmation of the database-rendered details (ADR-0026 F9),
+  and a database-verified operation digest (F8). Reject / cancel: TOTP step-up bound to the digest.
+- **Closure: refund, never forfeit** (owner decision, POL-REFUND-001 closed). BL008 already refuses
+  `CLOSING → CLOSED` while `customer_funds` is non-zero; the refund operation itself is FUND-REFUND-001.
+- **Not built:** bank reconciliation of `cash_clearing` (FUND-RECON-001), reversal of a posted funding
+  (FUND-REV-001), refund (FUND-REFUND-001), funding screens (UI-FUND-001). No confirmation can be delivered
+  until an authentication-domain sender exists (TXSIG-DELIVERY-001), so funding is impossible in any deployed
+  environment until then (fail-closed).
+- Nothing is deployed and no real user holds `billing.funding.manual`. Commercial Beta is NOT READY.
 
 ## Principles — PLANNED (locked by constitution)
 

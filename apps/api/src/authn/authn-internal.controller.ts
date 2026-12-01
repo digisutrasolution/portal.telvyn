@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, HttpCode, Post, UseGuards } from "@nestjs/common";
+import { Body, Controller, ForbiddenException, HttpCode, HttpException, HttpStatus, Post, UseGuards } from "@nestjs/common";
 import { ZodPipe } from "@/common/zod.pipe";
 import { StepUpError } from "@/common/step-up";
 import { InternalCallerGuard, InternalOperation } from "@/common/internal/callee";
@@ -8,15 +8,18 @@ import {
   MfaEnableRequest,
   MfaEnrollRequest,
   MfaVerifyLoginRequest,
+  StepUpConfirmBeginRequest,
   StepUpIssueRequest,
   type MfaEnableResponse,
   type MfaEnrollResponse,
   type MfaVerifyLoginResponse,
+  type StepUpConfirmBeginResponse,
   type StepUpIssueResponse,
 } from "@/common/internal/operations";
 import type { z } from "zod";
 import { MfaService } from "./mfa.service";
 import { StepUpIssuer } from "./step-up-issuer.service";
+import { ConfirmationRateLimited, StepUpConfirmationService } from "./step-up-confirmation.service";
 
 /**
  * The authentication service's ONLY operations (ADR-0025 I6). Each is reachable
@@ -32,6 +35,7 @@ export class AuthnInternalController {
   constructor(
     private readonly mfa: MfaService,
     private readonly stepUp: StepUpIssuer,
+    private readonly confirmations: StepUpConfirmationService,
   ) {}
 
   @Post("mfa.enroll")
@@ -71,12 +75,42 @@ export class AuthnInternalController {
         { userId: body.userId, sessionId: body.sessionId, tenantId: body.tenantId, purpose: body.purpose },
         body.operation,
         body.code,
+        body.confirmationId && body.confirmationCode ? { confirmationId: body.confirmationId, code: body.confirmationCode } : null,
       );
       return { grantId: g.grantId, expiresAt: g.expiresAt.toISOString(), attestation: g.attestation };
     } catch (e) {
       // Generic refusal; the reason is returned for the general API's security telemetry only.
       if (e instanceof StepUpError) {
         throw new ForbiddenException({ message: "Step-up verification failed", code: "step_up_failed", reason: e.reason });
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * ADR-0026 F9: start an out-of-band confirmation for a money-moving purpose. The
+   * code goes ONLY to the user's email of record through AuthnMessageOutbox (this
+   * trust domain); the response carries the confirmation id, its expiry and a
+   * masked destination — never the code.
+   */
+  @Post("step_up.confirm_begin")
+  @HttpCode(201)
+  @InternalOperation("step_up.confirm_begin")
+  async confirmBegin(
+    @Body(new ZodPipe(StepUpConfirmBeginRequest)) body: z.infer<typeof StepUpConfirmBeginRequest>,
+  ): Promise<StepUpConfirmBeginResponse> {
+    try {
+      return await this.confirmations.begin(
+        { userId: body.userId, sessionId: body.sessionId, tenantId: body.tenantId, purpose: body.purpose },
+        body.operation,
+        (b) => this.stepUp.isEligible(b),
+      );
+    } catch (e) {
+      if (e instanceof StepUpError) {
+        throw new ForbiddenException({ message: "Step-up verification failed", code: "step_up_failed", reason: e.reason });
+      }
+      if (e instanceof ConfirmationRateLimited) {
+        throw new HttpException({ message: "Too many confirmations; retry later", code: "rate_limited" }, HttpStatus.TOO_MANY_REQUESTS);
       }
       throw e;
     }

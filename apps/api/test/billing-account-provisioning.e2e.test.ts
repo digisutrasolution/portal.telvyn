@@ -503,12 +503,15 @@ describe("atomicity — complete rollback (BA-14)", () => {
     const a = await actor();
     const t = await tenant();
     const g = await grant(a);
+    // ADR-0026 F8 (RR-2): the grant is bound to exactly this provisioning.
+    const op = { label: uniq("direct"), key: key() };
+    await bindStepUp(fix, a, PURPOSE, g, { targetTenantId: t.id, currency: "USD", label: op.label, isDefault: false, idempotencyKey: op.key });
     // Checked explicitly: the deferred constraint raises BP010 with its SQLSTATE.
     const code = await pgCode(() =>
       finance.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g);
         await platformContext(tx, a.userId);
-        await callProvision(tx, a, g, t.id); // succeeds inside the transaction…
+        await callProvision(tx, a, g, t.id, op); // succeeds inside the transaction…
         await tx.$executeRawUnsafe(`SET CONSTRAINTS billing_account_provision_complete IMMEDIATE`);
       }, TX),
     );
@@ -518,11 +521,13 @@ describe("atomicity — complete rollback (BA-14)", () => {
 
     // At COMMIT (the normal path): the commit itself is refused and nothing persists.
     const g2 = await grant(a);
+    const op2 = { label: uniq("direct"), key: key() };
+    await bindStepUp(fix, a, PURPOSE, g2, { targetTenantId: t.id, currency: "USD", label: op2.label, isDefault: false, idempotencyKey: op2.key });
     await expect(
       finance.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`UPDATE "StepUpGrant" SET "consumedAt" = now() WHERE "id" = $1::uuid`, g2);
         await platformContext(tx, a.userId);
-        await callProvision(tx, a, g2, t.id);
+        await callProvision(tx, a, g2, t.id, op2);
       }, TX),
     ).rejects.toThrow();
     expect(await accountsFor(t.id)).toHaveLength(0);

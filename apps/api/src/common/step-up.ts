@@ -25,7 +25,16 @@ export const STEP_UP_PURPOSE_PATTERN = /^[a-z][a-z0-9_.]{2,63}$/;
  */
 export const STEP_UP_PURPOSES: ReadonlySet<string> = new Set(Object.keys(OPERATION_DETAILS_SCHEMAS));
 
-export type StepUpFailure = "invalid_purpose" | "invalid_operation" | "not_eligible" | "invalid_code" | "step_up_required";
+export type StepUpFailure =
+  | "invalid_purpose"
+  | "invalid_operation"
+  | "not_eligible"
+  | "invalid_code"
+  | "step_up_required"
+  /** ADR-0026 F9: a money-moving purpose presented without an out-of-band confirmation. */
+  | "confirmation_required"
+  /** ADR-0026 F9: the confirmation code is wrong, or the confirmation is not open for this binding. */
+  | "invalid_confirmation";
 
 /**
  * Thrown on every step-up failure. The reason is for server-side handling and
