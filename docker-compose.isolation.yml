@@ -1,0 +1,185 @@
+# Telvyn — TB-RR-1 process-isolation topology (ADR-0025 I1/I2/I3).
+#
+# LOCAL / NON-PRODUCTION reference topology for the three control-plane processes.
+# It contains NO database and NO Redis: it points at an EXISTING, owner-designated
+# data plane through secret files. Never point it at a protected instance
+# (PostgreSQL 5432/5433/5434, Redis 6379/6380/6381 — INC-DB-001) and never at
+# production.
+#
+#   api      the only published port (127.0.0.1:3311); holds telvyn_app, Redis,
+#            JWT, APP_ENCRYPTION_KEY and the caller-assertion SIGNING key.
+#   authn    internal-authn network only (+ db egress); holds telvyn_authn, MFA_ENCRYPTION_KEY and the
+#            attestation SIGNING key; verifies the api's caller assertions.
+#   finance  internal-finance network only (+ db egress); holds telvyn_finance and PUBLIC keys only.
+#
+# Each process receives ONLY its own secrets, as files under /run/secrets
+# (`<NAME>_FILE`), and refuses to start if another process's secret is present.
+#
+# 1. Generate the key material (Ed25519 pairs, TOTP key; mode 0600, never
+#    printed; NO database password is generated). The attestation key id is not
+#    secret: TELVYN_ATTESTATION_KEY_ID (default local-1) is passed to authn AND
+#    finance so they agree; rotate by changing it together with the key pair.
+#      node scripts/dev/isolation-secrets.mjs
+# 2. The owner writes the four connection-string files the script lists (one line
+#    each, mode 0600) for the owner-designated, non-protected data plane:
+#      .secrets/isolation/database_url          telvyn_app
+#      .secrets/isolation/authn_database_url    telvyn_authn
+#      .secrets/isolation/finance_database_url  telvyn_finance
+#      .secrets/isolation/redis_url
+#    plus .secrets/isolation/jwt_access_secret and app_encryption_key (the api's
+#    existing values; app_encryption_key must not be reused as the TOTP key).
+# 3. docker compose -p telvyn-isolation -f docker-compose.isolation.yml up --build
+#
+# The secret directory is git-ignored (.gitignore: .secrets/) and excluded from
+# the image build context (.dockerignore).
+name: telvyn-isolation
+
+x-api-image: &api-image
+  build:
+    context: .
+    dockerfile: apps/api/Dockerfile
+  image: telvyn-api:isolation-local
+  # Non-root (the image already ends with USER node; stated here so an image change cannot silently run as root).
+  user: node
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  api:
+    <<: *api-image
+    command: ["node", "-r", "@swc-node/register", "src/main.ts"]
+    environment:
+      NODE_ENV: production
+      API_PORT: "3311"
+      COOKIE_SECURE: "false"
+      AUTHN_SERVICE_URL: http://authn:3312
+      FINANCE_SERVICE_URL: http://finance:3313
+      DATABASE_URL_FILE: /run/secrets/database_url
+      REDIS_URL_FILE: /run/secrets/redis_url
+      JWT_ACCESS_SECRET_FILE: /run/secrets/jwt_access_secret
+      APP_ENCRYPTION_KEY_FILE: /run/secrets/app_encryption_key
+      API_CALLER_SIGNING_KEY_FILE: /run/secrets/api_caller_signing_key
+    secrets:
+      - database_url
+      - redis_url
+      - jwt_access_secret
+      - app_encryption_key
+      - api_caller_signing_key
+    ports:
+      - "127.0.0.1:3311:3311"
+    networks:
+      - edge
+      - internal-authn
+      - internal-finance
+      - db-api
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3311/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      authn:
+        condition: service_healthy
+      finance:
+        condition: service_healthy
+
+  authn:
+    <<: *api-image
+    command: ["node", "-r", "@swc-node/register", "src/authn/main.ts"]
+    environment:
+      NODE_ENV: production
+      AUTHN_PORT: "3312"
+      AUTHN_BIND_HOST: 0.0.0.0
+      AUTHN_DATABASE_URL_FILE: /run/secrets/authn_database_url
+      MFA_ENCRYPTION_KEY_FILE: /run/secrets/mfa_encryption_key
+      ATTESTATION_SIGNING_KEY_FILE: /run/secrets/attestation_signing_key
+      ATTESTATION_KEY_ID: ${TELVYN_ATTESTATION_KEY_ID:-local-1}
+      API_CALLER_PUBLIC_KEY_FILE: /run/secrets/api_caller_public_key
+    secrets:
+      - authn_database_url
+      - mfa_encryption_key
+      - attestation_signing_key
+      - api_caller_public_key
+    expose:
+      - "3312"
+    networks:
+      - internal-authn
+      - db-authn
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3312/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  finance:
+    <<: *api-image
+    command: ["node", "-r", "@swc-node/register", "src/finance/main.ts"]
+    environment:
+      NODE_ENV: production
+      FINANCE_PORT: "3313"
+      FINANCE_BIND_HOST: 0.0.0.0
+      FINANCE_DATABASE_URL_FILE: /run/secrets/finance_database_url
+      ATTESTATION_PUBLIC_KEY_FILE: /run/secrets/attestation_public_key
+      ATTESTATION_KEY_ID: ${TELVYN_ATTESTATION_KEY_ID:-local-1}
+      API_CALLER_PUBLIC_KEY_FILE: /run/secrets/api_caller_public_key
+    secrets:
+      - finance_database_url
+      - attestation_public_key
+      - api_caller_public_key
+    expose:
+      - "3313"
+    networks:
+      - internal-finance
+      - db-finance
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3313/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+networks:
+  # Published-port network: the api only.
+  edge: {}
+  # api <-> authn only (authn and finance never share a network); no external route.
+  internal-authn:
+    internal: true
+  # api <-> finance only; no external route.
+  internal-finance:
+    internal: true
+  # Egress to the owner-designated data plane (database / Redis), one bridge per service so no two
+  # services share a network segment other than their own api <-> callee link: a compromised api
+  # cannot reach authn or finance except through the authenticated internal port, and authn and
+  # finance can never reach each other.
+  db-api: {}
+  db-authn: {}
+  db-finance: {}
+
+secrets:
+  database_url:
+    file: .secrets/isolation/database_url
+  redis_url:
+    file: .secrets/isolation/redis_url
+  jwt_access_secret:
+    file: .secrets/isolation/jwt_access_secret
+  app_encryption_key:
+    file: .secrets/isolation/app_encryption_key
+  api_caller_signing_key:
+    file: .secrets/isolation/api_caller_signing_key
+  api_caller_public_key:
+    file: .secrets/isolation/api_caller_public_key
+  authn_database_url:
+    file: .secrets/isolation/authn_database_url
+  mfa_encryption_key:
+    file: .secrets/isolation/mfa_encryption_key
+  attestation_signing_key:
+    file: .secrets/isolation/attestation_signing_key
+  attestation_public_key:
+    file: .secrets/isolation/attestation_public_key
+  finance_database_url:
+    file: .secrets/isolation/finance_database_url

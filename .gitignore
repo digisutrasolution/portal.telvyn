@@ -15,3 +15,6 @@ Thumbs.db
 # API build output
 apps/api/dist/
 *.rdb
+
+# TB-RR-1 local per-process key material (scripts/dev/isolation-secrets.mjs)
+.secrets/

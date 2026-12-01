@@ -107,6 +107,17 @@ BEGIN
       IF t = 'FinancialPermissionAssignment' THEN
         EXECUTE 'GRANT SELECT ("id", "membershipId", "permissionKey", "status") ON public."FinancialPermissionAssignment" TO telvyn_app';
       END IF;
+    ELSIF t = 'User' THEN
+      -- TB-RR-1 (20261201090200): the TOTP material ("mfaSecretEnc", "mfaLastTotpStep")
+      -- is unreadable to the general runtime; every other column stays readable and
+      -- INSERT / DELETE stay table-level (the AZ010 guard owns the MFA columns).
+      EXECUTE 'REVOKE ALL ON public."User" FROM telvyn_app';
+      EXECUTE 'GRANT INSERT, DELETE ON public."User" TO telvyn_app';
+      -- 20261201090300: UPDATE per column - never the MFA columns or the key (no AZ010 equality oracle).
+      EXECUTE 'GRANT UPDATE ("tenantId", "email", "passwordHash", "fullName", "status", "emailVerifiedAt", '
+              '"failedLogins", "lockedUntil", "createdAt", "updatedAt", "deletedAt") ON public."User" TO telvyn_app';
+      EXECUTE 'GRANT SELECT ("id", "tenantId", "email", "passwordHash", "fullName", "status", "emailVerifiedAt", "mfaEnabled", '
+              '"failedLogins", "lockedUntil", "createdAt", "updatedAt", "deletedAt") ON public."User" TO telvyn_app';
     ELSIF t = ANY(immutable_tables) THEN
       EXECUTE format('GRANT SELECT, INSERT ON public.%I TO telvyn_app', t);
     ELSE

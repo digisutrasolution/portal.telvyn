@@ -192,7 +192,7 @@ describe("metadata (F5)", () => {
 });
 
 describe("caller boundary (S2 → S5)", () => {
-  it("only BillingModule, the S5 provisioning / S6 lifecycle services, the S7 minting service and the 13-3B governance service import the writer", () => {
+  it("only FinanceModule (ADR-0025: the financial process), the S5 provisioning / S6 lifecycle services, the S7 minting service and the 13-3B governance service import the writer", () => {
     const root = join(__dirname, "..");
     const files: string[] = [];
     const walk = (d: string) => {
@@ -210,9 +210,9 @@ describe("caller boundary (S2 → S5)", () => {
     expect(importers.sort()).toEqual([
       "billing/billing-account-lifecycle.service.ts",
       "billing/billing-account-provisioning.service.ts",
-      "billing/billing.module.ts",
       "billing/financial-authorization.service.ts",
       "billing/financial-permission-governance.service.ts",
+      "finance/finance.module.ts",
     ]);
   });
 });

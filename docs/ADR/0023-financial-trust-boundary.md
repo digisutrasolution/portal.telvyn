@@ -188,3 +188,8 @@ effective **only** through an ACTIVE `FinancialPermissionAssignment`. The TB-R3 
 non-owner role grants of protected keys; such a grant is in any case ineffective. RR-1 (TB-RR-1) is
 unchanged and is designed, not implemented, in `docs/design/TB-RR-1-process-isolation.md` (PROPOSED);
 ADR-0024 extends RR-2 to governance actions. RR-3, RR-4 (non-financial) and RR-5 are unchanged.
+
+**Amendment (2026-12-01, ADR-0025):** RR-1 is remediated for single-component compromise of the general API —
+the three identities and the TOTP key now live in three processes (api / authn / finance) with separately
+injected secrets, and financial execution needs an authn-signed, operation-bound attestation. RR-2..RR-5 are
+re-assessed per scenario in ADR-0025 I11; multi-component and host compromise remain out of scope.

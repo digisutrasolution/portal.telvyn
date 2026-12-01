@@ -36,11 +36,12 @@ import { TokenService } from "../src/auth/token.service";
 import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
 import { FinancialAuditWriter } from "../src/billing/financial-audit.writer";
-import { StepUpService } from "../src/auth/step-up.service";
+import { StepUpConsumer } from "../src/finance/step-up-consumer";
 import { transitionFingerprint } from "../src/billing/billing-account-lifecycle.contract";
 import { testAccountNumber, testFingerprint, testProvisioningKey } from "./billing-fixtures";
 import { auditAsOwner, authorizeAsOwner, ensureFixtureOperation, type FixtureAuthorization } from "./ledger-authorization-fixture";
 import { grantFixtureAssignments, grantRoleOnly } from "./financial-permission-fixture";
+import { bindStepUp } from "./step-up-attestation-fixture";
 
 const fix = fixturePrisma;
 const runtime = new PrismaClient(); // DATABASE_URL → telvyn_app (restricted runtime role)
@@ -177,11 +178,26 @@ const history = (billingAccountId: string) =>
 const audits = (actorUserId: string, decision?: "ALLOWED" | "DENIED") =>
   fix.financialAuditEvent.findMany({ where: { actorUserId, operation: PURPOSE, ...(decision ? { decision } : {}) }, orderBy: { createdAt: "asc" } });
 
-function transition(a: Actor, id: string, b: Record<string, unknown>, idem: string | null, headers: Record<string, string> = {}) {
+/**
+ * POST a transition. ADR-0025 I4: unless the test supplies its own `stepUpAttestation`, the presented
+ * grant is bound to this exact operation and the authn attestation is attached
+ * (test/step-up-attestation-fixture.ts).
+ */
+async function transition(a: Actor, id: string, b: Record<string, unknown>, idem: string | null, headers: Record<string, string> = {}) {
+  let sent = b;
+  if (!("stepUpAttestation" in b)) {
+    const attestation = await bindStepUp(fix, a, PURPOSE, b.stepUpGrantId, {
+      billingAccountId: id,
+      toStatus: b.toStatus,
+      reasonCode: b.reasonCode,
+      idempotencyKey: idem,
+    });
+    if (attestation) sent = { ...b, stepUpAttestation: attestation };
+  }
   const r = request(http).post(url(id)).set("Authorization", `Bearer ${a.token}`);
   if (idem !== null) r.set("Idempotency-Key", idem);
   for (const [h, v] of Object.entries(headers)) r.set(h, v);
-  return r.send(b);
+  return r.send(sent);
 }
 const body = (toStatus: Status, stepUpGrantId: string, reasonCode = "OPERATIONAL_HOLD") => ({ toStatus, reasonCode, stepUpGrantId });
 
@@ -432,16 +448,22 @@ describe("authorization (S6-D3) — platform, explicit per-edge permission, MFA,
     expect((await audits(a.userId, "DENIED"))[0].reasonCode).toBe("ACCOUNT_NOT_FOUND");
   });
 
-  it("issues a transition-purpose grant over HTTP from a TOTP code and accepts it once", async () => {
+  it("issues a transition-purpose grant + attestation over HTTP for ONE operation and accepts it once", async () => {
     const a = await actor();
     const acc = await account();
+    const idem = key();
+    const operation = { billingAccountId: acc.id, toStatus: "SUSPENDED", reasonCode: "OPERATIONAL_HOLD", idempotencyKey: idem };
     const issued = await request(http)
       .post("/v1/auth/step-up")
       .set("Authorization", `Bearer ${a.token}`)
-      .send({ purpose: PURPOSE, code: authenticator.generate(a.secret) });
+      .send({ purpose: PURPOSE, operation, code: authenticator.generate(a.secret) });
     expect(issued.status).toBe(201);
     expect(issued.body.purpose).toBe(PURPOSE);
-    expect((await transition(a, acc.id, body("SUSPENDED", issued.body.grantId), key())).status).toBe(201);
+    const evidence = { stepUpAttestation: issued.body.attestation };
+    // The evidence does not authorize another transition of the same account (ADR-0025 I4).
+    expect((await transition(a, acc.id, { ...body("CLOSING", issued.body.grantId), ...evidence }, idem)).status).toBe(403);
+    expect(await consumedAt(issued.body.grantId)).toBeNull();
+    expect((await transition(a, acc.id, { ...body("SUSPENDED", issued.body.grantId), ...evidence }, idem)).status).toBe(201);
   });
 });
 
@@ -688,15 +710,20 @@ describe("concurrency and locking (S6-D1)", () => {
         { timeout: 30_000, maxWait: 10_000 },
       );
       await isLocked;
-      const consume = vi.spyOn(StepUpService.prototype, "consume");
+      const consume = vi.spyOn(StepUpConsumer.prototype, "consume");
       const started = Date.now();
       const res = await transition(a, acc.id, body("SUSPENDED", g), key());
       const elapsed = Date.now() - started;
+      // ADR-0025 I9: the api's finance-call budget (15 s) exceeds the financial service's bounded
+      // retry budget, so the api relays finance's own definitive 503 ACCOUNT_BUSY (not a timeout).
       expect(res.status).toBe(503);
-      // Exactly 4 attempts (1 initial + 3 retries), each its own transaction bounded by the 2 s lock_timeout.
+      expect(res.headers["retry-after"]).toBe("5");
+      expect(JSON.stringify(res.body)).toMatch(/billing account is busy/);
+      // Exactly 4 attempts (1 initial + 3 retries), each its own transaction bounded by the 2 s lock_timeout,
+      // all finished before the response.
       expect(consume).toHaveBeenCalledTimes(4);
-      consume.mockRestore();
       expect(elapsed).toBeGreaterThanOrEqual(4 * 2_000 - 250);
+      consume.mockRestore();
       await holder;
       expect(await statusOf(acc.id)).toBe("ACTIVE");
       expect(await history(acc.id)).toHaveLength(0);

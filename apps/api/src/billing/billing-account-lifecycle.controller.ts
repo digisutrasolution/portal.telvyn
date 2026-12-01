@@ -1,22 +1,20 @@
 import { Body, Controller, Headers, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { requestContext } from "@/common/request-context";
 import { ZodPipe } from "@/common/zod.pipe";
 import { Auth, JwtAuthGuard } from "@/auth/jwt-auth.guard";
 import type { AccessClaims } from "@/auth/token.service";
 import { TenantGuard } from "@/authz/tenant.guard";
 import { CurrentTenant } from "@/authz/authz.decorators";
 import type { TenantContext } from "@/authz/tenant-context";
-import { BillingAccountLifecycleService } from "./billing-account-lifecycle.service";
+import type { BillingAccountTransitionResult } from "./billing-account-lifecycle.service";
+import { FinanceClient, assertedActor, sanitizeCorrelationId } from "./finance.client";
 import { TransitionBillingAccountDto, type TransitionBillingAccountInput } from "./billing-account-lifecycle.contract";
-
-const CORRELATION_ID = /^[A-Za-z0-9\-_.:]{1,128}$/;
 
 /**
  * Platform billing-account lifecycle API (Phase 13-2B S6).
  *
- * Authorization is deny-by-default and enforced INSIDE
- * BillingAccountLifecycleService (platform tenant + a lifecycle permission + a
+ * Executed by the financial service (ADR-0025 I7). Authorization is
+ * deny-by-default and enforced INSIDE BillingAccountLifecycleService in `finance` (platform tenant + a lifecycle permission + a
  * fresh step-up grant) and again, per edge, by billing.billing_account_transition
  * — not by the generic PermissionGuard/PlatformGuard — so every refused attempt
  * by an authenticated member is recorded as a DENIED financial audit event.
@@ -27,7 +25,7 @@ const CORRELATION_ID = /^[A-Za-z0-9\-_.:]{1,128}$/;
 @Controller("v1/platform/billing-accounts/:id/transitions")
 @UseGuards(JwtAuthGuard, TenantGuard)
 export class BillingAccountLifecycleController {
-  constructor(private readonly lifecycle: BillingAccountLifecycleService) {}
+  constructor(private readonly finance: FinanceClient) {}
 
   @Post()
   async transition(
@@ -40,18 +38,19 @@ export class BillingAccountLifecycleController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const result = await this.lifecycle.transition(
+    const out = await this.finance.execute<BillingAccountTransitionResult>(
+      "billing_account.transition",
       {
-        ctx,
-        sessionId: auth.sid,
-        req: requestContext(req),
-        correlationId: correlationId && CORRELATION_ID.test(correlationId) ? correlationId : null,
+        actor: assertedActor(auth, ctx),
+        billingAccountId: id,
+        request: body,
+        idempotencyKey: idempotencyKey ?? null,
+        correlationId: sanitizeCorrelationId(correlationId),
       },
-      id,
-      body,
-      idempotencyKey,
+      ctx,
+      req,
     );
-    res.status(result.replayed ? 200 : 201);
-    return result;
+    res.status(out.status);
+    return out.result;
   }
 }

@@ -30,3 +30,4 @@ ADR that references the old one. Template: `template.md`.
 | 0022 | Hybrid prepaid wallet & postpaid credit billing | Accepted (runtime-grant parts superseded by 0023) |
 | 0023 | Financial trust boundary: separate runtime database identities | Accepted (TB-R3 meaning of a role-held `billing.*` key superseded in part by 0024) |
 | 0024 | Financial permission governance: governed assignments and maker-checker | Accepted |
+| 0025 | Process isolation of authentication trust and financial execution (TB-RR-1) | Accepted (amends 0023 RR-1; closes the 0024 actor-race residual) |

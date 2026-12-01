@@ -77,6 +77,14 @@ export function provisioningFingerprint(i: ProvisioningFingerprintInput): string
   return `${PROVISIONING_FINGERPRINT_VERSION}:${createHash("sha256").update(canonical, "utf8").digest("hex")}`;
 }
 
+// ---- step-up attestation carrier (ADR-0025 I4) -----------------------------------
+/**
+ * The compact JWS the authentication service returned from POST /v1/auth/step-up,
+ * presented next to `stepUpGrantId` on every protected financial request. Opaque
+ * to the general API; verified only by the financial service.
+ */
+export const StepUpAttestationSchema = z.string().min(16).max(4096).regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+
 // ---- request / label -----------------------------------------------------------
 /** Printable label: trimmed, 1–100 characters, no control characters. */
 export const LabelSchema = z
@@ -97,6 +105,8 @@ export const ProvisionBillingAccountDto = z
     mode: z.literal("PREPAID").default("PREPAID"),
     /** A fresh single-use step-up grant for purpose billing_account.provision. */
     stepUpGrantId: z.string().uuid(),
+    /** The authn step-up attestation returned with that grant (ADR-0025 I4). */
+    stepUpAttestation: StepUpAttestationSchema,
   })
   .strict();
 export type ProvisionBillingAccountInput = z.infer<typeof ProvisionBillingAccountDto>;
@@ -123,6 +133,8 @@ export const ProvisionDeniedDetailsSchema = z
   .object({
     targetTenantId: z.string().uuid().optional(),
     currency: z.nativeEnum(Currency).optional(),
+    /** ADR-0025 I4: false when the refusal happened before the actor was verified by an attestation. */
+    actorVerified: z.literal(false).optional(),
   })
   .strict();
 

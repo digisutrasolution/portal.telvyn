@@ -1511,6 +1511,10 @@ model StepUpGrant {
   tenantId   String    @db.Uuid
   tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   purpose    String
+  // ADR-0025 I4 (TB-RR-1): SHA-256 hex of the canonical {purpose, details} of the ONE
+  // request this grant authorizes. CHECK ^[0-9a-f]{64}$; insertable only by
+  // telvyn_authn, immutable after insert (SG001); the general runtime role has no access.
+  operationDigest String?
   expiresAt  DateTime  @db.Timestamptz(6)
   consumedAt DateTime? @db.Timestamptz(6)
   createdAt  DateTime  @default(now()) @db.Timestamptz(6)

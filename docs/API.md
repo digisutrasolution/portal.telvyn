@@ -686,3 +686,28 @@ Contract operations in `packages/contracts/openapi/telvyn.v1.yaml`: `createFinan
   the 409); 422 `permission_not_grantable`, `subject_ineligible`; 503 `busy` (lock contention — retry);
   401 unauthenticated. Database SQLSTATEs FG001–FG023 map to these codes (ADR-0024 §Error codes).
 - **No UI** in 13-3B (UI-GOV-001 — recorded deviation). No financial permission is assigned to a real user.
+
+## Process isolation — step-up evidence change (TB-RR-1, ADR-0025; implemented + verified, not deployed)
+
+- `POST /v1/auth/step-up` body: `{purpose, operation, code}`. `operation` (required) is the immutable
+  details of the ONE protected request, validated strictly per purpose:
+  `billing_account.provision` `{targetTenantId, currency, label, isDefault, idempotencyKey}`;
+  `billing_account.transition` `{billingAccountId, toStatus, reasonCode, idempotencyKey}`;
+  `financial_permission.request` `{subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey}`;
+  `financial_permission.approve` `{requestId, expectedDetailsHash}`; `financial_permission.reject`
+  `{requestId, reasonCode}`; `financial_permission.cancel` `{requestId}`; `financial_permission.revoke`
+  `{assignmentId, reasonCode}` (`idempotencyKey` = the `Idempotency-Key` header for billing-account requests).
+  Details that do not match the purpose: 403 before the code is checked; missing `operation`: 400.
+- 201 response: `{grantId, purpose, expiresAt, attestation}`; `attestation` is an opaque compact JWS that
+  expires with the grant.
+- Every financial write body (provision, transition, the five governance actions) requires
+  `stepUpAttestation` next to `stepUpGrantId`. A request whose details differ from the attested `operation`,
+  or with a forged / foreign / expired attestation: 403 (governance: problem code `step_up_required`;
+  billing accounts: the existing "A valid step-up grant … is required" title); the grant is not consumed.
+- `POST /v1/auth/mfa/enroll`: 409 while MFA is enabled (enrolment never overwrites an active secret).
+- Authentication or financial service unavailable or timed out (authn 5 s, finance 15 s): 503 with
+  `Retry-After: 5` (problem code `service_unavailable` unless the service supplied a public one, e.g. the
+  definitive busy-account 503). Never converted into success. An internal failure inside the financial
+  service (e.g. the mandatory audit write failed and everything rolled back) stays a generic 500, as before.
+- Internal routes (`/internal/v1/<operation>` on authn / finance) are not part of the public API and are
+  not published (`docker-compose.isolation.yml` exposes only the general API).

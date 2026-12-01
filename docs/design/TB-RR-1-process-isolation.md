@@ -1,8 +1,9 @@
 # TB-RR-1 — Process isolation of authentication trust and financial execution
 
-- Status: **PROPOSED — design and plan only (Phase 13-3B). NOT implemented.** Mandatory
-  before commercial activation (ADR-0023 RR-1, ADR-0024 G9). Implementation needs its own
-  owner authorization and a superseding ADR.
+- Status: **SUPERSEDED (2026-12-01) by ADR-0025** (`docs/ADR/0025-process-isolation.md`), which records
+  the implemented design. Kept unchanged below as the historical proposal; where it differs, ADR-0025 wins.
+- Original status: PROPOSED — design and plan only (Phase 13-3B). Mandatory before commercial activation
+  (ADR-0023 RR-1, ADR-0024 G9).
 - Scope: the API, authentication-trust and financial-execution paths; the database
   identities `telvyn_app`, `telvyn_authn`, `telvyn_finance`; the TOTP encryption key.
 

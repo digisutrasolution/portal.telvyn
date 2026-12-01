@@ -1301,7 +1301,7 @@ export interface paths {
         put?: never;
         /**
          * Issue a single-use step-up grant for one financial operation (TOTP only)
-         * @description Phase 13-2B S5 (owner decision O1). Verifies a fresh TOTP code (replay guarded; recovery codes are NOT accepted) and issues a server-side grant bound to the caller's user, session, active tenant and one server-defined purpose. Lifetime 300 s; consumed atomically, once, inside the protected operation's transaction. Rate limited per user. Failures return a generic 403 and are recorded as security events.
+         * @description Phase 13-2B S5 (owner decision O1). Verifies a fresh TOTP code (replay guarded; recovery codes are NOT accepted) and issues a server-side grant bound to the caller's user, session, active tenant and one server-defined purpose. Lifetime 300 s; consumed atomically, once, inside the protected operation's transaction. Rate limited per user. Failures return a generic 403 and are recorded as security events. TB-RR-1 (ADR-0025 I4): the request carries the immutable `operation` details of the ONE protected request the grant is for; the grant is bound to their digest (SHA-256 of the canonical {purpose, details}) and the response carries a short-lived `attestation` signed by the authentication service. Present both `stepUpGrantId` and `stepUpAttestation` on that request; any other request (different details) is refused with 403. Details that do not match the purpose are refused with 403 before the code is checked. 503 when the authentication service is unavailable.
          */
         post: operations["stepUpIssue"];
         delete?: never;
@@ -1609,6 +1609,10 @@ export interface components {
         StepUpIssueRequest: {
             /** @enum {string} */
             purpose: "billing_account.provision" | "billing_account.transition" | "financial_permission.request" | "financial_permission.approve" | "financial_permission.reject" | "financial_permission.cancel" | "financial_permission.revoke";
+            /** @description The immutable details of the ONE protected request (ADR-0025 I4), validated strictly per purpose (unknown or missing fields are refused). billing_account.provision: {targetTenantId, currency, label, isDefault, idempotencyKey}; billing_account.transition: {billingAccountId, toStatus, reasonCode, idempotencyKey}; financial_permission.request: {subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey}; financial_permission.approve: {requestId, expectedDetailsHash}; financial_permission.reject: {requestId, reasonCode}; financial_permission.cancel: {requestId}; financial_permission.revoke: {assignmentId, reasonCode}. `idempotencyKey` is the Idempotency-Key header value of the billing-account requests and the body field of the governance request. */
+            operation: {
+                [key: string]: unknown;
+            };
             /** @description Current TOTP code (recovery codes are not accepted) */
             code: string;
         };
@@ -1618,6 +1622,8 @@ export interface components {
             purpose: string;
             /** Format: date-time */
             expiresAt: string;
+            /** @description Compact EdDSA JWS (typ telvyn-stepup+jws) signed by the authentication service, binding user, session, tenant, purpose, operation digest and grant id; expires with the grant. Opaque to clients: present it unchanged as `stepUpAttestation`. */
+            attestation: string;
         };
         ProvisionBillingAccountRequest: {
             /**
@@ -1638,6 +1644,8 @@ export interface components {
             mode: "PREPAID";
             /** Format: uuid */
             stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
         };
         ProvisionedBillingAccount: {
             /** Format: uuid */
@@ -1666,6 +1674,8 @@ export interface components {
             reasonCode: "CUSTOMER_REQUEST" | "NON_PAYMENT" | "FRAUD_SUSPECTED" | "COMPLIANCE_HOLD" | "OPERATIONAL_HOLD" | "CONTRACT_ENDED" | "ISSUE_RESOLVED" | "ERROR_CORRECTION";
             /** Format: uuid */
             stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
         };
         BillingAccountTransition: {
             /** Format: uuid */
@@ -1800,6 +1810,8 @@ export interface components {
              * @description Fresh grant for purpose financial_permission.request
              */
             stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
         };
         ApproveFinancialPermissionRequest: {
             /** @description The detailsHash of the request the checker reviewed */
@@ -1809,6 +1821,8 @@ export interface components {
              * @description Fresh grant for purpose financial_permission.approve
              */
             stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
         };
         RejectFinancialPermissionRequest: {
             reasonCode: string;
@@ -1817,6 +1831,8 @@ export interface components {
              * @description Fresh grant for purpose financial_permission.reject
              */
             stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
         };
         CancelFinancialPermissionRequest: {
             /**
@@ -1824,6 +1840,8 @@ export interface components {
              * @description Fresh grant for purpose financial_permission.cancel
              */
             stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
         };
         RevokeFinancialPermissionAssignment: {
             reasonCode: string;
@@ -1832,6 +1850,8 @@ export interface components {
              * @description Fresh grant for purpose financial_permission.revoke
              */
             stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
         };
         FinancialPermissionRequestCreated: {
             /** Format: uuid */
@@ -3613,6 +3633,8 @@ export interface operations {
                     };
                 };
             };
+            409: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     mfaEnable: {
@@ -5470,6 +5492,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     listOwnBillingAccounts: {

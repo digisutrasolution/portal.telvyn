@@ -1,0 +1,58 @@
+import { DynamicModule, Module } from "@nestjs/common";
+import { AuthnPrismaService } from "@/infra/trust-prisma.service";
+import { AUTHN_CONFIG, type AuthnConfig } from "@/config/authn-env";
+import { JtiReplayCache } from "@/common/internal/caller-assertion";
+import {
+  INTERNAL_CALLEE,
+  InternalCallerGuard,
+  InternalHealthController,
+  READINESS_PROBE,
+  type InternalCalleeOptions,
+} from "@/common/internal/callee";
+import { AuthnInternalController } from "./authn-internal.controller";
+import { MfaService } from "./mfa.service";
+import { StepUpIssuer } from "./step-up-issuer.service";
+import { TotpFailureLimiter } from "./totp-failure-limiter";
+
+/**
+ * Authentication service module graph (ADR-0025 I1): telvyn_authn client, MFA,
+ * step-up issuance and the internal controller — nothing else. Built from ONE
+ * config object (no global), so a test process can host it next to the others.
+ */
+@Module({})
+export class AuthnModule {
+  static forConfig(config: AuthnConfig): DynamicModule {
+    return {
+      module: AuthnModule,
+      controllers: [AuthnInternalController, InternalHealthController],
+      providers: [
+        { provide: AUTHN_CONFIG, useValue: config },
+        { provide: AuthnPrismaService, useFactory: (c: AuthnConfig) => new AuthnPrismaService(c.databaseUrl), inject: [AUTHN_CONFIG] },
+        { provide: READINESS_PROBE, useExisting: AuthnPrismaService },
+        { provide: TotpFailureLimiter, useFactory: () => new TotpFailureLimiter() },
+        {
+          provide: MfaService,
+          useFactory: (p: AuthnPrismaService, c: AuthnConfig, l: TotpFailureLimiter) =>
+            new MfaService(p, { keys: { current: c.mfaEncryptionKey, legacy: c.mfaLegacyDecryptionKey }, issuer: c.mfaIssuer }, l),
+          inject: [AuthnPrismaService, AUTHN_CONFIG, TotpFailureLimiter],
+        },
+        {
+          provide: StepUpIssuer,
+          useFactory: (p: AuthnPrismaService, m: MfaService, c: AuthnConfig) =>
+            new StepUpIssuer(p, m, { key: c.attestationSigningKey, kid: c.attestationKeyId }),
+          inject: [AuthnPrismaService, MfaService, AUTHN_CONFIG],
+        },
+        {
+          provide: INTERNAL_CALLEE,
+          useFactory: (c: AuthnConfig): InternalCalleeOptions => ({
+            service: "authn",
+            callerPublicKey: c.apiCallerPublicKey,
+            replay: new JtiReplayCache(),
+          }),
+          inject: [AUTHN_CONFIG],
+        },
+        InternalCallerGuard,
+      ],
+    };
+  }
+}

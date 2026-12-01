@@ -223,7 +223,7 @@ authz 15; workspace typecheck, lint and production build; web 39 files / 257 tes
 financial-key assignment (OSF-GOV-001); TB-RR-1 decision; then 13-3C counterparty treatment + first catalogued
 operation. 13-3A was merged as PR #42 (`main` = `5f7f10e`); NOT deployed.
 **Phase 13-3B — financial permission governance and maker-checker (2026-11-30, ADR-0024; ADR-0022 Amendment 11
-pointer) — CURRENT PHASE: MERGED (PR #43, `main` `7962fcd`), NOT deployed.** Owner-authorized. Worktree
+pointer) — MERGED (PR #43, `main` `7962fcd`), NOT deployed.** Owner-authorized. Worktree
 `D:\Claude Dev\portal.telvyn-13-3b`, branch `feat/phase-13-3b-financial-governance` from `main` `5f7f10e`.
 Migrations `20261130210000_financial_permission_governance` (policy catalogue, requests, assignments, append-only
 events with deferred FG090; effective-authority helper and provisioning BP002 resolve `billing.*` keys only from
@@ -248,6 +248,47 @@ governance), RR-3, RR-4, PLATFORM-POST-001, UI-GOV-001, X-R06, SEC-RLS-001, SEC-
 OPS-READ-001/-002, OPS-POOL-001 (three pools), LIFECYCLE-POLICY-001, CLOSE-OBL-001, POL-REFUND-001, CI-NODE20,
 ENV-CHK-001, M-R02. Owner values open: dual-control thresholds, assignment re-certification, governance-event
 retention, production holders of `billing.governance.revoke`, refund/forfeit at closure, export rules.
+
+**TB-RR-1 — authentication and financial process isolation (2026-12-01, ADR-0025 Accepted) — CURRENT PHASE:
+IMPLEMENTED + VERIFIED on branch, NOT deployed.** Owner-authorized (TB-RR-1 authorization, AUTO-001). Worktree
+`D:\Claude Dev\portal.telvyn-tb-rr-1`, branch `feat/tb-rr-1-process-isolation` from `main` `7962fcd`. Three
+processes from one codebase / one image: general API (`src/main.ts`, `telvyn_app`), authentication service
+(`src/authn/main.ts`, `telvyn_authn`, TOTP key, attestation signing key) and financial service
+(`src/finance/main.ts`, `telvyn_finance`, public keys only). Per-process zod config with `<NAME>_FILE` secrets,
+refusal of foreign and non-runtime secrets, bounded pools (api 10/5, authn 4/5, finance 6/5). Internal calls:
+Ed25519 caller assertions (aud, op, body SHA-256, single-use jti, ≤ 30 s), 16 KiB cap, timeouts authn 5 s /
+finance 15 s, generic 500 relayed, 503 + `Retry-After` otherwise. Step-up: `operation` details →
+`StepUpGrant.operationDigest` + authn-signed attestation verified by finance (recomputed digest). Migrations
+`20261201090000_process_isolation`, `20261201090100_governance_actor_serialization` (approval-vs-revocation race
+serialized in the database; proven with `pg_blocking_pids` in RACE-1..4) and
+`20261201090200_general_runtime_totp_isolation` (critical finding during implementation: `telvyn_app` could read
+`User.mfaSecretEnc`, and legacy ciphertext is decryptable with the API's `APP_ENCRYPTION_KEY` — closed by column
+grants + named selects), and `20261201090300_governance_lock_order_and_totp_write_isolation` (independent
+security review: actor's platform-tenant key first — no approve-each-other deadlock, RACE-5; per-column `User`
+UPDATE without the MFA columns — closes an AZ010 equality oracle). Other review fixes: byte-exact operation
+digest (no NFC normalization), `TELVYN_ENV_FILE` re-check after load, root-owned image code; MFA re-binding
+refuted (auto-revocation); residuals documented in ADR-0025 I11. Public contract change: `POST /v1/auth/step-up` requires `operation` and returns
+`attestation`; the seven financial write bodies require `stepUpAttestation`. Container topology
+(`docker-compose.isolation.yml`, `apps/api/Dockerfile`): non-root, read-only root FS, `cap_drop: ALL`,
+no-new-privileges, no Docker socket, per-service DB networks, health checks; rotation, host-admin trust
+boundary and the OPS-POOL-001 budget formula in DEVOPS.md. Evidence (EXECUTED): replay from empty 35/35;
+verify-clean 31 → 35; checksums 35/35; 14/14 drift blocks; privilege checks OK; API unit 62 / 831; web 39 / 257;
+typecheck, lint, `prisma validate`, builds clean; image built (non-root, root-owned code, boot refusal); full
+guarded E2E on the final code, single uninterrupted run: 43 files (40 passed / 3 skipped), 550 tests (547
+passed / 3 skipped); process-isolation 11/11 (three spawned processes); governance 45/45. Acceptance: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4C. **TB-RR-1 verdict: SATISFIED for the documented
+threat model (single compromised runtime process); not a protection against host administrators, two
+compromised identities, or a compromised trusted service acting within its own authority.** Facts: nothing
+deployed; no real-user financial permission; production posting catalogue empty; **Commercial Beta NOT READY**.
+**QA-LEASE-001 OPEN (narrowed):** connection-recycle root cause demonstrated and fixed; full runs 3 and 4
+uninterrupted, but runs 1 and 2 aborted fail-closed with "heartbeat stalled" (cause not demonstrated; diagnostics added; intermittent
+governance HTTP-surface 30 s timeout observed in one of them). Open: RR-2 (finance + governance service
+compromise), RR-3, RR-4, RR-5, RR-TXSIG-001, GOV-RATE-001, UI-GOV-001, PLATFORM-POST-001, X-R06, SEC-RLS-001,
+SEC-DEP-001, OPS-READ-001/-002, OPS-POOL-001 (production sizing + per-role `CONNECTION LIMIT`),
+LIFECYCLE-POLICY-001, CLOSE-OBL-001, POL-REFUND-001, CI-NODE20, ENV-CHK-001, M-R02. Production prerequisites:
+compiled image, mTLS / network policy, `pg_hba` per identity, KMS-backed secrets, cross-replica jti cache and
+TOTP failure limiter (both per-process today), re-encryption of every legacy TOTP secret.
+**NEXT (owner-gated, NOT authorized):** 13-3C counterparty treatment + first catalogued operation (proposed
+`prepaid.funding.manual`).
 **SEC-DEP-001 (mandatory before commercial Beta):** CI dependency audit reports 44 advisories (4 critical,
 18 high); unresolved exploitable critical/high production vulnerabilities block commercial deployment.
 **CI maintenance (separate, not S1):** CI #58 shows a GitHub Actions Node.js 20 deprecation warning
@@ -1235,3 +1276,4 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-11-30 | **Phase 13-2B S6 MERGED** — PR #35 (commits `75500a1` + `8315ac9`) merged by the owner at 06:41 UTC, `main` = `cd06bb3`. PR CI `typecheck · lint · test · build` job 141675546414 success (4m03s); post-merge CI job 141678520853 success (2m55s); dependency audit (advisory) green on both. Status lines reconciled in a docs-only follow-up. NOT deployed; commercial billing NOT activated; S8 not started. |
 | 2026-11-30 | **Phase 13-2B S8 — restricted financial metadata reads IMPLEMENTED + VERIFIED** (ADR-0022 Amendment 7, owner S8 authorization). Worktree `D:\Claude Dev\portal.telvyn-s8`, branch `feat/phase-13-2b-s8-financial-reads` from `main` `0013f12`. Migration `20261130090000_financial_read_foundation` (5 SECURITY DEFINER read functions + 2 owner-only helpers; no table SELECT restored; X-R03 closed); 7 GET endpoints (tenant own-tenant, platform cross-tenant audited); 3 wildcard-excluded MFA-only read keys assigned to no role. Evidence: EXECUTED 2026-11-30 on `verify-clean`: 24/24 migration checksums match the committed migration files; every drift block incl. `FINANCIAL_READ_DRIFT_OK` and `PRIV_CHECK_OK`; S8 E2E 27/27; full E2E lane 36 files passed / 3 skipped, 419 tests passed / 3 skipped (no lease abort); API unit 51 files / 622 passed; web 39 / 257 passed; typecheck, lint, production build and `prisma validate` green. NOT deployed. |
 | 2026-11-30 | **Phase 13-3B — financial permission governance + maker-checker IMPLEMENTED + VERIFIED** (ADR-0024 Accepted; ADR-0022 Amendment 11 and ADR-0023 pointers). Worktree `D:\Claude Dev\portal.telvyn-13-3b`, branch `feat/phase-13-3b-financial-governance` from `main` `5f7f10e`. Migrations `20261130210000` + `20261130210100` (ACL correction); NOLOGIN owner `telvyn_fin_gov`; eight governance endpoints; `fin-gov-bootstrap.sql`; TB-RR-1 process-isolation design PROPOSED. Docs updated (ADR index, acceptance §4B + register incl. UI-GOV-001, SECURITY, DATABASE, BILLING, API, DEVOPS, RUNBOOK, ROADMAP, CHANGELOG). Gate evidence EXECUTED (see 13-3B evidence above). Merged via PR #43 (`main` `7962fcd`; PR and post-merge CI green); not deployed; no real-user financial permission; production catalogue empty; Commercial Beta NOT READY. |
+| 2026-12-01 | **TB-RR-1 — process isolation IMPLEMENTED + VERIFIED on branch** (ADR-0025 Accepted). Worktree `D:\Claude Dev\portal.telvyn-tb-rr-1`, branch `feat/tb-rr-1-process-isolation` from `7962fcd`. Three processes (api / authn / finance), caller assertions, operation-bound step-up attestation, migrations `20261201090000` / `090100` (governance actor serialization) / `090200` (general-runtime TOTP read isolation) / `090300` (security-review fixes: lock order, per-column `User` UPDATE), hardened isolation compose + Dockerfile + secrets script. EXECUTED: replay 35/35, checksums 35/35, 14/14 drift, privilege OK, API unit 62/831, web 39/257, builds, image probe, full guarded E2E single run 547 passed / 3 skipped (runs 1–2 aborted fail-closed — QA-LEASE-001 open), process-isolation 11/11, governance 45/45 incl. RACE-1..5. Acceptance §4C. Not deployed. |

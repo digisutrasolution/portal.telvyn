@@ -93,7 +93,7 @@ describe("E2E sources", () => {
   it("N2: global setup publishes the lease session identity after acquiring the lease", () => {
     const src = read("e2e-global-setup.ts");
     expect(src.indexOf('project.provide("telvynE2eLease", lease.token)')).toBeGreaterThan(src.indexOf("acquireRunLease("));
-    expect(src).toMatch(/application_name", LEASE_APPLICATION_NAME/);
+    expect(src).toMatch(/pinnedSessionUrl\(process\.env\.E2E_FIXTURE_DATABASE_URL as string, LEASE_APPLICATION_NAME\)/);
   });
 
   it("N2: every worker joins the execution fence after the guard and holds it until its last hook", () => {

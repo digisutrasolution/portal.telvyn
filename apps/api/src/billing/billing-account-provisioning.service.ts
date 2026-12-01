@@ -11,10 +11,13 @@ import {
 import type { Currency } from "@prisma/client";
 import type { RequestContext } from "@/common/request-context";
 import type { TenantContext } from "@/authz/tenant-context";
-import { AuditService } from "@/authz/audit.service";
 import { FinancePrismaService } from "@/infra/trust-prisma.service";
 import { runInTrackedTransaction } from "@/infra/tracked-transaction";
-import { StepUpError, StepUpService } from "@/auth/step-up.service";
+import { StepUpError } from "@/common/step-up";
+import { tryOperationDigest } from "@/common/operation-digest";
+import { AttestationError } from "@/common/internal/step-up-attestation";
+import { StepUpConsumer } from "@/finance/step-up-consumer";
+import { StepUpAttestationVerifier } from "@/finance/finance-actor";
 import { FinancialAuditDenialRecorder, FinancialAuditWriter } from "./financial-audit.writer";
 import {
   ACCOUNT_NUMBER_MAX_ATTEMPTS,
@@ -34,6 +37,11 @@ export interface ProvisioningCaller {
   sessionId: string;
   req: RequestContext;
   correlationId?: string | null;
+}
+
+/** Tracks whether the actor was verified by a step-up attestation (ADR-0025 I4) before a refusal. */
+interface AttemptState {
+  actorVerified: boolean;
 }
 
 export interface ProvisionedBillingAccount {
@@ -133,38 +141,64 @@ export class BillingAccountProvisioningService {
 
   constructor(
     private readonly prisma: FinancePrismaService,
-    private readonly stepUp: StepUpService,
+    private readonly stepUp: StepUpConsumer,
+    private readonly attestations: StepUpAttestationVerifier,
     private readonly writer: FinancialAuditWriter,
     private readonly denials: FinancialAuditDenialRecorder,
-    private readonly audit: AuditService,
   ) {}
 
+  /**
+   * Runs in the financial service. Security telemetry (operational AuditLog with
+   * request IP / user agent) is written by the general API from the returned
+   * result — this process holds no telvyn_app credential.
+   */
   async provision(caller: ProvisioningCaller, input: ProvisionBillingAccountInput, idempotencyKey: unknown): Promise<ProvisionedBillingAccount> {
+    const state: AttemptState = { actorVerified: false };
     try {
-      const result = await this.authorizedProvision(caller, input, idempotencyKey);
-      // Security telemetry (O6): request IP / user agent live here, not in the financial audit.
-      await this.audit.log({
-        ctx: caller.ctx,
-        req: caller.req,
-        action: result.replayed ? "billing_account.provision_replayed" : "billing_account.provisioned",
-        resource: "billing_account",
-        resourceId: result.id,
-        metadata: { targetTenantId: result.tenantId, accountNumber: result.accountNumber },
-      });
-      return result;
+      return await this.authorizedProvision(caller, input, idempotencyKey, state);
     } catch (e) {
       if (!(e instanceof Refusal)) throw e;
-      await this.recordDenial(caller, input, idempotencyKey, e.reason);
+      await this.recordDenial(caller, input, idempotencyKey, e.reason, state);
       throw e.http;
     }
   }
 
-  private async authorizedProvision(caller: ProvisioningCaller, input: ProvisionBillingAccountInput, idempotencyKey: unknown) {
+  private async authorizedProvision(
+    caller: ProvisioningCaller,
+    input: ProvisionBillingAccountInput,
+    idempotencyKey: unknown,
+    state: AttemptState,
+  ) {
     const { ctx } = caller;
     if (ctx.tenantType !== "PLATFORM") throw refuse("PLATFORM_REQUIRED");
     if (!ctx.permissions.has(PERMISSION)) throw refuse("PERMISSION_DENIED");
     if (!isValidIdempotencyKey(idempotencyKey)) throw refuse("INVALID_REQUEST");
     if (input.mode !== "PREPAID") throw refuse("INVALID_REQUEST");
+
+    // ADR-0025 I4: the step-up evidence must prove THIS operation for THIS actor —
+    // the digest is recomputed here from the request about to be executed.
+    const od = tryOperationDigest(OPERATION, {
+      targetTenantId: input.targetTenantId,
+      currency: input.currency,
+      label: input.label,
+      isDefault: input.isDefault,
+      idempotencyKey,
+    });
+    if (od === null) throw refuse("INVALID_REQUEST");
+    try {
+      this.attestations.verify(input.stepUpAttestation, {
+        userId: ctx.userId,
+        sessionId: caller.sessionId,
+        tenantId: ctx.tenantId,
+        purpose: OPERATION,
+        operationDigest: od,
+        grantId: input.stepUpGrantId,
+      });
+    } catch (e) {
+      if (e instanceof AttestationError) throw refuse("STEP_UP_REQUIRED");
+      throw e;
+    }
+    state.actorVerified = true;
 
     const fingerprint = provisioningFingerprint({
       actorUserId: ctx.userId,
@@ -177,7 +211,7 @@ export class BillingAccountProvisioningService {
 
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.attempt(caller, input, idempotencyKey, fingerprint);
+        return await this.attempt(caller, input, idempotencyKey, fingerprint, od);
       } catch (e) {
         if (e instanceof Refusal) throw e;
         if (e instanceof StepUpError) throw refuse("STEP_UP_REQUIRED");
@@ -199,13 +233,14 @@ export class BillingAccountProvisioningService {
     input: ProvisionBillingAccountInput,
     idempotencyKey: string,
     fingerprint: string,
+    od: string,
   ): Promise<ProvisionedBillingAccount> {
     const { ctx } = caller;
     return runInTrackedTransaction(this.prisma, async (tx) => {
-      // Single-use step-up, consumed inside THIS transaction (rolled back on failure).
+      // Single-use step-up bound to this operation digest, consumed inside THIS transaction (rolled back on failure).
       await this.stepUp.consume(
         input.stepUpGrantId,
-        { userId: ctx.userId, sessionId: caller.sessionId, tenantId: ctx.tenantId, purpose: OPERATION },
+        { userId: ctx.userId, sessionId: caller.sessionId, tenantId: ctx.tenantId, purpose: OPERATION, operationDigest: od },
         tx,
       );
       // Trusted platform ledger context — transaction-local, all three set explicitly.
@@ -263,7 +298,13 @@ export class BillingAccountProvisioningService {
   }
 
   /** DENIED attempt, own transaction (F2). A recording failure never turns a refusal into success. */
-  private async recordDenial(caller: ProvisioningCaller, input: ProvisionBillingAccountInput, idempotencyKey: unknown, reason: ProvisionDeniedReason) {
+  private async recordDenial(
+    caller: ProvisioningCaller,
+    input: ProvisionBillingAccountInput,
+    idempotencyKey: unknown,
+    reason: ProvisionDeniedReason,
+    state: AttemptState,
+  ) {
     try {
       await this.denials.recordDenied(
         { ctx: caller.ctx, req: caller.req },
@@ -271,7 +312,12 @@ export class BillingAccountProvisioningService {
           operation: OPERATION,
           permission: PERMISSION,
           reasonCode: reason,
-          details: { targetTenantId: input.targetTenantId, currency: input.currency },
+          details: {
+            targetTenantId: input.targetTenantId,
+            currency: input.currency,
+            // The actor is the general API's assertion until an attestation verified it.
+            ...(state.actorVerified ? {} : { actorVerified: false as const }),
+          },
           idempotencyKey: isValidIdempotencyKey(idempotencyKey) ? idempotencyKey : null,
           correlationId: caller.correlationId ?? null,
         },

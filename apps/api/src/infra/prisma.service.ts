@@ -1,5 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
+import { loadEnv } from "@/config/env";
+import { withPool } from "@/config/secrets";
 import { withTenantScope, type ScopedPrisma } from "./scoped-prisma";
 
 @Injectable()
@@ -13,7 +15,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   readonly scoped: ScopedPrisma;
 
   constructor() {
-    super();
+    // General runtime identity (telvyn_app), bounded pool (OPS-POOL-001).
+    const env = loadEnv();
+    super({ datasourceUrl: withPool(env.DATABASE_URL, env.DB_POOL_SIZE, env.DB_POOL_TIMEOUT_SECONDS) });
     this.scoped = withTenantScope(this);
   }
 

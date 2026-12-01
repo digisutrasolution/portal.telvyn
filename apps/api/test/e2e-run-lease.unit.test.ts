@@ -21,6 +21,8 @@ import {
   decodeLeaseToken,
   encodeLeaseToken,
   holdWorkerFence,
+  PINNED_SESSION_IDLE_LIFETIME_SECONDS,
+  pinnedSessionUrl,
   terminateWorkerNow,
   watch,
   type FenceDriver,
@@ -273,5 +275,25 @@ describe("watch()", () => {
     expect(check).toHaveBeenCalledTimes(2);
     expect(onFail).not.toHaveBeenCalled();
     w.stop();
+  });
+});
+
+describe("pinnedSessionUrl (QA-LEASE-001)", () => {
+  it("pins one connection that the pool never recycles, keeps the verified target and names the session", () => {
+    const u = new URL(pinnedSessionUrl("postgresql://u:p@127.0.0.1:5436/telvyn_clean_verify?schema=public", "telvyn-e2e-lease"));
+    expect(u.host).toBe("127.0.0.1:5436");
+    expect(u.pathname).toBe("/telvyn_clean_verify");
+    expect(u.searchParams.get("schema")).toBe("public");
+    expect(u.searchParams.get("connection_limit")).toBe("1");
+    expect(u.searchParams.get("application_name")).toBe("telvyn-e2e-lease");
+    // Prisma's default (300 s) recycled the lease backend mid-run and released the advisory lock.
+    expect(Number(u.searchParams.get("max_idle_connection_lifetime"))).toBe(PINNED_SESSION_IDLE_LIFETIME_SECONDS);
+    expect(PINNED_SESSION_IDLE_LIFETIME_SECONDS).toBeGreaterThanOrEqual(3_600);
+  });
+
+  it("overrides a weaker pool setting supplied in the base URL", () => {
+    const u = new URL(pinnedSessionUrl("postgresql://u:p@h:1/d?connection_limit=5&max_idle_connection_lifetime=300", "n"));
+    expect(u.searchParams.get("connection_limit")).toBe("1");
+    expect(u.searchParams.getAll("max_idle_connection_lifetime")).toEqual([String(PINNED_SESSION_IDLE_LIFETIME_SECONDS)]);
   });
 });

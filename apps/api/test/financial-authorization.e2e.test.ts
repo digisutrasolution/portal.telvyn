@@ -35,9 +35,10 @@ import { encryptSecret } from "../src/common/crypto.util";
 import { loadEnv } from "../src/config/env";
 import { effectiveAuthority } from "../src/authz/authorization";
 import type { TenantContext } from "../src/authz/tenant-context";
-import { StepUpService } from "../src/auth/step-up.service";
+import { createHash } from "node:crypto";
+import { StepUpConsumer } from "../src/finance/step-up-consumer";
 import { FinancialAuditDenialRecorder, FinancialAuditWriter } from "../src/billing/financial-audit.writer";
-import type { AuthnPrismaService, FinancePrismaService } from "../src/infra/trust-prisma.service";
+import type { FinancePrismaService } from "../src/infra/trust-prisma.service";
 import { runInTrackedTransaction } from "../src/infra/tracked-transaction";
 import { LedgerPostingService } from "../src/billing/ledger-posting.service";
 import { microsFromBigInt } from "../src/billing/money";
@@ -84,7 +85,10 @@ async function catalogue(key: string, permission: string, scopes: string[], stat
     key, permission, scopes, statuses);
 }
 
-const stepUp = new StepUpService(finance as unknown as AuthnPrismaService, {} as never); // consume(…, tx) only; issuance is S5-tested
+const stepUp = new StepUpConsumer(); // consume(…, tx) only; issuance is tested in S5 / process-isolation
+// ADR-0025 I4: every grant is bound to an operation digest. The minting service is inert (no production
+// operation), so these fixture grants are bound to one fixed test digest that `mint` presents by default.
+const OD = createHash("sha256").update(`${RUN}:s7-fixture-operation`).digest("hex");
 const writer = new FinancialAuditWriter();
 const denials = new FinancialAuditDenialRecorder(db);
 const svc = new FinancialAuthorizationService(stepUp, writer, denials, CATALOG);
@@ -156,12 +160,13 @@ async function actor(o: {
 
 async function grant(a: Actor, o: { purpose?: string; sessionId?: string } = {}): Promise<string> {
   const r = await fix.$queryRawUnsafe<Array<{ id: string }>>(
-    `INSERT INTO "StepUpGrant" ("userId","sessionId","tenantId","purpose","expiresAt")
-     VALUES ($1::uuid,$2::uuid,$3::uuid,$4, now() + interval '300 seconds') RETURNING "id"`,
+    `INSERT INTO "StepUpGrant" ("userId","sessionId","tenantId","purpose","expiresAt","operationDigest")
+     VALUES ($1::uuid,$2::uuid,$3::uuid,$4, now() + interval '300 seconds', $5) RETURNING "id"`,
     a.userId,
     o.sessionId ?? a.sessionId,
     a.tenantId,
     o.purpose ?? OP_P,
+    OD,
   );
   return r[0].id;
 }
@@ -206,14 +211,14 @@ const mintEvents = (actorUserId: string, decision: "ALLOWED" | "DENIED") =>
 /** Mint inside a tracked runtime transaction; `then` runs in the same transaction. */
 async function mint<T = MintedLedgerContext>(
   a: Actor,
-  req: { operation?: string; billingAccountId: string; stepUpGrantId: string; idempotencyKey?: string },
+  req: { operation?: string; billingAccountId: string; stepUpGrantId: string; idempotencyKey?: string; operationDigest?: string },
   then?: (m: MintedLedgerContext, tx: Parameters<Parameters<typeof runInTrackedTransaction>[1]>[0]) => Promise<T>,
   service = svc,
 ): Promise<T> {
   return runInTrackedTransaction(
     finance,
     async (tx) => {
-      const m = await service.mintLedgerContext(tx, a.caller, { operation: OP_P, idempotencyKey: key(), ...req });
+      const m = await service.mintLedgerContext(tx, a.caller, { operation: OP_P, idempotencyKey: key(), operationDigest: OD, ...req });
       return then ? then(m, tx) : (m as unknown as T);
     },
     TX,
@@ -424,6 +429,12 @@ describe("authority is server-derived and re-verified in the database", () => {
     expect(await refused(mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: await grant(fx.platform, { sessionId: other.id }) }))).toBe(
       "STEP_UP_REQUIRED",
     );
+    // ADR-0025 I4: a grant bound to another operation digest is refused and stays unconsumed.
+    const bound = await grant(fx.platform);
+    expect(await refused(mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: bound, operationDigest: "f".repeat(64) }))).toBe(
+      "STEP_UP_REQUIRED",
+    );
+    expect(await consumedAt(bound)).toBeNull();
     const g = await grant(fx.platform);
     await mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: g });
     expect(await refused(mint(fx.platform, { billingAccountId: acct.id, stepUpGrantId: g }))).toBe("STEP_UP_REQUIRED");

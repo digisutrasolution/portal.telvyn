@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { BillingAccountStatus } from "@prisma/client";
 import { z } from "zod";
-import { PROVISIONING_FINGERPRINT_VERSION } from "./billing-account-provisioning.contract";
+import { PROVISIONING_FINGERPRINT_VERSION, StepUpAttestationSchema } from "./billing-account-provisioning.contract";
 
 /**
  * BillingAccount lifecycle contract (Phase 13-2B S6; ADR-0022 Amendment 5 BA-06 /
@@ -100,6 +100,8 @@ export const TransitionBillingAccountDto = z
     reasonCode: z.enum(LIFECYCLE_REASON_CODES),
     /** A fresh single-use step-up grant for purpose billing_account.transition. */
     stepUpGrantId: z.string().uuid(),
+    /** The authn step-up attestation returned with that grant (ADR-0025 I4). */
+    stepUpAttestation: StepUpAttestationSchema,
   })
   .strict();
 export type TransitionBillingAccountInput = z.infer<typeof TransitionBillingAccountDto>;
@@ -112,7 +114,12 @@ export const TransitionAuditDetailsSchema = z
   .object({ fingerprintVersion: z.literal(PROVISIONING_FINGERPRINT_VERSION), transitionId: z.string().uuid() })
   .strict();
 export const TransitionDeniedDetailsSchema = z
-  .object({ billingAccountId: z.string().uuid().optional(), toStatus: StatusSchema.optional() })
+  .object({
+    billingAccountId: z.string().uuid().optional(),
+    toStatus: StatusSchema.optional(),
+    /** ADR-0025 I4: false when the refusal happened before the actor was verified by an attestation. */
+    actorVerified: z.literal(false).optional(),
+  })
   .strict();
 
 export const TRANSITION_ALLOWED_REASON_CODES: readonly string[] = LIFECYCLE_REASON_CODES;

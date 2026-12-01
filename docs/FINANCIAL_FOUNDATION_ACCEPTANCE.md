@@ -21,6 +21,10 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 > remediated by this slice **with gate evidence** (§4B). No financial permission is assigned to a real
 > user; the production posting catalogue is still empty; TB-RR-1 remains mandatory before commercial
 > activation; Commercial Beta is NOT READY.
+>
+> **TB-RR-1 update (2026-12-01, ADR-0025).** Authentication and financial process isolation is
+> **implemented + verified on branch `feat/tb-rr-1-process-isolation`** — not deployed (§4C). Commercial
+> Beta remains NOT READY.
 
 ## 1. Verdicts
 
@@ -28,7 +32,8 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 |---|---|
 | **Financial foundation (13-2) — inert, as designed** | **ACCEPTED WITH CONDITIONS.** Every BA-01..BA-15 control required *before 13-3* exists and is verified on the normal application path. The conditions are the open trust-boundary findings below; they do not affect the foundation's correctness for an honest application, but they are mandatory gates before any money moves. |
 | **Commercial activation readiness (13-3 posting / production)** | **NOT READY — BLOCKED.** FIN-TRUST-001/002/003, production RLS, SEC-DEP-001, financial-permission governance and the 13-3 posting matrix must be resolved first (§5). |
-| **13-3B financial permission governance (OSF-GOV-001)** | **IMPLEMENTED + VERIFIED + MERGED (§4B; PR #43, `main` `7962fcd`, PR and post-merge CI green); NOT deployed.** Governed assignments + maker-checker (ADR-0024) are the only path to a `billing.*` key. No real-user assignment; production posting catalogue empty. Commercial activation and Commercial Beta stay **NOT READY**: TB-RR-1 (mandatory, design PROPOSED), 13-3C, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001, UI-GOV-001 and the owner values in §5 remain open. |
+| **TB-RR-1 process isolation (ADR-0025)** | **SATISFIED for single-runtime-process compromise — IMPLEMENTED + VERIFIED on branch (§4C); NOT deployed.** A general-API compromise no longer yields authn / finance credentials, MFA keys, TOTP ciphertext or financial execution without a real user's live TOTP. Not claimed against host administrators, two compromised identities or a trusted service inside its own authority (RR-2, RR-3, RR-TXSIG-001 open). |
+| **13-3B financial permission governance (OSF-GOV-001)** | **IMPLEMENTED + VERIFIED + MERGED (§4B; PR #43, `main` `7962fcd`, PR and post-merge CI green); NOT deployed.** Governed assignments + maker-checker (ADR-0024) are the only path to a `billing.*` key. No real-user assignment; production posting catalogue empty. Commercial activation and Commercial Beta stay **NOT READY**: TB-RR-1 (since satisfied on branch, §4C), 13-3C, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001, UI-GOV-001 and the owner values in §5 remain open. |
 | **13-3A trust boundary (FIN-TRUST-001/002/003)** | **REMEDIATED for credential compromise (B2–B4); NOT for application-process compromise (B5, RR-1).** The production catalogue is empty and no posting can be authorized (TB-R11). Commercial activation stays **NOT READY**: maker-checker (13-3B), counterparty treatment (13-3C), TB-RR-1 decision, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the owner decisions in §5 remain open. |
 
 ## 2. Requirements-to-evidence acceptance matrix
@@ -157,7 +162,7 @@ recovery-code login, step-up issuance (TOTP only), lifecycle and provisioning ov
 role administration and the P1 role-escalation fix — covered by the guarded E2E run (§6, 13-3A row).
 RLS is **not** claimed to fix any of the three findings (SEC-RLS-001 stays open).
 
-## 4B. Phase 13-3B governance (ADR-0024; implemented on branch — evidence PENDING)
+## 4B. Phase 13-3B governance (ADR-0024; merged via PR #43 — gate evidence EXECUTED, §6)
 
 **Scope.** Owner-authorized Phase 13-3B ("financial permission governance and maker-checker"), worktree
 `D:\Claude Dev\portal.telvyn-13-3b`, branch `feat/phase-13-3b-financial-governance` from `main` `5f7f10e`.
@@ -202,13 +207,66 @@ of a live, MFA-enabled member of an ACTIVE tenant.
 | GOV-19 | Governance web UI | DA (deviation) | **UI-GOV-001** — deferred, API-first precedent S5–S8; deviation from the constitution's "API and UI screens" definition of done (§5) |
 | GOV-20 | Full regression: migration replay, all drift blocks, privilege checks, API unit, full guarded E2E, web, typecheck / lint / build, CI | IP | §6 13-3B line: EXECUTED (verify-clean 2026-11-30; §6) |
 
-**Residual risks (owner-visible, ADR-0024 Consequences).** RR-1 / **TB-RR-1 unchanged** — one API process
-still holds all three credentials and the MFA key; process isolation is designed in
-`docs/design/TB-RR-1-process-isolation.md` (**PROPOSED, not implemented**) and is **mandatory before
-commercial activation** and before any real assignment (G9). **RR-2 now includes governance**: a
+**Residual risks (owner-visible, ADR-0024 Consequences).** RR-1 / TB-RR-1 *at 13-3B merge*: one API
+process held all three credentials and the MFA key; process isolation was mandatory before commercial
+activation and before any real assignment (G9). **Superseded 2026-12-01:** TB-RR-1 implemented and
+verified on branch (ADR-0025, §4C). **RR-2 now includes governance**: a
 compromised `telvyn_finance` holding a governor's live 300 s grant could act as that governor, but
 completing an assignment needs two different governors' live grants for two purposes at once. RR-3, RR-4
 (non-financial) and RR-5 (SEC-RLS-001) are unchanged. RLS is not claimed to fix any of them.
+
+## 4C. TB-RR-1 process isolation (ADR-0025; implemented + verified on branch, not deployed)
+
+**Scope.** Owner-authorized TB-RR-1 ("authentication and financial process isolation"), worktree
+`D:\Claude Dev\portal.telvyn-tb-rr-1`, branch `feat/tb-rr-1-process-isolation` from `main` `7962fcd`. The
+general API (`telvyn_app`), the authentication service (`telvyn_authn`, `MFA_ENCRYPTION_KEY`, attestation
+signing key) and the financial service (`telvyn_finance`, public keys only) are separate processes with
+separately injected secrets (ADR-0025 I1–I13). No real-user financial permission, no commercial posting, no
+deployment.
+
+| ID | Control | Evidence |
+|---|---|---|
+| TB-1 | Each process refuses to boot with a missing secret, `<NAME>` + `<NAME>_FILE` together, another process's secret, or a non-runtime credential (`MIGRATOR_DATABASE_URL`, `E2E_FIXTURE_DATABASE_URL`); errors name the variable only | Config unit (EXECUTED); `process-isolation.e2e` boot-refusal cases against spawned processes (EXECUTED) |
+| TB-2 | The general API holds no authn / finance DB credential, no TOTP key, no signing key for step-up evidence | Per-process schemas + foreign-secret lists (SOURCE-INSPECTED, unit EXECUTED); compose secret matrix rendered with `docker compose config` (EXECUTED) |
+| TB-3 | The general API cannot read TOTP material (`User.mfaSecretEnc`, `mfaLastTotpStep`) — found during implementation: legacy ciphertext was decryptable with the API's `APP_ENCRYPTION_KEY` | Migrations `20261201090200` (no SELECT) + `20261201090300` (no UPDATE of any MFA column — closes the AZ010 equality oracle found by the independent review) with fail-closed assertions; drift `GENERAL_RUNTIME_TOTP_ISOLATION_DRIFT_OK`; privilege probes (`SELECT` column, `SELECT *`, `WHERE`, `RETURNING`, `UPDATE` of each MFA column) → 42501; `financial-trust-boundary.e2e` (EXECUTED) |
+| TB-4 | Internal calls: Ed25519 caller assertion bound to issuer, audience, operation and body SHA-256; single-use jti; ≤ 30 s; 16 KiB cap; strict schemas; no header-supplied actor / tenant / MFA / permission trusted; no generic SQL / signing / execution endpoint | Caller-assertion unit (forged key, altered signature, payload swap, wrong issuer / audience / operation, one-byte body change, expiry / future, > 30 s, replayed jti, full replay cache → 503, oversize, unknown fields, non-EdDSA alg) (EXECUTED); `process-isolation.e2e` against spawned processes (missing assertion, foreign key, wrong audience or operation, replay, oversize 413) (EXECUTED) |
+| TB-5 | Step-up evidence is operation-bound: authn signs `{sub, sid, tid, pur, od, gid, exp}`; finance recomputes the digest of the request it is about to execute and consumes the matching grant; recovery codes excluded | `StepUpGrant.operationDigest` (migration `20261201090000`, drift `PROCESS_ISOLATION_DRIFT_OK`); FIN-TRUST + lifecycle / provisioning / governance E2E with attestations (EXECUTED) |
+| TB-6 | Finance cannot manufacture MFA evidence or grant itself authority | `telvyn_finance` has no grant-issue path and no attestation key; governance definers still need two distinct governors' consumed grants (`financial-permission-governance.e2e`, EXECUTED) |
+| TB-7 | Failure behaviour fails closed and sanitized: timeout / transport / 502–504 → 503 + `Retry-After: 5`; upstream 500 → generic 500 (audit-atomicity contract); per-callee timeouts authn 5 s / finance 15 s (finance's lock-retry budget fits) | Internal-client unit; billing-account lifecycle busy case (503, 4 attempts) and audit-atomicity E2E (EXECUTED) |
+| TB-8 | Approval-versus-revocation race of the governance ACTOR resolved by database coordination | Migration `20261201090100` (`fin_gov_actor_check`: user → membership → tenant advisory locks + `FOR SHARE` on the actor's assignment, VOLATILE); RACE-1..RACE-4 prove the wait with `pg_blocking_pids` naming the other backend, in both orders, for suspension and for revocation (EXECUTED) — not concluded from inspection or drift alone. Lock order (`20261201090300`): the actor's platform-tenant key first, so two governors approving each other cannot deadlock; RACE-5 shows the waiter holds no advisory lock (EXECUTED) |
+| TB-9 | Retries never duplicate assignments or audit records | RETRY-1: idempotent create replays without a new request / event; a repeated approval gives FG015 with no extra assignment or event (EXECUTED); assignment uniqueness + append-only events (13-3B) |
+| TB-10 | Audit-after-commit is explicit: financial / governance audit rows are written in the SAME transaction as the change (deferred FG090 / LG041 atomicity); only denied-attempt telemetry is best-effort after the fact and is labelled as such | ADR-0025 I13; audit-atomicity E2E (EXECUTED) |
+| TB-11 | Runtime isolation: non-root, read-only root FS, `cap_drop: ALL`, no-new-privileges, no Docker socket, separate DB networks per service, authn and finance share no network, health checks, graceful shutdown | `docker-compose.isolation.yml` rendered (EXECUTED); image build + non-root / read-only probe — see §6 TB-RR-1 line |
+| TB-12 | Rotation procedure, host-admin trust boundary, connection budget (OPS-POOL-001) | DEVOPS.md "Process isolation topology" (documented; production sizing deliberately not set) |
+| TB-13 | Independent security review (two read-only reviewers: internal protocol; DB grants / config / containers) | Fixed: byte-exact operation digest (NFC normalization let one Unicode form's attestation match another), actor lock order, per-column `User` UPDATE, `TELVYN_ENV_FILE` re-check after load, root-owned image code. Refuted with evidence: "MFA re-binding keeps financial authority" (`fin_gov_user_revoke_trg` `MFA_DISABLED`, tested). Accepted and documented in ADR-0025 I11: transaction-binding (RR-TXSIG-001, incl. login-code redirection), relayed code → MFA disable (non-financial), per-process jti / limiter state, egress policy, governance reads by asserted actor |
+
+**Residual risks (ADR-0025 I11 — single-component compromise only).** TB-RR-1 removes the *automatic*
+exposure named in the authorization: a general-API compromise no longer yields authentication credentials,
+MFA keys, financial credentials, TOTP ciphertext or unrestricted financial execution. It does **not** protect
+against the host / orchestrator / secret-store administrator, against two compromised identities, or against
+a compromised trusted service acting inside its own authority:
+- **RR-2 (finance service)** — OPEN, reduced: can consume a real operator's live grant (300 s) for another
+  operation of the same purpose and actor and choose audit rows; cannot mint grants or attestations.
+- **RR-3 (authn service / credential)** — OPEN, reduced: the DB credential alone yields no attestation; the
+  authn service itself defeats the MFA factor (it holds the TOTP key).
+- **RR-4 (general runtime)** — OPEN, non-financial: sessions, non-financial impersonation, re-activation
+  (restores no financial authority).
+- **RR-5 (cross-tenant reads)** — OPEN: four `FinancialPermissionAssignment` columns readable across tenants
+  without RLS (SEC-RLS-001).
+- **RR-TXSIG-001 (new)** — a UI / API relaying a genuine TOTP can spend that user's ONE step-up on an
+  operation of the attacker's choice within the user's authority (TOTP has no transaction signing).
+- Per-process state: the TOTP failure limiter and the jti replay cache are per process; multi-replica
+  deployment needs a shared store (production prerequisite).
+- A compromised general API that captures one live TOTP or recovery code can have authn disable that
+  user's MFA (the API owns the password check). This yields no financial authority — disabling MFA
+  permanently revokes every assignment — but is a non-financial takeover (RR-4).
+- Egress from `authn` / `finance` is not restricted in the local topology (production prerequisite).
+
+**TB-RR-1 verdict: SATISFIED for single-runtime-process compromise (implemented + verified on branch).** It no
+longer blocks commercial activation on its own; RR-2, RR-TXSIG-001 must be re-assessed before any
+money-moving operation is catalogued (13-3C), and the production prerequisites (compiled image, mTLS /
+network policy, `pg_hba` per identity, KMS-held secrets, shared jti / limiter store, re-encryption of every
+legacy TOTP secret, per-role `CONNECTION LIMIT`) remain before deployment.
 
 ## 5. Security and production-activation register
 
@@ -217,19 +275,20 @@ completing an assignment needs two different governors' live grants for two purp
 | FIN-TRUST-001 | Direct `ledger_post` by runtime role | Critical (activation) | DB ACL / ledger | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** for B2–B4; residual RR-1 |
 | FIN-TRUST-002 | Step-up grant manufacture | High | `StepUpGrant` ACL | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)**; residual RR-2/RR-3 |
 | FIN-TRUST-003 | Runtime-writable authority tables | High | authz tables / DEFINER trust | 13-3A | §4 criteria | **REMEDIATED (13-3A, §4A)** fail-closed; residual RR-4; governance = 13-3B |
-| TB-RR-1 | One API process holds all three credentials + the MFA key (ADR-0023 RR-1) | High (activation) | architecture | Before commercial activation | Owner decision: separate auth/finance processes with separately held credentials (and KMS/HSM for the TOTP key), or explicit risk acceptance. *13-3B (2026-11-30):* design `docs/design/TB-RR-1-process-isolation.md` **PROPOSED, not implemented**; ADR-0024 G9 makes it **mandatory** before commercial activation and before any real-user assignment | **OPEN — blocks** commercial activation |
-| RR-2 | `telvyn_finance` can consume a genuine operator grant within its 300 s life and write audit rows of its choosing; **since 13-3B also governance actions** (completing an assignment needs two governors' live grants) | Medium | DB identity | TB-RR-1 | Reduced (not removed) by TB-RR-1 P3/P4; external append-only audit sink | **OPEN** |
-| RR-3 | `telvyn_authn` can mint grants / change MFA state for any user (TOTP verified in the application) | Medium | DB identity | TB-RR-1 | Reduced to the authn-svc boundary by TB-RR-1 (KMS-held TOTP key) | **OPEN** |
+| TB-RR-1 | One API process holds all three credentials + the MFA key (ADR-0023 RR-1) | High (activation) | architecture | Before commercial activation | Separate auth / finance processes with separately held credentials. *13-3B:* design PROPOSED; ADR-0024 G9 mandatory. *2026-12-01:* ADR-0025 implemented — three processes, caller assertions, operation-bound attestation, TOTP read isolation (§4C) | **SATISFIED on branch (§4C)** for single-process compromise; production prerequisites (mTLS, `pg_hba`, KMS, shared jti / limiter store, legacy TOTP re-encryption) before deployment |
+| RR-2 | `telvyn_finance` can consume a genuine operator grant within its 300 s life and write audit rows of its choosing; **since 13-3B also governance actions** (completing an assignment needs two governors' live grants) | Medium | finance service | TB-RR-1 / 13-3C | *2026-12-01:* reduced by ADR-0025 — the grant must match the attested operation's purpose and actor, finance cannot mint grants or attestations; external append-only audit sink still open | **OPEN (reduced)** — re-assess before the first money-moving operation |
+| RR-3 | `telvyn_authn` can mint grants / change MFA state for any user (TOTP verified in the application) | Medium | authn service | TB-RR-1 | *2026-12-01:* the DB credential alone yields no attestation (signing key outside the DB); the authn SERVICE still holds the TOTP key — KMS / HSM-held key before production | **OPEN (reduced to the authn-service boundary)** |
 | RR-4 | `telvyn_app` can impersonate users for non-financial purposes and re-activate suspended memberships / users (financial impact removed by ADR-0024 auto-revocation) | Medium | DB identity | Unscheduled | Non-financial session / credential writes moved out of the general runtime | **OPEN** (non-financial) |
+| RR-TXSIG-001 | A UI / API relaying a genuine TOTP can spend that user's one step-up on an operation of the attacker's choice (TOTP carries no transaction binding) | Medium | step-up | Before money-moving operations | Transaction signing / out-of-band confirmation of the operation details, or owner risk acceptance | **OPEN** (ADR-0025 I11) |
 | PLATFORM-POST-001 | Platform-owned / actor-less postings cannot be authorized (authorization requires tenant, account, actor) | Info (fail-closed) | ledger | 13-3C | Approved counterparty treatment + catalogue row | Blocks the first posting operation |
 | OSF-GOV-001 | No governed assignment/delegation of financial keys (provision, suspend, close, 3 read keys) | High (operational) | RBAC | 13-3B | Maker-checker, step-up, audited assignment; no self-assignment; holding ≠ delegating; a DEFINER path owned by a dedicated NOLOGIN role recognised by the TB-R3 guards | **REMEDIATED by 13-3B (ADR-0024)** — gate evidence EXECUTED (§4B/§6); PR #43 and post-merge CI green (§6); not deployed |
 | UI-GOV-001 | No web UI for financial permission governance (API only) | Medium (constitution deviation) | web | Before commercial activation | Governance screens (request, review with details hash, decide, revoke, history) on the design system, accessible, E2E-tested | **OPEN** — deviation from the "API and UI screens" definition of done, recorded in ADR-0024 |
 | X-R06 / M-R07 | Audit cannot verify a supplied `ledgerTransactionId` | Medium | audit writer | First 13-3 posting op | Ledger tx id taken from the same-tx posting result only, verified in DB | Blocks that op |
 | SEC-RLS-001 | Production RLS (ADR-0005) | High | DB | Before production | Policies on tenant tables; tested | **Blocks production** |
 | SEC-DEP-001 | 44 advisories (4 critical, 18 high) | High | dependencies | Before Commercial Beta | No exploitable critical/high in production deps | **Blocks Beta** |
-| QA-LEASE-001 | E2E lease false detection (intermittent) | Low (reliability) | test harness | Ongoing | Root cause found; no false aborts in N runs | None (CI evidence) |
+| QA-LEASE-001 | E2E run lease lost mid-run (intermittent) | Low (reliability) | test harness | Ongoing | Root cause found; no false aborts in N runs. *2026-12-01:* one cause DEMONSTRATED and fixed (Prisma `max_idle_connection_lifetime` retired the pinned lease connection at ~300 s — a true loss); full runs 3 and 4 uninterrupted, runs 1–2 aborted fail-closed with "heartbeat stalled" (cause not demonstrated; stall diagnostics added). Lease protection unchanged | **OPEN (narrowed)** — None (CI evidence) |
 | OPS-READ-001 | No per-caller rate limit on financial reads | Medium | API | Before activation | Per-actor limit, 429, tested | Blocks activation |
-| OPS-POOL-001 | Connection-pool sizing unreviewed | Medium | infra | Before production | Sized pool + load test | Blocks production |
+| OPS-POOL-001 | Connection-pool sizing unreviewed | Medium | infra | Before production | Sized pool + load test. *2026-12-01:* every pool bounded (api 10/5, authn 4/5, finance 6/5; 503 on exhaustion); budget formula in DEVOPS (29 ≤ 100 with defaults); no production sizing without measured workload; per-role `CONNECTION LIMIT` a prerequisite | **OPEN** — blocks production |
 | OPS-READ-002 | Overload tested only locally (150+75 → 503, 0×500) | Low | API | Before production | Load test in staging | Production |
 | LIFECYCLE-POLICY-001 | Transition-specific reason codes | Low | S6 contract | Before commercial lifecycle use | Owner-ratified edge mapping | Commercial lifecycle |
 | CLOSE-OBL-001 | Closure obligations (reservations, open invoices) | Medium | S6 closure | 13-3 / 13-7 | Checked under lock | Closure of funded accounts |
@@ -261,6 +320,21 @@ authz 15; workspace typecheck, lint and production build; web 39 files / 257 tes
 
 13-3B evidence (`verify-clean` + CI): migrations `20261130210000` + `20261130210100` applied after
 `trust-roles-bootstrap.sql` creates `telvyn_fin_gov`. EXECUTED (verify-clean rebuilt from empty with owner approval, 2026-11-30): 31/31 migrations applied after `trust-roles-bootstrap.sql`, none failed or rolled back; checksums 31/31 byte-exact (no tracked migration modified); 11/11 drift blocks incl. `FIN_GOV_DRIFT_OK` (G-R1..G-R9); `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK`; API unit 56 files / 769 tests; full guarded E2E (run alone): 4 sequential guarded batches (each with its own run lease and Gate A/B, 31 migrations) covering all 42 files: 39 files passed / 3 skipped, 522 tests passed / 3 skipped — single-process full runs aborted fail-closed on run-lease loss (QA-LEASE-001: the pinned lease connection is transparently re-established after a local TCP reset; guard not weakened); governance suite 39/39 (incl. security-review cases SR-M1, SR-M3a, SR-M3b, SR-L1); web 39 files / 257 tests; typecheck, lint, `prisma validate`, production build green; gitleaks 0 findings (53 changed files). An earlier pre-hardening run (30 migrations) lost its run lease while build/unit ran concurrently and aborted fail-closed (QA-LEASE-001; lease not weakened). CI (PR run, post-merge run) — EXECUTED — PR #43 (commit `cd55f2a`): required job 142059516235 + advisory dependency audit 142059515588 green; merged to `main` as `7962fcd`; post-merge required job 142064473134 + audit 142064472345 green.
+
+TB-RR-1 evidence (EXECUTED 2026-12-01, worktree `portal.telvyn-tb-rr-1`; local counts are not CI evidence):
+migrations `20261201090000` / `090100` / `090200` / `090300`; clean replay from empty on new scratch databases
+(`telvyn_trust_scratch_3` 33, `_4` 34, `_6` 35; `_5` = a failed first attempt of `090300` — malformed assertion
+array, fixed before any other database applied it; never reused); verify-clean additively 31 → 35; checksums 35/35
+byte-exact (four 13-3B files restored from a CRLF checkout to their LF bytes on disk, no content change); 14/14
+drift blocks; `PRIV_CHECK_OK` + `PRIV_CHECK_GOVERNANCE_OK` + `PRIV_CHECK_PROCESS_ISOLATION_OK`; API unit 62 files /
+831 tests; web 39 / 257; typecheck, lint, `prisma validate`, API and web production builds; generated contract in
+sync; `docker compose config` of the isolation topology; image built — runs as `node` (uid 1000), code and
+dependencies root-owned and unwritable, read-only root filesystem honoured, no Docker socket, authn boot refused
+without its secrets (variable named, no value). Focused E2E after the review fixes: 5 files / 111 tests. Full
+guarded E2E (each a single run with its own lease): run 1 and run 2 aborted fail-closed ("heartbeat stalled"; one
+with a 30 s governance HTTP-surface timeout); run 3 uninterrupted 43 files (40 passed / 3 skipped), 548 tests (545
+passed / 3 skipped); run 4 on the final code uninterrupted 43 files (40 passed / 3 skipped), 550 tests (547 passed
+/ 3 skipped). Skips by design (live-engine and lease-drill suites). PR CI and post-merge CI: recorded on the PR.
 
 ## 7. Phase 13-3 plan (PROPOSED — not implemented, needs owner authorization)
 

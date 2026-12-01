@@ -38,6 +38,7 @@ import {
   LEASE_TRY_SQL,
   LEASE_UNLOCK_SQL,
   acquireRunLease,
+  pinnedSessionUrl,
   type LeaseDriver,
 } from "./e2e-run-lease";
 
@@ -114,10 +115,10 @@ export default async function setup(project: TestProject): Promise<() => Promise
   // is added here, which does not change the target.
   // N2: the session is named so it can be identified (and, in the disposable
   // local-verify drill only, terminated). Only pool size + name are added.
-  const leaseUrl = new URL(process.env.E2E_FIXTURE_DATABASE_URL as string);
-  leaseUrl.searchParams.set("connection_limit", "1");
-  leaseUrl.searchParams.set("application_name", LEASE_APPLICATION_NAME);
-  const leaseDb = new PrismaClient({ datasources: { db: { url: leaseUrl.toString() } } });
+  // QA-LEASE-001: the pool must never recycle this session (see pinnedSessionUrl).
+  const leaseDb = new PrismaClient({
+    datasources: { db: { url: pinnedSessionUrl(process.env.E2E_FIXTURE_DATABASE_URL as string, LEASE_APPLICATION_NAME) } },
+  });
   const one = async (sql: string, col: string): Promise<boolean> =>
     Boolean((await leaseDb.$queryRawUnsafe<Record<string, boolean>[]>(sql))[0]?.[col]);
   const driver: LeaseDriver = {

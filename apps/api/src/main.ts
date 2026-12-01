@@ -1,5 +1,4 @@
 import "reflect-metadata";
-import "dotenv/config"; // load apps/api/.env into process.env before env validation
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import type { Request, Response, NextFunction } from "express";
@@ -7,12 +6,48 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
 import { loadEnv } from "./config/env";
+import { isInProcessTestTopology, parseApiInternalConfig, type ApiInternalConfig } from "./config/api-env";
+import { loadServiceEnvFile } from "./config/env-file";
+import { startInProcessServices } from "./config/inprocess-services";
 import { ProblemFilter } from "./common/problem.filter";
 
+/**
+ * Build the general API. Production / development: the internal-link config
+ * comes from the environment (AUTHN_SERVICE_URL, FINANCE_SERVICE_URL,
+ * API_CALLER_SIGNING_KEY[_FILE]). E2E harness (NODE_ENV=test AND
+ * TELVYN_INPROCESS_SERVICES=1 only): authn and finance are started in-process
+ * with their own configs and runtime-generated keys, and are closed with the app.
+ */
 export async function createApp(): Promise<NestExpressApplication> {
   const env = loadEnv();
   const isProd = env.NODE_ENV === "production";
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ["error", "warn", "log"] });
+  let internal: ApiInternalConfig;
+  let closeServices: (() => Promise<void>) | null = null;
+  if (isInProcessTestTopology(process.env)) {
+    const services = await startInProcessServices(process.env);
+    internal = services.internal;
+    closeServices = services.close;
+  } else {
+    internal = parseApiInternalConfig(process.env);
+  }
+  let app: NestExpressApplication;
+  try {
+    app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(internal), { logger: ["error", "warn", "log"] });
+  } catch (e) {
+    if (closeServices) await closeServices();
+    throw e;
+  }
+  if (closeServices) {
+    const stopServices = closeServices;
+    const closeApp = app.close.bind(app);
+    app.close = async () => {
+      try {
+        await closeApp();
+      } finally {
+        await stopServices();
+      }
+    };
+  }
 
   app.disable("x-powered-by");
 
@@ -61,12 +96,18 @@ export async function createApp(): Promise<NestExpressApplication> {
 }
 
 async function bootstrap(): Promise<void> {
+  // ADR-0025 I2: no implicit .env autoload; TELVYN_ENV_FILE is an explicit opt-in (refused in production).
+  loadServiceEnvFile();
   const env = loadEnv();
   const app = await createApp();
+  app.enableShutdownHooks();
   await app.listen(env.API_PORT);
   console.log(`telvyn-api listening on :${env.API_PORT}`);
 }
 
 if (require.main === module) {
-  void bootstrap();
+  bootstrap().catch((e: unknown) => {
+    console.error(`telvyn-api failed to start: ${e instanceof Error ? e.message : "unknown error"}`);
+    process.exit(1);
+  });
 }
