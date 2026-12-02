@@ -249,8 +249,47 @@ OPS-READ-001/-002, OPS-POOL-001 (three pools), LIFECYCLE-POLICY-001, CLOSE-OBL-0
 ENV-CHK-001, M-R02. Owner values open: dual-control thresholds, assignment re-certification, governance-event
 retention, production holders of `billing.governance.revoke`, refund/forfeit at closure, export rules.
 
-**Phase 13-3C-V — prepaid funding verification and completion (2026-12-02) — CURRENT PHASE: IMPLEMENTED +
-VERIFIED on branch, NOT deployed, NOT commercially active.** Owner authorization "13-3C-V" (AUTO-001).
+**Phase 13-3D — financial balances, transaction history and on-demand statements (2026-12-02, ADR-0027
+Accepted) — CURRENT PHASE: IMPLEMENTED + VERIFIED on branch, NOT deployed, NOT commercially active.** Owner
+authorization "Phase 13-3D" (AUTO-001). Worktree `D:\Claude Dev\portal.telvyn-13-3d`, branch
+`feat/phase-13-3d-financial-statements` from `main` `4eecc99` (13-3C-V merged via PR #47; PR CI 143024281130 +
+audit 143024280587, post-merge CI 143031431211 + audit 143031430739, all green).
+
+- **Read-only and ledger-derived.** No projection, wallet table, cache or new index. Balances are
+  `Σ LedgerLeg` per `customer_funds` account and are computed on read.
+- **Migrations:**
+  - 38 `20261203090000_financial_balances_statements`: policy `billing.balance.read` plus five SECURITY
+    DEFINER read functions;
+  - 39 `20261203100000_financial_history_cursor_resolution`: history cursor resolved once; platform entry
+    counts per transaction.
+- **Drift and privilege:** drift block `BALANCE_READ_DRIFT_OK` (17 blocks); the privilege check covers the
+  five functions.
+- **API:** `/v1/billing-balances`, `/v1/billing-accounts/{id}/balance|ledger-entries|ledger-entries/{tx}|statement`,
+  the same under `/v1/platform/…`, and `/v1/platform/ledger-balances`.
+- **Balance fields:** raw, normal-side and funded balances are exact micros strings. `availableToSpend`,
+  `reserved` and `outstandingExposure` are `not_supported`; tenant-scope pending funding is `not_available`.
+- **Web:** the Billing page is gated on `billing.balance.read`. It has an overview, history with filters,
+  keyset paging and an entry detail, an on-demand statement and a platform ledger panel. It is read-only.
+- **Evidence (EXECUTED):**
+  - E2E `financial-balances` A1–A6 / S1–S10, including the USD 2,500.00 example;
+  - query plans at 1 / 2,000 / 20,000 transactions: a cursor regression was found and fixed (≈ 0.9 s →
+    53–82 ms);
+  - independent security review: no critical / high / medium findings; L2, L3, I1, I2 and I4 fixed.
+  Details are in acceptance §4F.
+- **Regression:** replays `telvyn_trust_scratch_16` / `_17` 39 migrations, drift 17/17, privilege OK; verify-clean 39 / 0 failed, checksums 38 + 39 equal the LF files; full guarded E2E on the final code 46 files (43 / 3 skipped), 609 tests (606 passed / 3 skipped), 462 s, no lease loss; API unit 67 / 909; web 41 / 270; typecheck, lint, `prisma validate`, both builds, gitleaks clean.
+- **Open:**
+  - new: UX-006 for these screens (in-browser responsive / theme / axe checks not run), balance
+    checkpoints before Phase 14, refused-platform-read audit (L1), and a rate limit for authenticated
+    financial reads;
+  - unchanged from 13-3C-V: TXSIG-DELIVERY-001, FUND-RECON-001, FUND-REV-001, FUND-REFUND-001, UI-FUND-001,
+    UI-GOV-001, RR-2-AUD-META, EMAIL-VERIFY-001, GOV-DL-001, FUND-ID-001, RR-3..RR-5, GOV-RATE-001,
+    SEC-RLS-001, SEC-DEP-001, OPS-READ-001/-002, OPS-POOL-001, LIFECYCLE-POLICY-001, CLOSE-OBL-001,
+    QA-LEASE-001, CI-NODE20, ENV-CHK-001, M-R02, and the ADR-0025 production prerequisites.
+- **Next (owner-gated):** 13-3E bank reconciliation (FUND-RECON-001), which is not started. **Commercial
+  Beta NOT READY.**
+
+**Phase 13-3C-V — prepaid funding verification and completion (2026-12-02) — PREVIOUS PHASE: MERGED (PR #47,
+`main` `4eecc99`), NOT deployed, NOT commercially active.** Owner authorization "13-3C-V" (AUTO-001).
 Worktree `D:\Claude Dev\portal.telvyn-13-3c-v`, branch `feat/phase-13-3c-v-funding-verification` from
 `main` `1e7f1f5` (13-3C merged via PR #46; PR CI 142943462223 + audit 142943462972, post-merge CI
 142954306929 + audit 142954307610, all green).
@@ -284,10 +323,10 @@ Worktree `D:\Claude Dev\portal.telvyn-13-3c-v`, branch `feat/phase-13-3c-v-fundi
   CLOSE-OBL-001, QA-LEASE-001, CI-NODE20, ENV-CHK-001, M-R02 and the ADR-0025 production prerequisites.
 - **Closed:** VC-REBUILD-001, FUND-DL-001 (funding cross-approval deadlock), RR-2-AUD (orphan / duplicate
   ALLOWED rows).
-- **Next (owner-gated):** the sequence in ROADMAP "Remaining funding scope". 13-3D not started.
+- **Next (owner-gated):** the sequence in ROADMAP "Remaining funding scope". (13-3D followed.)
   **Commercial Beta NOT READY.**
 
-**Phase 13-3C — prepaid manual funding (2026-12-02, ADR-0026 Accepted) — PREVIOUS PHASE: MERGED (PR #46, `main`
+**Phase 13-3C — prepaid manual funding (2026-12-02, ADR-0026 Accepted) — EARLIER PHASE: MERGED (PR #46, `main`
 `1e7f1f5`), NOT deployed, NOT commercially active.** Owner-authorized (13-3C authorization, AUTO-001; approved
 policy: `prepaid.funding.manual`, verified bank transfer, PREPAID only, maker-checker for every amount,
 independent transaction-bound authorization, no self-approval, refund-not-forfeit, debit platform
@@ -1346,3 +1385,4 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-12-01 | **TB-RR-1 — process isolation IMPLEMENTED + VERIFIED + MERGED** (ADR-0025 Accepted). Worktree `D:\Claude Dev\portal.telvyn-tb-rr-1`, branch `feat/tb-rr-1-process-isolation` from `7962fcd`. Three processes (api / authn / finance), caller assertions, operation-bound step-up attestation, migrations `20261201090000` / `090100` (governance actor serialization) / `090200` (general-runtime TOTP read isolation) / `090300` (security-review fixes: lock order, per-column `User` UPDATE), hardened isolation compose + Dockerfile + secrets script. EXECUTED: replay 35/35, checksums 35/35, 14/14 drift, privilege OK, API unit 62/831, web 39/257, builds, image probe, full guarded E2E single run 547 passed / 3 skipped (runs 1–2 aborted fail-closed — QA-LEASE-001 open), process-isolation 11/11, governance 45/45 incl. RACE-1..5. Acceptance §4C. Merged via PR #44 (`main` `2c243b4`; PR CI 142650652779 + post-merge CI 142678677918 green). Not deployed. |
 | 2026-12-02 | **Phase 13-3C — prepaid manual funding IMPLEMENTED** (ADR-0026 Accepted). Worktree `D:\Claude Dev\portal.telvyn-13-3c`, branch `feat/phase-13-3c-prepaid-funding` from `8ec3621`. Migration `20261201120000_prepaid_manual_funding` (36): RR-2 + RR-TXSIG-001 closed for money movement, maker-checker `prepaid.funding.manual` (debit `cash_clearing`, credit `customer_funds`). Security review F1–F4 fixed. Scratch 12 replay 36/36, 15 drift blocks, privilege OK; API unit 884, web 257, builds green. Local E2E not run (verify-clean Gate B refuses two rolled-back attempts — VC-REBUILD-001); E2E in CI. Not deployed. |
 | 2026-12-02 | **Phase 13-3C-V — funding verification and completion IMPLEMENTED + VERIFIED.** Worktree `D:\Claude Dev\portal.telvyn-13-3c-v`, branch `feat/phase-13-3c-v-funding-verification` from `1e7f1f5`. verify-clean rebuilt (VC-REBUILD-001 closed; checksums equal git). Migration 37: delivery read grant + retention, DL-1, FA007. Authn-domain delivery worker (TXSIG-DELIVERY-001 PARTIAL, transport `disabled`). V1–V6 verification E2E incl. positive posting. PR #46 CI ids recorded. Full E2E 591 (588 / 3 skipped), unit 894, web 257, builds green; security review no critical / high. Not deployed. |
+| 2026-12-02 | **Phase 13-3D — financial balances, history and statements IMPLEMENTED + VERIFIED** (ADR-0027 Accepted). Worktree `D:\Claude Dev\portal.telvyn-13-3d`, branch `feat/phase-13-3d-financial-statements` from `4eecc99`. Migrations 38 (policy + five read definers) and 39 (cursor resolution, platform transaction counts). Governed `billing.balance.read`; web Billing screens. Query plans at 1 / 2k / 20k transactions (acceptance §4F). PR #47 CI ids recorded. Full E2E 609 (606 / 3 skipped), unit 909, web 270, builds green. Security review: no critical / high / medium. Not deployed. |

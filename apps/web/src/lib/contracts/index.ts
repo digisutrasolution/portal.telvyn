@@ -160,3 +160,27 @@ export type UpdateLcrPolicy = Schemas["UpdateLcrPolicy"];
 
 /** A single LCR route candidate input (create/replace); costMicros is integer millionths. */
 export type LcrRouteInput = Schemas["LcrRouteInput"];
+
+/** Exact money amount: integer micros + a display string truncated (never rounded) to minor digits (13-3D). */
+export type MoneyAmount = Schemas["MoneyAmount"];
+
+/** Ledger-derived balance of one billing account (GET /v1/billing-balances, /v1/billing-accounts/{id}/balance). */
+export type BillingAccountBalance = Schemas["BillingAccountBalance"];
+
+/** Keyset page of billing-account balances. */
+export type BillingBalancePage = Schemas["BillingBalancePage"];
+
+/** One ledger transaction on a billing account, with running balance. */
+export type LedgerEntry = Schemas["LedgerEntry"];
+
+/** Keyset page of ledger entries (cursor = transaction id). */
+export type LedgerEntryPage = Schemas["LedgerEntryPage"];
+
+/** One ledger transaction with its legs (tenant: own legs only; platform: all legs). */
+export type LedgerEntryDetail = Schemas["LedgerEntryDetail"];
+
+/** On-demand statement view (never stored, numbered or issued). */
+export type Statement = Schemas["Statement"];
+
+/** Platform ledger account balances + per-currency customer-fund totals (platform only). */
+export type PlatformLedgerBalances = Schemas["PlatformLedgerBalances"];

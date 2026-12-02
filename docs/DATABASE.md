@@ -847,3 +847,53 @@ Migration `20261201120000_prepaid_manual_funding` (36th; needs the migration win
   migrations + seed, 16/16 drift, privilege OK. `verify-clean` rebuilt from empty (VC-REBUILD-001 closed):
   first 36/36 checksums equal to the git blobs, then rebuilt with the final 37 — 0 failed rows, 37/37
   checksums equal to the files. Next free scratch: `_15`. Scratch databases are never reused.
+
+## Financial balances, history and statements — migration 38 (Phase 13-3D, 2026-12-02, ADR-0027; not deployed)
+
+`20261203090000_financial_balances_statements` (additive; PostgreSQL 18; preconditions: the migration
+window is open (`telvyn_ledger_fn` SET), and S8 `financial_read_authorize` and 13-3C
+`prepaid_funding_request_approve` exist):
+
+- **No table, column, index or existing row changes.** One `FinancialPermissionPolicy` row:
+  `billing.balance.read` (PLATFORM / RESELLER / CUSTOMER, `GOVERNED`). The `Permission` row comes from
+  the catalogue seed (`permission-catalog.ts`, wildcard-excluded).
+- **Five SECURITY DEFINER STABLE functions** in `billing`, owned by `telvyn_ledger_fn`. They are created
+  under `SET LOCAL ROLE` with a temporary `CREATE` on `billing` that is revoked again. They use
+  `search_path = pg_catalog, pg_temp`, have no dynamic SQL, have PUBLIC revoked and give EXECUTE to
+  `telvyn_app` only. Each one first calls `billing.financial_read_authorize(actor, actor tenant,
+  'billing.balance.read', scope, limit)`, which raises RD001 / RD003; a tenant filter on TENANT scope
+  raises RD002.
+
+  | Function | Returns |
+  |---|---|
+  | `billing_account_balances_read(actor, actor_tenant, scope, tenant, currency, billing_account, cursor, limit)` | account metadata, `customer_funds` ledger account, `raw_balance_micros` (numeric → text), transaction count, last `effectiveAt`; pending funding count / amount on PLATFORM scope only. Keyset on account id DESC |
+  | `billing_account_ledger_entries_read(actor, actor_tenant, scope, billing_account, from, to, category, order, cursor, limit)` | per transaction: category, operation, effective / recorded time, net amount on the account, running balance (window sum over the account's whole history), bank reference; funding request id on PLATFORM scope only. `found = false` sentinel for an unknown or out-of-scope account |
+  | `billing_account_statement_read(actor, actor_tenant, scope, billing_account, from, to)` | opening, debit total, credit total (magnitude), closing, entry count, `generated_at` |
+  | `billing_account_ledger_entry_read(actor, actor_tenant, scope, billing_account, transaction)` | one row per leg; TENANT scope sees only the subject account's leg |
+  | `platform_ledger_balances_read(actor, actor_tenant)` | PLATFORM only: platform ledger accounts (tenant null) with raw balances, plus per-currency `customer_funds` totals |
+
+- **Assertion block G:** every function is a STABLE SECURITY DEFINER owned by `telvyn_ledger_fn`;
+  EXECUTE is `telvyn_app` only; `telvyn_app` still cannot SELECT the ledger tables directly; the policy
+  row exists; `telvyn_ledger_fn` has no `CREATE` left on `billing`.
+- **Drift / privilege:** `scripts/db/ledger-drift-check.sql` adds the five signatures to the
+  `telvyn_app` EXECUTE allowlist and a block `BALANCE_READ_DRIFT_OK` (17 blocks). The G-R7 policy catalogue
+  includes `billing.balance.read:GOVERNED`. `scripts/db/ci-privilege-check.sql` checks that `telvyn_app`
+  can execute all five, that a forged actor gets RD001, and that `PrepaidFundingRequest` stays unreadable.
+- **Indexes:** none added. Plans use `LedgerLeg_accountId_idx` and the `LedgerTransaction` primary key;
+  measurements are in `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4F.
+- **Migration 39 `20261203100000_financial_history_cursor_resolution`** (additive, same window):
+  `CREATE OR REPLACE` of two bodies, keeping owner and ACL:
+  - `billing_account_ledger_entries_read` resolves the cursor's `effectiveAt` once into a variable (the
+    cursor must have a leg on this account and be before `p_to`, otherwise an empty page). The first
+    version used a correlated `EXISTS` over the per-transaction CTE: 0.84–1.06 s per cursor page on
+    20,000 transactions, 53–82 ms after (§4F).
+  - `platform_ledger_balances_read` counts distinct transactions in `entry_count` (it counted legs).
+  The migration asserts both; the drift block pins them.
+- **Evidence (EXECUTED):**
+  - replays from empty: `telvyn_trust_scratch_15` (38), `_16` (first version of 39), `_17` (final):
+    39 migrations + seed, drift 17/17, privilege OK;
+  - `_15` then carried the synthetic volume for §4F (its drift correctly fails G-R7 on the two synthetic
+    FIXTURE assignments; it is not used as evidence for drift);
+  - `verify-clean`: 38 and 39 applied additively (39 / 0 failed), checksums equal to the LF files, drift
+    17/17, privilege OK.
+  Next free scratch: `_18`.

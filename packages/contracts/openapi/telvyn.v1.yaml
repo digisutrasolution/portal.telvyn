@@ -2180,6 +2180,244 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "500": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing-balances:
+    get:
+      tags: [billing]
+      summary: Balances of the caller's own billing accounts
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404. Pending funding is not available on this path; available-to-spend, reserved and exposure are not_supported.
+      operationId: listOwnBillingBalances
+      parameters:
+        - { name: currency, in: query, required: false, schema: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor (a billing account id) from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingBalancePage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing-accounts/{id}/balance:
+    get:
+      tags: [billing]
+      summary: Balance of one of the caller's own billing accounts
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404.
+      operationId: getOwnBillingBalance
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountBalance" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing-accounts/{id}/ledger-entries:
+    get:
+      tags: [billing]
+      summary: Transaction history of one of the caller's own billing accounts
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404. Running balance covers the whole history, independent of the category filter.
+      operationId: listOwnLedgerEntries
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date }, description: "First UTC calendar day (inclusive). Not in the future." }
+        - { name: to, in: query, required: true, schema: { type: string, format: date }, description: "Last UTC calendar day (inclusive). Period = [from 00:00Z, to + 1 day 00:00Z), at most 366 days." }
+        - { name: category, in: query, required: false, schema: { type: string, enum: [FUNDING, OTHER] } }
+        - { name: order, in: query, required: false, schema: { type: string, enum: [asc, desc], default: desc }, description: "By (effectiveAt, transactionId)." }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor (a transaction id) from a prior page. Confers no authority: the scope is re-applied on every page." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerEntryPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing-accounts/{id}/ledger-entries/{transactionId}:
+    get:
+      tags: [billing]
+      summary: One transaction of one of the caller's own billing accounts
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404. Only the account's own leg(s) are returned.
+      operationId: getOwnLedgerEntry
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: transactionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerEntryDetail" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/billing-accounts/{id}/statement:
+    get:
+      tags: [billing]
+      summary: On-demand statement of one of the caller's own billing accounts
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404. An on-demand view (never stored, numbered or issued); summary and lines come from one REPEATABLE READ snapshot.
+      operationId: getOwnStatement
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date }, description: "First UTC calendar day (inclusive). Not in the future." }
+        - { name: to, in: query, required: true, schema: { type: string, format: date }, description: "Last UTC calendar day (inclusive). Period = [from 00:00Z, to + 1 day 00:00Z), at most 366 days." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Statement" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/billing-balances:
+    get:
+      tags: [billing]
+      summary: Balances of billing accounts across tenants
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited. Includes pending funding (never part of a balance).
+      operationId: listPlatformBillingBalances
+      parameters:
+        - { name: tenantId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: currency, in: query, required: false, schema: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor (a billing account id) from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingBalancePage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/billing-accounts/{id}/balance:
+    get:
+      tags: [billing]
+      summary: Balance of any billing account
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited.
+      operationId: getPlatformBillingBalance
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingAccountBalance" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/billing-accounts/{id}/ledger-entries:
+    get:
+      tags: [billing]
+      summary: Transaction history of any billing account
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited. Includes the funding request id.
+      operationId: listPlatformLedgerEntries
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date }, description: "First UTC calendar day (inclusive). Not in the future." }
+        - { name: to, in: query, required: true, schema: { type: string, format: date }, description: "Last UTC calendar day (inclusive). Period = [from 00:00Z, to + 1 day 00:00Z), at most 366 days." }
+        - { name: category, in: query, required: false, schema: { type: string, enum: [FUNDING, OTHER] } }
+        - { name: order, in: query, required: false, schema: { type: string, enum: [asc, desc], default: desc }, description: "By (effectiveAt, transactionId)." }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor (a transaction id) from a prior page. Confers no authority: the scope is re-applied on every page." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerEntryPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/billing-accounts/{id}/ledger-entries/{transactionId}:
+    get:
+      tags: [billing]
+      summary: One transaction of any billing account, with counter legs
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited.
+      operationId: getPlatformLedgerEntry
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: transactionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerEntryDetail" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/billing-accounts/{id}/statement:
+    get:
+      tags: [billing]
+      summary: On-demand statement of any billing account
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited.
+      operationId: getPlatformStatement
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date }, description: "First UTC calendar day (inclusive). Not in the future." }
+        - { name: to, in: query, required: true, schema: { type: string, format: date }, description: "Last UTC calendar day (inclusive). Period = [from 00:00Z, to + 1 day 00:00Z), at most 366 days." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Statement" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/ledger-balances:
+    get:
+      tags: [billing]
+      summary: Platform ledger account balances and per-currency customer-fund totals
+      description: >-
+        Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited. Never aggregated across currencies.
+      operationId: getPlatformLedgerBalances
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformLedgerBalances" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/platform/financial-audit-events:
     get:
       tags: [billing]
@@ -2957,6 +3195,195 @@ components:
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/BillingAccountSummary" } }
         nextCursor: { type: string, format: uuid, nullable: true }
+    MoneyAmount:
+      type: object
+      description: "Exact amount. micros = signed integer micros (decimal string). display = truncated toward zero to the currency's minor digits (never rounded); exact = false when sub-minor micros were dropped."
+      required: [micros, display, exact]
+      properties:
+        micros: { type: string, pattern: "^-?[0-9]+$" }
+        display: { type: string }
+        exact: { type: boolean }
+    NotSupported:
+      type: object
+      required: [state, reason]
+      properties:
+        state: { type: string, enum: [not_supported] }
+        reason: { type: string }
+    NotAvailable:
+      type: object
+      required: [state, reason]
+      properties:
+        state: { type: string, enum: [not_available] }
+        reason: { type: string }
+    LedgerAccountRef:
+      type: object
+      required: [id, code, normalBalance]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        normalBalance: { type: string, enum: [DEBIT, CREDIT] }
+    LedgerBalance:
+      type: object
+      required: [state, rawBalanceMicros, normalBalanceMicros, fundedBalance, entryCount, lastEffectiveAt]
+      properties:
+        state: { type: string, enum: [reported] }
+        rawBalanceMicros: { type: string, pattern: "^-?[0-9]+$", description: "Sum of committed legs exactly as stored (debit positive)." }
+        normalBalanceMicros: { type: string, pattern: "^-?[0-9]+$", description: "raw for DEBIT-normal accounts, -raw for CREDIT-normal accounts." }
+        fundedBalance: { $ref: "#/components/schemas/MoneyAmount" }
+        entryCount: { type: integer, description: "Number of ledger transactions (not legs)." }
+        lastEffectiveAt: { type: string, format: date-time, nullable: true }
+    PendingFunding:
+      type: object
+      required: [state, count, amount, includedInBalance]
+      properties:
+        state: { type: string, enum: [reported] }
+        count: { type: integer }
+        amount: { $ref: "#/components/schemas/MoneyAmount" }
+        includedInBalance: { type: boolean, enum: [false] }
+    BillingAccountBalance:
+      type: object
+      required: [billingAccountId, tenantId, accountNumber, label, currency, mode, status, ledgerAccount, balance, availableToSpend, reserved, outstandingExposure, pendingFunding, asOf]
+      properties:
+        billingAccountId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        accountNumber: { type: string }
+        label: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        mode: { type: string, enum: [PREPAID, POSTPAID] }
+        status: { type: string, enum: [ACTIVE, SUSPENDED, CLOSING, CLOSED] }
+        ledgerAccount:
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/LedgerAccountRef" }]
+        balance:
+          oneOf:
+            - { $ref: "#/components/schemas/LedgerBalance" }
+            - { $ref: "#/components/schemas/NotSupported" }
+        availableToSpend: { $ref: "#/components/schemas/NotSupported" }
+        reserved: { $ref: "#/components/schemas/NotSupported" }
+        outstandingExposure: { $ref: "#/components/schemas/NotSupported" }
+        pendingFunding:
+          oneOf:
+            - { $ref: "#/components/schemas/PendingFunding" }
+            - { $ref: "#/components/schemas/NotAvailable" }
+        asOf: { type: string, format: date-time }
+    BillingBalancePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/BillingAccountBalance" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
+    LedgerEntry:
+      type: object
+      required: [transactionId, category, operation, effectiveAt, recordedAt, currency, side, amountMicros, fundedEffect, runningBalanceMicros, runningFundedBalance, bankReference]
+      properties:
+        transactionId: { type: string, format: uuid }
+        category: { type: string, enum: [FUNDING, OTHER] }
+        operation: { type: string }
+        effectiveAt: { type: string, format: date-time }
+        recordedAt: { type: string, format: date-time }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        side: { type: string, enum: [DEBIT, CREDIT] }
+        amountMicros: { type: string, pattern: "^-?[0-9]+$", description: "Net signed leg amount on the account (debit positive)." }
+        fundedEffect: { $ref: "#/components/schemas/MoneyAmount" }
+        runningBalanceMicros: { type: string, pattern: "^-?[0-9]+$" }
+        runningFundedBalance: { $ref: "#/components/schemas/MoneyAmount" }
+        bankReference: { type: string, nullable: true }
+        fundingRequestId: { type: string, format: uuid, nullable: true, description: "Platform path only" }
+    LedgerEntryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/LedgerEntry" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
+    LedgerEntryLeg:
+      type: object
+      required: [ledgerAccountCode, ledgerAccountType, amountMicros, side, isSubjectAccount]
+      properties:
+        ledgerAccountCode: { type: string }
+        ledgerAccountType: { type: string }
+        amountMicros: { type: string, pattern: "^-?[0-9]+$" }
+        side: { type: string, enum: [DEBIT, CREDIT] }
+        isSubjectAccount: { type: boolean }
+    LedgerEntryDetail:
+      type: object
+      required: [transactionId, category, operation, effectiveAt, recordedAt, currency, side, amountMicros, fundedEffect, bankReference, valueDate, legs]
+      properties:
+        transactionId: { type: string, format: uuid }
+        category: { type: string, enum: [FUNDING, OTHER] }
+        operation: { type: string }
+        effectiveAt: { type: string, format: date-time }
+        recordedAt: { type: string, format: date-time }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        side: { type: string, enum: [DEBIT, CREDIT] }
+        amountMicros: { type: string, pattern: "^-?[0-9]+$" }
+        fundedEffect: { $ref: "#/components/schemas/MoneyAmount" }
+        bankReference: { type: string, nullable: true }
+        valueDate: { type: string, format: date, nullable: true }
+        fundingRequestId: { type: string, format: uuid, nullable: true, description: "Platform path only" }
+        legs: { type: array, items: { $ref: "#/components/schemas/LedgerEntryLeg" } }
+    StatementFigure:
+      type: object
+      required: [rawMicros, funded]
+      properties:
+        rawMicros: { type: string, pattern: "^-?[0-9]+$" }
+        funded: { $ref: "#/components/schemas/MoneyAmount" }
+    Statement:
+      type: object
+      description: "On-demand statement view (never stored, numbered or issued). opening + debits - credits = closing (raw)."
+      required: [kind, billingAccountId, tenantId, accountNumber, label, currency, ledgerAccount, period, generatedAt, opening, debits, credits, closing, entryCount, lines, linesTruncated]
+      properties:
+        kind: { type: string, enum: [ON_DEMAND] }
+        billingAccountId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        accountNumber: { type: string }
+        label: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        ledgerAccount: { $ref: "#/components/schemas/LedgerAccountRef" }
+        period:
+          type: object
+          required: [from, to, timezone, startsAt, endsBefore]
+          properties:
+            from: { type: string, format: date }
+            to: { type: string, format: date }
+            timezone: { type: string, enum: [UTC] }
+            startsAt: { type: string, format: date-time }
+            endsBefore: { type: string, format: date-time }
+        generatedAt: { type: string, format: date-time }
+        opening: { $ref: "#/components/schemas/StatementFigure" }
+        debits: { $ref: "#/components/schemas/StatementFigure" }
+        credits: { $ref: "#/components/schemas/StatementFigure" }
+        closing: { $ref: "#/components/schemas/StatementFigure" }
+        entryCount: { type: integer, description: "Number of ledger transactions (not legs)." }
+        lines: { type: array, items: { $ref: "#/components/schemas/LedgerEntry" } }
+        linesTruncated: { type: boolean }
+    PlatformLedgerAccountBalance:
+      type: object
+      required: [ledgerAccountId, code, currency, type, normalBalance, rawBalanceMicros, balance, entryCount]
+      properties:
+        ledgerAccountId: { type: string, format: uuid }
+        code: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        type: { type: string }
+        normalBalance: { type: string, enum: [DEBIT, CREDIT] }
+        rawBalanceMicros: { type: string, pattern: "^-?[0-9]+$" }
+        balance: { $ref: "#/components/schemas/MoneyAmount" }
+        entryCount: { type: integer, description: "Number of ledger transactions (not legs)." }
+    CustomerFundsTotal:
+      type: object
+      required: [currency, accountCount, entryCount, rawBalanceMicros, fundedBalance]
+      properties:
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        accountCount: { type: integer }
+        entryCount: { type: integer, description: "Number of ledger transactions (not legs)." }
+        rawBalanceMicros: { type: string, pattern: "^-?[0-9]+$" }
+        fundedBalance: { $ref: "#/components/schemas/MoneyAmount" }
+    PlatformLedgerBalances:
+      type: object
+      required: [asOf, platformAccounts, customerFundsTotals]
+      properties:
+        asOf: { type: string, format: date-time }
+        platformAccounts: { type: array, items: { $ref: "#/components/schemas/PlatformLedgerAccountBalance" } }
+        customerFundsTotals: { type: array, items: { $ref: "#/components/schemas/CustomerFundsTotal" } }
     BillingAccountTransitionRecord:
       type: object
       required: [id, fromStatus, toStatus, reasonCode, createdAt]

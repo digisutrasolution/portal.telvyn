@@ -1010,7 +1010,13 @@ BEGIN
          'billing.billing_account_read(uuid,uuid,text,uuid)',
          'billing.billing_account_ledger_accounts_read(uuid,uuid,text,uuid)',
          'billing.billing_account_transitions_read(uuid,uuid,text,uuid,uuid,integer)',
-         'billing.financial_audit_read(uuid,uuid,uuid,uuid,text,"FinancialAuditDecision",timestamp with time zone,timestamp with time zone,uuid,integer)');
+         'billing.financial_audit_read(uuid,uuid,uuid,uuid,text,"FinancialAuditDecision",timestamp with time zone,timestamp with time zone,uuid,integer)',
+         -- Phase 13-3D (ADR-0027): ledger-derived balance / history / statement reads.
+         'billing.billing_account_balances_read(uuid,uuid,text,uuid,"Currency",uuid,uuid,integer)',
+         'billing.billing_account_ledger_entries_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone,text,text,uuid,integer)',
+         'billing.billing_account_statement_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone)',
+         'billing.billing_account_ledger_entry_read(uuid,uuid,text,uuid,uuid)',
+         'billing.platform_ledger_balances_read(uuid,uuid)');
     CONTINUE WHEN r.secdef AND r.who = 'telvyn_finance' AND r.sig IN (
          'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)',
          'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)',
@@ -1443,7 +1449,7 @@ BEGIN
   SELECT string_agg("permissionKey" || ':' || "grantPath", ',' ORDER BY "permissionKey") INTO v_txt
     FROM public."FinancialPermissionPolicy";
   IF v_txt IS DISTINCT FROM 'billing.account.close:GOVERNED,billing.account.provision:GOVERNED,billing.account.read:GOVERNED,'
-                            'billing.account.suspend:GOVERNED,billing.audit.read:GOVERNED,billing.funding.manual:GOVERNED,'
+                            'billing.account.suspend:GOVERNED,billing.audit.read:GOVERNED,billing.balance.read:GOVERNED,billing.funding.manual:GOVERNED,'
                             'billing.governance.approve:OWNER_ONLY,'
                             'billing.governance.read:OWNER_ONLY,billing.governance.request:OWNER_ONLY,'
                             'billing.governance.revoke:OWNER_ONLY,billing.lifecycle.read:GOVERNED' THEN
@@ -1876,3 +1882,77 @@ END
 $$;
 
 \echo 'FUNDING_VERIFICATION_DRIFT_OK: verified-recipient read, outbox retention, approval lock order (DL-1) and ALLOWED audit change binding (FA007) verified.'
+
+-- =============================================================================
+-- FINANCIAL BALANCES AND STATEMENTS (Phase 13-3D; ADR-0027; migrations 20261203090000 + 20261203100000).
+-- Ledger-derived reads only: SECURITY DEFINER, STABLE, owner telvyn_ledger_fn, hardened,
+-- authorized through billing.balance.read, no dynamic SQL or write, EXECUTE telvyn_app
+-- only. No balance table or projection exists.
+-- =============================================================================
+DO $$
+DECLARE
+  v int; v_txt text; v_sig text;
+  v_entry text[] := ARRAY[
+    'billing.billing_account_balances_read(uuid,uuid,text,uuid,"Currency",uuid,uuid,integer)',
+    'billing.billing_account_ledger_entries_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone,text,text,uuid,integer)',
+    'billing.billing_account_statement_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone)',
+    'billing.billing_account_ledger_entry_read(uuid,uuid,text,uuid,uuid)',
+    'billing.platform_ledger_balances_read(uuid,uuid)'];
+BEGIN
+  FOREACH v_sig IN ARRAY v_entry LOOP
+    IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
+    SELECT count(*) INTO v FROM pg_proc p
+     WHERE p.oid = to_regprocedure(v_sig) AND p.prosecdef AND p.provolatile = 's'
+       AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+       AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, STABLE, owned by telvyn_ledger_fn, hardened', v_sig; END IF;
+    SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
+    IF v_txt NOT LIKE '%financial_read_authorize%''billing.balance.read''%' OR v_txt ILIKE '%EXECUTE %'
+       OR v_txt ~* '\m(INSERT|UPDATE|DELETE|TRUNCATE)\M' THEN
+      RAISE EXCEPTION 'DRIFT: % lost its billing.balance.read authorization or gained dynamic SQL / a write', v_sig;
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+      FROM pg_proc p, aclexplode(p.proacl) a
+     WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
+    IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+      RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
+    END IF;
+  END LOOP;
+  -- Platform-only surfaces stay platform-only; tenants never see funding request ids.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.platform_ledger_balances_read(uuid,uuid)'::regprocedure;
+  IF v_txt NOT LIKE '%''billing.balance.read'', ''PLATFORM''%' OR v_txt NOT LIKE '%COUNT(DISTINCT l."transactionId")%'
+     OR v_txt LIKE '%COUNT(l."id")%' THEN
+    RAISE EXCEPTION 'DRIFT: platform_ledger_balances_read lost its PLATFORM-only scope or counts legs instead of transactions';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc
+   WHERE oid = 'billing.billing_account_ledger_entries_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone,text,text,uuid,integer)'::regprocedure;
+  IF v_txt NOT LIKE '%CASE WHEN p_scope = ''PLATFORM'' THEN f."id" END%' OR v_txt NOT LIKE '%interval ''366 days''%'
+     OR v_txt NOT LIKE '%b."tenantId" = p_actor_tenant_id%'
+     OR v_txt NOT LIKE '%SELECT t."effectiveAt" INTO v_c_eff%l."accountId" = v_acct%' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_ledger_entries_read lost its scope, masking, period bound or account-bound cursor resolution (migration 20261203100000)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc
+   WHERE oid = 'billing.billing_account_balances_read(uuid,uuid,text,uuid,"Currency",uuid,uuid,integer)'::regprocedure;
+  IF v_txt NOT LIKE '%CASE WHEN p_scope = ''PLATFORM'' THEN p.cnt END%' OR v_txt NOT LIKE '%''RD002''%' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_balances_read lost its pending-funding masking or tenant-filter refusal';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc
+   WHERE oid = 'billing.billing_account_ledger_entry_read(uuid,uuid,text,uuid,uuid)'::regprocedure;
+  IF v_txt NOT LIKE '%(p_scope = ''PLATFORM'' OR l."accountId" = v_acct)%' THEN
+    RAISE EXCEPTION 'DRIFT: billing_account_ledger_entry_read exposes counter legs outside PLATFORM scope';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM "FinancialPermissionPolicy"
+                  WHERE "permissionKey" = 'billing.balance.read' AND "grantPath" = 'GOVERNED'
+                    AND "allowedTenantTypes" = ARRAY['PLATFORM', 'RESELLER', 'CUSTOMER']::"TenantType"[]) THEN
+    RAISE EXCEPTION 'DRIFT: billing.balance.read policy changed';
+  END IF;
+  IF has_table_privilege('telvyn_app', 'public."LedgerLeg"', 'SELECT')
+     OR has_table_privilege('telvyn_app', 'public."LedgerTransaction"', 'SELECT')
+     OR has_table_privilege('telvyn_app', 'public."LedgerAccount"', 'SELECT')
+     OR has_table_privilege('telvyn_app', 'public."PrepaidFundingRequest"', 'SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app must not read ledger or funding tables directly';
+  END IF;
+END
+$$;
+
+\echo 'BALANCE_READ_DRIFT_OK: balance / history / statement / entry / platform-balance read functions, scope masking, period bound, policy and ACLs verified.'

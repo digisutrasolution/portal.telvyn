@@ -836,3 +836,23 @@ blocked before any call, and an invalid certificate is reported from the server 
 stays open). On success the list reloads so the change is reflected. The Actions column
 now appears for either the health-read or the manage permission; each button is gated on
 its own. Verified: 251/251 web Vitest · `next build` clean (/infrastructure/nodes 4.4 kB).
+
+## Billing balances and statements — EXISTING (Phase 13-3D, 2026-12-02, ADR-0027; not deployed)
+
+Route `/billing` (nav gated on `billing.balance.read`). Components in `apps/web/src/components/billing/`:
+
+- `billing-view.tsx`: balances overview table (account, mode, status, funded balance, available-to-spend,
+  pending funding), currency filter, platform tenant-id filter, keyset "Load more", platform ledger panel
+  (clearing accounts, per-currency customer-fund totals) on the PLATFORM tenant only.
+- `account-activity.tsx`: UTC period form (client-side validation mirrors the API: ≤ 366 days, not
+  reversed, not future), History / Statement tabs, history table with category and order filters, running
+  balance, "Load more", entry detail dialog; statement panel with opening / funds in / funds out / closing
+  and the on-demand disclaimer ("not an issued accounting document").
+- `billing-states.tsx`: shared loading, empty, error (Retry), forbidden (names the missing key, no Retry)
+  and unavailable (503, Retry) states. Unsupported values render as **Not available yet**, never as zero.
+- Money is formatted from the API's exact strings with string-only digit grouping
+  (`lib/billing/balances-actions.ts`); the UI never does floating-point arithmetic on money.
+- Read-only surface: no funding, approval or governance controls (UI-FUND-001 / UI-GOV-001 stay open).
+- Built on the existing design-system tokens (teal brand, light / dark via `data-theme`), labelled form
+  controls and accessible dialog / tabs primitives. Evidence: unit / component tests (EXECUTED); in-browser
+  responsive, both-theme and axe checks NOT RUN (UX-006 harness still open).

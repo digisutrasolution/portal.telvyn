@@ -5,6 +5,8 @@ import { AuthzModule } from "@/authz/authz.module";
 import { BillingAccountController } from "./billing-account.controller";
 import { BillingAccountLifecycleController } from "./billing-account-lifecycle.controller";
 import { FinancialReadService } from "./financial-read.service";
+import { FinancialBalanceService } from "./financial-balance.service";
+import { PlatformFinancialBalanceController, TenantFinancialBalanceController } from "./financial-balance.controller";
 import { PlatformFinancialReadController, TenantFinancialReadController } from "./financial-read.controller";
 import { FinancialPermissionGovernanceController } from "./financial-permission-governance.controller";
 import { PrepaidFundingController } from "./prepaid-funding.controller";
@@ -20,7 +22,10 @@ import { FinanceClient } from "./finance.client";
  *   `FinanceClient` and write the returned security telemetry;
  * - `FinancialReadService` + the tenant / platform read controllers (S8):
  *   restricted metadata reads through SECURITY DEFINER read functions on
- *   telvyn_app (ADR-0022 BA-12, Amendment 7).
+ *   telvyn_app (ADR-0022 BA-12, Amendment 7);
+ * - `FinancialBalanceService` + the tenant / platform balance controllers (13-3D,
+ *   ADR-0027): ledger-derived balances, history and on-demand statements through
+ *   the same kind of read functions (governed key `billing.balance.read`).
  *
  * `LedgerPostingService`, the financial audit writers, the provisioning /
  * lifecycle / governance services and `FinancialAuthorizationService` run only
@@ -33,9 +38,11 @@ import { FinanceClient } from "./finance.client";
     BillingAccountLifecycleController,
     TenantFinancialReadController,
     PlatformFinancialReadController,
+    TenantFinancialBalanceController,
+    PlatformFinancialBalanceController,
     FinancialPermissionGovernanceController,
     PrepaidFundingController,
   ],
-  providers: [PrismaService, FinancialReadService, FinanceClient],
+  providers: [PrismaService, FinancialReadService, FinancialBalanceService, FinanceClient],
 })
 export class BillingModule {}

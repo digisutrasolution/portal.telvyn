@@ -1316,3 +1316,37 @@ Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4E; ADR-0026 F13–F15. Migrati
   other ALLOWED operation names.
 - Independent read-only security review of 13-3C-V: no critical / high; low findings fixed or recorded
   (§4E).
+
+## Financial balances, history and statements (Phase 13-3D, 2026-12-02, ADR-0027; NOT deployed)
+
+Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4F; E2E `financial-balances.e2e` S1–S10.
+
+- **Authority:** new governed key `billing.balance.read`: wildcard-excluded, MFA-only, in no system role,
+  effective only through an ACTIVE `FinancialPermissionAssignment`. `*` holders, owners / admins and
+  `billing.account.read` / `wallet.read` holders get 403 (S1). Revocation, a suspended membership and a
+  disabled user take effect on the next request (S2).
+- **Database re-check:** every read goes through a SECURITY DEFINER function that re-verifies user, MFA,
+  membership, tenant and assignment from the passed actor. A forged actor gets RD001 (privilege check). No
+  ledger or funding table is readable by `telvyn_app` (S7); there is no unrestricted ledger SELECT.
+- **Tenant isolation:** TENANT scope is fixed to the actor's tenant in the database. Another tenant's
+  account, transaction or cursor is indistinguishable from an unknown one (S3). There is no reseller subtree visibility (S4).
+- **Platform-only data:** clearing accounts, customer-fund totals, pending funding, funding request ids and
+  counter legs are returned on PLATFORM scope only, behind `PlatformGuard` (S5). Actor ids, idempotency
+  keys, grant ids, fingerprints and correlation ids are never returned.
+- **Input:** strict Zod schemas (unknown keys refused), UUID ids and cursors, real calendar dates, period
+  bounds, limit 1..100; the database independently refuses a limit outside 1..101 (S6).
+- **Audit:** PLATFORM reads write operational audit rows (`billing_balance.*`,
+  `platform_ledger_balance.read`) with ids and counts only (S8).
+- **Independence:** reads do not call the financial service and take no ledger locks; a finance-service
+  outage does not affect them (S9). Pool exhaustion / timeout → 503 (S10).
+- **Independent read-only security review of 13-3D:** no critical / high / medium. Fixed: platform
+  `entryCount` counted legs (L2, migration 39); the UI hid an inexact display (L3, now prefixed `≈`);
+  customer wording on platform statements (I4); ADR wording (I1); drift pin for the cursor form (I2).
+- **Residuals:**
+  - reads are O(legs of the account); history pages and statements re-aggregate the history up to the
+    period end, and platform totals scan every `customer_funds` leg (§4F; checkpoints are a future ADR);
+  - only successful PLATFORM reads are audited; refused or 503 reads leave no operational audit row (L1,
+    same as S8). TENANT-scope reads are not audited (same as S8);
+  - no rate limit on these authenticated reads (existing limits cover authentication, step-up and node
+    heartbeats only); cost is bounded per request by the 5 s statement timeout and the pool (OPS-POOL-001);
+  - statements are not immutable documents.

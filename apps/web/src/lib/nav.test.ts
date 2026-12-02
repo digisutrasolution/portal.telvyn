@@ -10,7 +10,7 @@ describe("requiredPermissionForPath", () => {
     expect(requiredPermissionForPath("/sip-trunks")).toBe("sip_trunk.read");
     expect(requiredPermissionForPath("/routing")).toBe("routing.read");
     expect(requiredPermissionForPath("/lcr")).toBe("routing.read");
-    expect(requiredPermissionForPath("/billing")).toBe("wallet.read");
+    expect(requiredPermissionForPath("/billing")).toBe("billing.balance.read");
     expect(requiredPermissionForPath("/cdrs")).toBe("cdr.read");
     expect(requiredPermissionForPath("/admin")).toBe("member.read");
     expect(requiredPermissionForPath("/infrastructure")).toBe("telecom.read");
