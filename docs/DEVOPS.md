@@ -439,3 +439,11 @@ lease query. Guarded batches remain the fallback evidence and are never reported
 ## To fill in as they land
 
 Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod hosting
+
+## Balances and statements (Phase 13-3D) — not deployed
+
+- No new service, environment variable, queue or secret. The read functions run in the general API
+  (`telvyn_app`) with the existing 5 s read statement timeout.
+- Migrations 38 and 39 add or replace functions only; rollback is a forward migration that revokes EXECUTE and drops them.
+- Capacity signal: per-account read latency (§4F of `FINANCIAL_FOUNDATION_ACCEPTANCE.md`). Revisit with
+  balance checkpoints (new ADR) before usage charging posts per call.

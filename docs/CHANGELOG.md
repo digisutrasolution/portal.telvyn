@@ -6,6 +6,22 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-02 — **Phase 13-3D: financial balances, transaction history and on-demand statements (ADR-0027).**
+  Branch `feat/phase-13-3d-financial-statements`; not deployed. Read-only, ledger-derived (no projection, no
+  wallet table, no new index). Migrations `20261203090000_financial_balances_statements` (38th, additive) and
+  `20261203100000_financial_history_cursor_resolution` (39th: resolved history cursor, platform entry
+  counts per transaction):
+  policy row `billing.balance.read` (governed, wildcard-excluded) and five SECURITY DEFINER read functions
+  (`billing_account_balances_read`, `billing_account_ledger_entries_read`, `billing_account_statement_read`,
+  `billing_account_ledger_entry_read`, `platform_ledger_balances_read`). API: `GET /v1/billing-balances`,
+  `GET /v1/billing-accounts/{id}/balance|ledger-entries|ledger-entries/{transactionId}|statement`, the same
+  under `/v1/platform/…`, and `GET /v1/platform/ledger-balances`. Raw, normal-side and funded balances as
+  exact micros strings; unsupported values (`availableToSpend`, `reserved`, `outstandingExposure`) are
+  explicit `not_supported`, never zero. Web Billing page (now gated on `billing.balance.read`): balances
+  overview, history with filters / keyset paging / entry detail, on-demand statement, platform ledger panel.
+  Drift `BALANCE_READ_DRIFT_OK`; E2E `financial-balances` (A1–A6, S1–S10). Acceptance §4F records query
+  plans and PR #47 CI evidence (PR job 143024281130 + audit 143024280587; post-merge job 143031431211 +
+  audit 143031430739).
 - 2026-12-02 — **Phase 13-3C-V: prepaid funding verification and completion.** Branch
   `feat/phase-13-3c-v-funding-verification`; not deployed. Authentication-domain confirmation delivery
   `AuthnMessageDeliveryService` (TXSIG-DELIVERY-001, PARTIAL): verified-recipient only, `SKIP LOCKED`,
@@ -28,6 +44,11 @@ Format: Keep a Changelog; SemVer once releases begin.
   `POST …/{id}/approve|reject|cancel`. Drift `PREPAID_FUNDING_DRIFT_OK`; privilege `PRIV_CHECK_FUNDING_OK`.
 
 ### Security
+- 2026-12-02 — **13-3D:** balances and statements need the new governed key `billing.balance.read`
+  (MFA, ACTIVE assignment, database re-check per read); `billing.account.read` and `wallet.read` confer no
+  balance visibility. Tenant scope fixed in the database; foreign ids and cursors look unknown; platform
+  clearing accounts, totals and pending funding are platform-only; no direct ledger SELECT for any runtime
+  role.
 - 2026-12-02 — **13-3C-V:**
   - DL-1: deterministic advisory lock order in funding approvals, so reciprocal approvals no longer
     deadlock;

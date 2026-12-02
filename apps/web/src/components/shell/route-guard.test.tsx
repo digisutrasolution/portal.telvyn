@@ -34,7 +34,7 @@ describe("RouteGuard", () => {
   });
 
   it("blocks with an access-restricted notice when the permission is missing", async () => {
-    renderGuard("/billing", ["did.read"]); // /billing needs wallet.read
+    renderGuard("/billing", ["did.read"]); // /billing needs billing.balance.read
     expect(await screen.findByText("Access restricted")).toBeInTheDocument();
     expect(screen.queryByText("MODULE CONTENT")).toBeNull();
   });

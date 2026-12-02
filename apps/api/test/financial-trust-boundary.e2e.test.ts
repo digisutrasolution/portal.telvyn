@@ -200,9 +200,12 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
         SELECT p.proname::text AS f FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
          WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog','information_schema')
            AND has_function_privilege(p.oid, 'EXECUTE') ORDER BY 1`).then((r) => r.map((x) => x.f));
+    // Phase 13-3D (ADR-0027 D5): + the five balance / history / statement / entry / platform-balance reads.
     expect(await definers(app)).toEqual([
-      "billing_account_ledger_accounts_read", "billing_account_read", "billing_account_read_list",
-      "billing_account_transitions_read", "financial_audit_read",
+      "billing_account_balances_read", "billing_account_ledger_accounts_read",
+      "billing_account_ledger_entries_read", "billing_account_ledger_entry_read",
+      "billing_account_read", "billing_account_read_list", "billing_account_statement_read",
+      "billing_account_transitions_read", "financial_audit_read", "platform_ledger_balances_read",
     ]);
     // Phase 13-3C (ADR-0026 F9): the read-only confirmation rendering (empty unless the actor may fund).
     expect(await definers(authn)).toEqual(["funding_confirmation_view"]);

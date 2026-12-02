@@ -39,6 +39,10 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 > DL-1 deterministic approval lock order; FA007 change-bound audit (RR-2-AUD narrowed). Positive posting and
 > 19 negative / concurrency / rollback cases EXECUTED through real services. Not deployed; Commercial Beta
 > remains NOT READY.
+>
+> **Phase 13-3D update (2026-12-02, ADR-0027).** 13-3C-V merged (PR #47, `main` `4eecc99`; PR CI 143024281130,
+> post-merge CI 143031431211). Read-only ledger-derived balances, transaction history and on-demand statements
+> behind the governed key `billing.balance.read` (§4F). Not deployed; Commercial Beta remains NOT READY.
 ## 1. Verdicts
 
 | Verdict | Result |
@@ -46,6 +50,7 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 | **Financial foundation (13-2) — inert, as designed** | **ACCEPTED WITH CONDITIONS.** Every BA-01..BA-15 control required *before 13-3* exists and is verified on the normal application path. The conditions are the open trust-boundary findings below; they do not affect the foundation's correctness for an honest application, but they are mandatory gates before any money moves. |
 | **Commercial activation readiness (13-3 posting / production)** | **NOT READY — BLOCKED.** FIN-TRUST-001/002/003, production RLS, SEC-DEP-001, financial-permission governance and the 13-3 posting matrix must be resolved first (§5). |
 | **13-3C prepaid manual funding (ADR-0026)** | **IMPLEMENTED (§4D); NOT deployed, NOT commercially active.** First catalogued money-moving operation `prepaid.funding.manual` behind governed authority, maker-checker for every amount, two TOTPs, two out-of-band confirmations and DB-verified operation digests. RR-2 and RR-TXSIG-001 closed for money movement. Open before any real funding: TXSIG-DELIVERY-001 (sender), FUND-RECON-001, FUND-REV-001, FUND-REFUND-001, UI-FUND-001, plus SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the ADR-0025 production prerequisites. |
+| **13-3D balances, history and statements (ADR-0027)** | **IMPLEMENTED + VERIFIED (§4F); NOT deployed.** Ledger-derived reads only (no projection), governed `billing.balance.read`, tenant / platform scope enforced in the database, snapshot-consistent statements; exports deferred; in-browser UI checks NOT RUN. |
 | **13-3C-V funding verification** | **VERIFIED (§4E); NOT deployed.** Requirements R1–R15 reconciled (12 VERIFIED, 3 PARTIAL: TXSIG-DELIVERY-001 production transport, verified payment receipt / FUND-RECON-001, RR-2-AUD-META). RR-2 and RR-TXSIG-001 verified for money movement through real services; not phishing-resistant signing. |
 | **TB-RR-1 process isolation (ADR-0025)** | **SATISFIED for single-runtime-process compromise — IMPLEMENTED + VERIFIED + MERGED (§4C; PR #44, `main` `2c243b4`, PR and post-merge CI green); NOT deployed.** A general-API compromise no longer yields authn / finance credentials, MFA keys, TOTP ciphertext or financial execution without a real user's live TOTP. Not claimed against host administrators, two compromised identities or a trusted service inside its own authority (RR-2, RR-3, RR-TXSIG-001 open). |
 | **13-3B financial permission governance (OSF-GOV-001)** | **IMPLEMENTED + VERIFIED + MERGED (§4B; PR #43, `main` `7962fcd`, PR and post-merge CI green); NOT deployed.** Governed assignments + maker-checker (ADR-0024) are the only path to a `billing.*` key. No real-user assignment; production posting catalogue empty. Commercial activation and Commercial Beta stay **NOT READY**: TB-RR-1 (since satisfied on branch, §4C), 13-3C, SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001, UI-GOV-001 and the owner values in §5 remain open. |
@@ -546,6 +551,125 @@ appears in audit, security events or worker logs.
 money movement through real services and restricted roles; VC-REBUILD-001 is CLOSED; RR-2-AUD is narrowed by
 FA007; TXSIG-DELIVERY-001 is PARTIAL (production transport owner-gated). **NOT deployed, NOT commercially
 active; Commercial Beta NOT READY.**
+
+## 4F. Phase 13-3D financial balances, history and statements (2026-12-02; ADR-0027; NOT deployed)
+
+**Scope.** Owner authorization "Phase 13-3D" (2026-12-02, AUTO-001). Worktree `D:\Claude Dev\portal.telvyn-13-3d`,
+branch `feat/phase-13-3d-financial-statements` from `main` `4eecc99` (37 migrations). Two additive migrations:
+`20261203090000_financial_balances_statements` (38) and `20261203100000_financial_history_cursor_resolution` (39).
+Read-only: no posting, reversal, refund, reservation, tariff or charging; no export; nothing deployed; no
+real-user permission.
+
+**PR #47 CI evidence (13-3C-V, recorded here as authorized — no separate docs PR):** PR required job
+143024281130 + advisory audit 143024280587; post-merge (`main` `4eecc99`) required job 143031431211 + audit
+143031430739 — all green (EXECUTED; per-test CI counts not read).
+
+### Requirements reconciliation
+
+| # | Requirement | Classification | Evidence |
+|---|---|---|---|
+| D-R1 | Reuse S8 read pattern; no duplicate balance engine, no projection, ledger authoritative | **VERIFIED** | Five definers through `financial_read_authorize` (DATABASE.md); no table / cache / view added (migration assertion, drift) |
+| D-R2 | Balance semantics: raw, normal-side, funded, available, reserved, pending, exposure | **VERIFIED** | A1, A3; unsupported = `not_supported`, tenant pending = `not_available` (A3, S5, web tests) |
+| D-R3 | Exact money: BigInt micros as strings, no float, no cross-currency aggregation, display truncation documented | **VERIFIED** | Contract unit tests (13); A2 (0.01 + 1,234.56 exact), A5 (currencies separate); ADR D3; web `≈` for inexact |
+| D-R4 | Mandatory example USD 2,500.00 | **VERIFIED** | A1: real funding → `cash_clearing:USD` +2,500,000,000, `customer_funds` −2,500,000,000, funded `2500.00` |
+| D-R5 | History with running balance, deterministic ties, keyset pagination 25 / 100 | **VERIFIED** | A4 (ties, ASC / DESC pages); scratch walk: 1,830 entries ASC = DESC mirrored, 0 mismatches, 101 / 101 running balances equal an independent recomputation |
+| D-R6 | Statements: one snapshot, opening + debits − credits = closing, backdating documented, not "issued" | **VERIFIED** | A4, A6 (concurrent postings), API invariant check; ADR D8; UI disclaimer |
+| D-R7 | Validation of filters, ranges, cursors | **VERIFIED** | S6; contract unit tests |
+| D-R8 | Governed key, tenant / platform scope, MFA, revocation; no platform clearing for tenants; no reseller subtree; no unrestricted ledger SELECT | **VERIFIED** | S1–S5, S7; privilege check (forged actor RD001) |
+| D-R9 | Audit of platform reads; finance-service independence; 503 on exhaustion | **VERIFIED** | S8, S9, S10 |
+| D-R10 | Query plans measured; indexes only with evidence | **VERIFIED** | Below; no index added; one query fix (migration 39) from the evidence |
+| D-R11 | Web screens: overview, history, detail, statement, platform; all states; no mock values; no mutation screens | **PARTIAL** | Component tests (EXECUTED); in-browser responsive / both-theme / axe checks NOT RUN (UX-006) |
+| D-R12 | Exports, PDF, email, scheduled statements | **DEFERRED** (by scope) | ADR D11 |
+
+### Query plans and timings (EXECUTED on disposable `telvyn_trust_scratch_15`)
+
+- **Synthetic volume:** 203 PREPAID accounts with 72,001 balanced transactions and 144,002 legs. The three
+  measured accounts have 1, 2,000 and 20,000 transactions; 200 noise accounts in other tenants have 250
+  each. All of it was inserted with triggers off on the scratch DB only.
+- **Measurement:** functions called as `telvyn_app` with real actor checks; PostgreSQL 18, local container;
+  single runs. Cold = first call in a new session.
+- **Plan shape:** `LedgerLeg_accountId_idx` bitmap scan for the account's legs, hash join to
+  `LedgerTransaction`, hash aggregate per transaction, window sum. On the 20,000-transaction account the
+  inner aggregate takes 84.6 ms (20,000 legs through the index; `LedgerTransaction` sequential scan of
+  72,001 rows).
+
+| Read | 1 txn | 2,000 txns | 20,000 txns |
+|---|---|---|---|
+| Tenant balance list (3 accounts, incl. the 20k one) | — | — | 36.5 ms cold, 24.0 ms warm |
+| History, 31-day page of 26, newest first | 4.7 ms | 20.3 ms | 104.0 ms |
+| History, 366-day page of 101, oldest first | — | — | 125.2 ms |
+| History page with a cursor (first version, migration 38) | — | — | **835–1,057 ms** |
+| History page with a cursor (migration 39) | — | — | 53–82 ms |
+| Statement summary, 366 days | 3.6 ms | 10.7 ms | 52.0 ms |
+| Full statement (summary + 5 line pages, one snapshot), migration 39 | — | — | ≈ 0.43 s warm, ≈ 0.63 s cold |
+
+- **Platform reads:**
+  - The platform balance list (26 of 203 accounts with pending funding) takes 851 ms cold (JIT plus
+    planning), then 114–211 ms with JIT and 89–95 ms with JIT off. Its per-account lateral uses
+    planner-average estimates (~709 legs) and hash-joins against a scan of `LedgerTransaction`.
+  - Platform ledger balances (`cash_clearing:USD` with 72,001 legs plus all customer-funds legs) took
+    104 ms with leg counts (migration 38). With transaction counts (migration 39) it takes 145–175 ms
+    warm and 314 ms cold.
+- **Decisions from the evidence:**
+  - the cursor regression was fixed (migration 39);
+  - no index was added: every read is within the 5 s statement timeout by more than 4 s at 20,000
+    transactions per account;
+  - the growth driver is the number of legs per account and, for platform reads, all customer-funds legs.
+    Checkpointed balances (new ADR) are the planned answer before usage charging (Phase 14).
+- **Evidence files:** `D:\Claude Dev\portal.telvyn-evidence\13-3d\`. This holds the scripts `d13_perf*.sql`
+  and `d13_walk.sql` and the logs `13-3d-perf*.log`.
+
+### Security review (independent, read-only)
+
+- **Result:** no critical, high or medium findings; requirements 1–8 traced in code.
+- **Fixed in this workstream:**
+  - L2: platform `entryCount` counted legs (migration 39);
+  - L3: an inexact display is now prefixed `≈`;
+  - I1: ADR D8 wording (per-transaction nets);
+  - I2: drift pin for the resolved cursor;
+  - I4: neutral wording on platform statements.
+- **Recorded:**
+  - L1: refused PLATFORM reads are not in the operational audit log (same as S8);
+  - L4: read cost grows with history (above);
+  - I3: a future `to` gives a period-to-date view (ADR D8).
+- **Additional residual:** these authenticated reads have no dedicated rate limit (bounded by the 5 s
+  timeout and the pool).
+
+### Regression (EXECUTED on the final code unless stated)
+
+- **Clean replay:**
+  - `telvyn_trust_scratch_15`: 38 migrations; then used for the synthetic volume above;
+  - `telvyn_trust_scratch_16`: first version of migration 39;
+  - `telvyn_trust_scratch_17`: final — 39 migrations + seed, drift 17/17 (`BALANCE_READ_DRIFT_OK`),
+    privilege OK.
+- **`verify-clean`:**
+  - migrations 38 and 39 applied additively: 39 rows, 0 failed / rolled back;
+  - checksums of 38 and 39 equal the LF files;
+  - drift 17/17 and privilege OK, re-run after the last E2E.
+- **Full guarded E2E on `verify-clean`:**
+  - final code, run 2: **46 files (43 passed, 3 skipped), 609 tests (606 passed, 3 skipped)**, 462 s. No
+    lease loss.
+  - Skips (unchanged): `e2e-lease-drill`, `telecom-engine-live`, `telecom-engine-apply-live` (opt-in).
+  - Key suites: `financial-balances` 18/18, `financial-trust-boundary` 28/28, `prepaid-funding-verification`
+    19/19, `prepaid-funding` 21/21.
+- **Earlier run 1** (before the allowlist update): 605 passed, **1 failed**, 3 skipped.
+  - The failure was `financial-trust-boundary` "the SECURITY DEFINER functions each identity can execute
+    are exactly the intended set". `telvyn_app` now executes the five new reads, so the pinned list was
+    extended deliberately (ADR-0027 D5).
+  - After that, the focused re-run passed 46/46 (2 files).
+  - Baseline at 13-3C-V: 45 files / 591 tests.
+- **API unit:** 67 files / 909 tests. **Web:** 41 files / 270 tests.
+- **Other checks:**
+  - typecheck and lint clean for api and web (API lint first flagged an unused E2E variable; it is now
+    used as a positive control in S3);
+  - `prisma validate` OK;
+  - `pnpm -r build` done;
+  - gitleaks 8.30.1 (`--redact`) on the changed / new files: no leaks.
+- **CI for this branch:** see the PR (recorded on merge).
+
+**13-3D verdict:** ledger-derived balances, transaction history and on-demand statements are IMPLEMENTED and
+VERIFIED through real services and restricted roles. In-browser UI checks were NOT RUN. **NOT deployed, NOT
+commercially active; Commercial Beta NOT READY.**
 
 ## 5. Security and production-activation register
 

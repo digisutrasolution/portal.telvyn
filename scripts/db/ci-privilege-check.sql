@@ -414,6 +414,45 @@ BEGIN
 END
 $$;
 
+-- ---- Financial balance reads (Phase 13-3D; ADR-0027) -----------------------
+-- The runtime EXECUTEs the five ledger-derived read functions; a forged actor is
+-- refused by the functions themselves (RD001); direct funding-table reads stay denied.
+DO $$
+DECLARE
+  v_sig text;
+  v_sigs text[] := ARRAY[
+    'billing.billing_account_balances_read(uuid,uuid,text,uuid,"Currency",uuid,uuid,integer)',
+    'billing.billing_account_ledger_entries_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone,text,text,uuid,integer)',
+    'billing.billing_account_statement_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone)',
+    'billing.billing_account_ledger_entry_read(uuid,uuid,text,uuid,uuid)',
+    'billing.platform_ledger_balances_read(uuid,uuid)'];
+BEGIN
+  FOREACH v_sig IN ARRAY v_sigs LOOP
+    IF to_regprocedure(v_sig) IS NULL THEN
+      RAISE EXCEPTION 'PRIV_FAIL: % missing (13-3D migration not applied)', v_sig;
+    END IF;
+    IF NOT has_function_privilege(current_user, v_sig, 'EXECUTE') THEN
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role must EXECUTE %', v_sig;
+    END IF;
+  END LOOP;
+  BEGIN
+    PERFORM * FROM billing.platform_ledger_balances_read(uuidv7(), uuidv7());
+    RAISE EXCEPTION 'PRIV_FAIL: platform_ledger_balances_read accepted a non-existent actor';
+  EXCEPTION WHEN SQLSTATE 'RD001' THEN NULL;
+  END;
+  BEGIN
+    PERFORM * FROM billing.billing_account_balances_read(uuidv7(), uuidv7(), 'TENANT', NULL, NULL, NULL, NULL, 26);
+    RAISE EXCEPTION 'PRIV_FAIL: billing_account_balances_read accepted a non-existent actor';
+  EXCEPTION WHEN SQLSTATE 'RD001' THEN NULL;
+  END;
+  BEGIN
+    PERFORM 1 FROM "PrepaidFundingRequest" LIMIT 1;
+    RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly reads PrepaidFundingRequest';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+END
+$$;
+
 -- ---- Ledger-context authorization runtime negatives (Phase 13-2B S7; 13-3A) --
 -- ADR-0023 TB-R2/R7: the general runtime may execute NEITHER signature of
 -- billing.ledger_context_authorize (the S7 8-argument one is inert; v2 is

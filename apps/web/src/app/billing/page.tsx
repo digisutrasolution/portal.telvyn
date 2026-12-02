@@ -1,16 +1,13 @@
 import type { Metadata } from "next";
-import { Wallet } from "lucide-react";
-import { ModuleGate } from "@/components/shell/module-gate";
+import { BillingView } from "@/components/billing/billing-view";
 
 export const metadata: Metadata = { title: "Billing" };
 
+/**
+ * Billing (Phase 13-3D; ADR-0027): ledger-derived balances, transaction history and
+ * on-demand statements. Gated to `billing.balance.read` by the shell RouteGuard
+ * (ADR-0017); the API and the database re-check every read.
+ */
 export default function BillingPage() {
-  return (
-    <ModuleGate
-      icon={Wallet}
-      title="Billing"
-      phase={13}
-      description="Ledger-backed balances, charges, and statements. Gated on the billing-model decision (prepaid wallet vs invoicing)."
-    />
-  );
+  return <BillingView />;
 }

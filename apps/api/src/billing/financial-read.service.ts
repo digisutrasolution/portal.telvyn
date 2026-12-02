@@ -226,8 +226,12 @@ export class FinancialReadService {
     return page;
   }
 
-  /** READ ONLY transaction + statement timeout; maps authority / input / capacity errors (financial-read.errors). */
-  private async read<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  /**
+   * READ ONLY transaction + statement timeout; maps authority / input / capacity errors
+   * (financial-read.errors). `snapshot: true` (13-3D, ADR-0027 D8) runs the reads at
+   * REPEATABLE READ, so every query inside `fn` sees one snapshot.
+   */
+  async read<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>, opts: { snapshot?: boolean } = {}): Promise<T> {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
@@ -235,7 +239,11 @@ export class FinancialReadService {
           await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = ${FINANCIAL_READ_STATEMENT_TIMEOUT_MS}`);
           return fn(tx);
         },
-        { timeout: FINANCIAL_READ_STATEMENT_TIMEOUT_MS * 2, maxWait: 5_000 },
+        {
+          timeout: FINANCIAL_READ_STATEMENT_TIMEOUT_MS * 2,
+          maxWait: 5_000,
+          ...(opts.snapshot ? { isolationLevel: "RepeatableRead" as const } : {}),
+        },
       );
     } catch (e) {
       const mapped = financialReadHttpError(e);
@@ -247,14 +255,15 @@ export class FinancialReadService {
   }
 
   /** BA-12: platform cross-tenant reads are audited (operational audit log). */
-  private async auditPlatformRead(
+  async auditPlatformRead(
     caller: ReadCaller,
     scope: ReadScope,
     action: string,
     resourceId: string | undefined,
     metadata: Record<string, unknown>,
+    resource = "billing_account",
   ) {
     if (scope !== "PLATFORM") return;
-    await this.audit.log({ ctx: caller.ctx, req: caller.req, action, resource: "billing_account", resourceId, metadata });
+    await this.audit.log({ ctx: caller.ctx, req: caller.req, action, resource, resourceId, metadata });
   }
 }

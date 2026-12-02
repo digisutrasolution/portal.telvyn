@@ -281,6 +281,49 @@ The first catalogued money-moving operation, `prepaid.funding.manual`: a platfor
   5. FUND-REFUND-001.
   See ROADMAP.
 
+## Balances, transaction history and statements — Phase 13-3D (2026-12-02, ADR-0027; implemented, NOT deployed)
+
+Read-only. Nothing in 13-3D posts, reverses, refunds, reserves, rates or charges.
+
+- **Source of truth:** the ledger only. A balance is `Σ LedgerLeg.amountMicros` of the account's
+  `customer_funds:<account number>` ledger account, computed on read in the database. There is no wallet
+  table, cached balance or projection. Funding requests never contribute to a balance: only the ledger
+  transaction an APPROVED request posted does.
+- **What a balance response contains** (per billing account, one currency, never aggregated across
+  currencies):
+
+  | Field | Meaning |
+  |---|---|
+  | `rawBalanceMicros` | Signed ledger sum, debit positive, exactly as stored |
+  | `normalBalance` / `normalBalanceMicros` | `CREDIT` for `customer_funds`; normal-side value = `−raw` |
+  | `fundedBalance` | Funds the platform holds for the customer = `−raw` (`{micros, display, exact}`) |
+  | `availableToSpend`, `reserved`, `outstandingExposure` | `{state: "not_supported", reason}` — never zero, never equal to the funded balance |
+  | `pendingFunding` | PLATFORM scope: count and amount of PENDING, unexpired funding requests, `includedInBalance: false`. TENANT scope: `{state: "not_available"}` |
+  | `balance` for a POSTPAID account (no `customer_funds`) | `{state: "not_supported"}` |
+
+- **Worked example (EXECUTED, E2E A1):** a USD 2,500.00 funding gives `cash_clearing:USD` raw
+  +2,500,000,000 micros (asset, DEBIT-normal) and `customer_funds` raw −2,500,000,000 micros (liability,
+  CREDIT-normal) → funded balance `2500.00`, displayed `2,500.00 USD`.
+- **Precision:** stored and computed values are integer micros (`bigint` legs, `numeric` sums, text on the
+  wire, BigInt in the API). The display string uses the currency's minor digits (JPY 0, others 2) and is
+  **truncated toward zero, never rounded**; `exact: false` flags dropped sub-minor micros. Display strings
+  are never used in arithmetic.
+- **History:** one entry per transaction (the net of its legs on the account), category `FUNDING`
+  (`prepaid.funding.manual`) or `OTHER`, signed amount, side, funded effect, running balance over the
+  account's whole history, recorded time and bank reference. Order `(effectiveAt, transaction id)`,
+  default newest first; keyset pages of 25 (max 100). Period = UTC dates `[from, to]`, at most 366 days,
+  `from` not in the future.
+- **Statement:** an **on-demand view, not an issued document** (never stored, numbered or sent). Opening,
+  debits, credits, closing and lines come from one REPEATABLE READ snapshot; `opening + debits − credits =
+  closing` is asserted (500 on failure). Backdated postings change a regenerated period; the recorded time
+  on each line shows it. At most 500 lines (`linesTruncated`).
+- **Platform view:** platform ledger accounts (`cash_clearing:*`) with raw balances, and per-currency
+  totals of all `customer_funds` accounts. PLATFORM tenant only.
+- **Authority:** governed key `billing.balance.read` (ADR-0024 assignment, MFA, wildcard-excluded, no
+  system role). `billing.account.read` keeps its "no balances" meaning; `wallet.read` is not used.
+- **Not in scope (deferred):** exports (CSV / PDF / email / scheduled), immutable issued statements,
+  available-to-spend, reservations, exposure, reseller subtree visibility.
+
 ## Principles — PLANNED (locked by constitution)
 
 - Integer-minor-unit, currency-tagged money — no floats anywhere

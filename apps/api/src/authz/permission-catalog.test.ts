@@ -71,9 +71,9 @@ describe("financial authorization catalog rules (Phase 13-2B S1, BA-08)", () => 
     }
   });
   it("the S8 read keys are wildcard-excluded and covered by no wildcard", () => {
-    for (const k of ["billing.account.read", "billing.lifecycle.read", "billing.audit.read"]) {
+    for (const k of ["billing.account.read", "billing.lifecycle.read", "billing.audit.read", "billing.balance.read"]) {
       expect(WILDCARD_EXCLUDED_KEYS.has(k)).toBe(true);
-      for (const w of ["*", "billing.*", "billing.account.*", "billing.lifecycle.*", "billing.audit.*"]) {
+      for (const w of ["*", "billing.*", "billing.account.*", "billing.lifecycle.*", "billing.audit.*", "billing.balance.*"]) {
         expect(expandGrants([w])).not.toContain(k);
       }
     }

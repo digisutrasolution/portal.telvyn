@@ -550,3 +550,26 @@ Only for the disposable `verify-clean` instance (`telvyn-verify-clean-pg`, `127.
 6. **Re-mark the instance:** `./scripts/test/e2e-local.ps1 -Profile verify-clean -Mark`.
 7. **Compare checksums:** compare every `_prisma_migrations.checksum` with the SHA-256 of the committed
    migration blob. All must be equal.
+
+## Balances, history and statements (Phase 13-3D, ADR-0027) — not deployed
+
+- **Migrate:** migrations 38 and 39 run inside the normal ledger migration window (`ledger-migration-pre.sql` →
+  `prisma migrate deploy` → `ledger-migration-post.sql`), then the drift check must echo
+  `BALANCE_READ_DRIFT_OK` and the privilege check must pass. No data is written except one policy row.
+- **Enable for a user:** assign `billing.balance.read` through governance (ADR-0024 maker-checker). Never
+  insert assignments by hand outside the owner bootstrap procedure.
+- **"Statement could not be generated consistently" (500):** the log line `statement invariant failed
+  (<check>) for billing account <id>` means opening + debits − credits ≠ closing or the lines disagree with
+  the summary inside one snapshot. Treat it as a ledger integrity incident: do not retry into a
+  customer-facing answer; run the drift check and compare `Σ LedgerLeg` per transaction (must be 0) before
+  anything else.
+- **503 `busy`:** pool exhaustion or the 5 s statement timeout. Check pool saturation first. Latency
+  grows with the legs of one account (§4F); a long history is read by narrowing the period.
+- **Reconciling a displayed balance (read-only, as an operator with database read access):**
+
+```sql
+SELECT a."code", SUM(l."amountMicros") AS raw_micros, -SUM(l."amountMicros") AS funded_micros
+  FROM "LedgerAccount" a JOIN "LedgerLeg" l ON l."accountId" = a."id"
+ WHERE a."code" = 'customer_funds:<account number>'
+ GROUP BY a."code";
+```

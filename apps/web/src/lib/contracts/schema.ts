@@ -1458,6 +1458,226 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing-balances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Balances of the caller's own billing accounts
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404. Pending funding is not available on this path; available-to-spend, reserved and exposure are not_supported.
+         */
+        get: operations["listOwnBillingBalances"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing-accounts/{id}/balance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Balance of one of the caller's own billing accounts
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404.
+         */
+        get: operations["getOwnBillingBalance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing-accounts/{id}/ledger-entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Transaction history of one of the caller's own billing accounts
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404. Running balance covers the whole history, independent of the category filter.
+         */
+        get: operations["listOwnLedgerEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing-accounts/{id}/ledger-entries/{transactionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One transaction of one of the caller's own billing accounts
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404. Only the account's own leg(s) are returned.
+         */
+        get: operations["getOwnLedgerEntry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing-accounts/{id}/statement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * On-demand statement of one of the caller's own billing accounts
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. The caller's own tenant only; an unknown or foreign id is a 404. An on-demand view (never stored, numbered or issued); summary and lines come from one REPEATABLE READ snapshot.
+         */
+        get: operations["getOwnStatement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/billing-balances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Balances of billing accounts across tenants
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited. Includes pending funding (never part of a balance).
+         */
+        get: operations["listPlatformBillingBalances"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/billing-accounts/{id}/balance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Balance of any billing account
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited.
+         */
+        get: operations["getPlatformBillingBalance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/billing-accounts/{id}/ledger-entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Transaction history of any billing account
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited. Includes the funding request id.
+         */
+        get: operations["listPlatformLedgerEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/billing-accounts/{id}/ledger-entries/{transactionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One transaction of any billing account, with counter legs
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited.
+         */
+        get: operations["getPlatformLedgerEntry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/billing-accounts/{id}/statement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * On-demand statement of any billing account
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited.
+         */
+        get: operations["getPlatformStatement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/ledger-balances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Platform ledger account balances and per-currency customer-fund totals
+         * @description Phase 13-3D (ADR-0027). Governed permission `billing.balance.read` (wildcard-excluded, MFA). Ledger-derived, read-only. PLATFORM tenant only; cross-tenant; every read is audited. Never aggregated across currencies.
+         */
+        get: operations["getPlatformLedgerBalances"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/platform/financial-audit-events": {
         parameters: {
             query?: never;
@@ -2000,6 +2220,211 @@ export interface components {
             items: components["schemas"]["BillingAccountSummary"][];
             /** Format: uuid */
             nextCursor: string | null;
+        };
+        /** @description Exact amount. micros = signed integer micros (decimal string). display = truncated toward zero to the currency's minor digits (never rounded); exact = false when sub-minor micros were dropped. */
+        MoneyAmount: {
+            micros: string;
+            display: string;
+            exact: boolean;
+        };
+        NotSupported: {
+            /** @enum {string} */
+            state: "not_supported";
+            reason: string;
+        };
+        NotAvailable: {
+            /** @enum {string} */
+            state: "not_available";
+            reason: string;
+        };
+        LedgerAccountRef: {
+            /** Format: uuid */
+            id: string;
+            code: string;
+            /** @enum {string} */
+            normalBalance: "DEBIT" | "CREDIT";
+        };
+        LedgerBalance: {
+            /** @enum {string} */
+            state: "reported";
+            /** @description Sum of committed legs exactly as stored (debit positive). */
+            rawBalanceMicros: string;
+            /** @description raw for DEBIT-normal accounts, -raw for CREDIT-normal accounts. */
+            normalBalanceMicros: string;
+            fundedBalance: components["schemas"]["MoneyAmount"];
+            /** @description Number of ledger transactions (not legs). */
+            entryCount: number;
+            /** Format: date-time */
+            lastEffectiveAt: string | null;
+        };
+        PendingFunding: {
+            /** @enum {string} */
+            state: "reported";
+            count: number;
+            amount: components["schemas"]["MoneyAmount"];
+            /** @enum {boolean} */
+            includedInBalance: false;
+        };
+        BillingAccountBalance: {
+            /** Format: uuid */
+            billingAccountId: string;
+            /** Format: uuid */
+            tenantId: string;
+            accountNumber: string;
+            label: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            /** @enum {string} */
+            mode: "PREPAID" | "POSTPAID";
+            /** @enum {string} */
+            status: "ACTIVE" | "SUSPENDED" | "CLOSING" | "CLOSED";
+            ledgerAccount: components["schemas"]["LedgerAccountRef"] | null;
+            balance: components["schemas"]["LedgerBalance"] | components["schemas"]["NotSupported"];
+            availableToSpend: components["schemas"]["NotSupported"];
+            reserved: components["schemas"]["NotSupported"];
+            outstandingExposure: components["schemas"]["NotSupported"];
+            pendingFunding: components["schemas"]["PendingFunding"] | components["schemas"]["NotAvailable"];
+            /** Format: date-time */
+            asOf: string;
+        };
+        BillingBalancePage: {
+            items: components["schemas"]["BillingAccountBalance"][];
+            /** Format: uuid */
+            nextCursor: string | null;
+        };
+        LedgerEntry: {
+            /** Format: uuid */
+            transactionId: string;
+            /** @enum {string} */
+            category: "FUNDING" | "OTHER";
+            operation: string;
+            /** Format: date-time */
+            effectiveAt: string;
+            /** Format: date-time */
+            recordedAt: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            /** @enum {string} */
+            side: "DEBIT" | "CREDIT";
+            /** @description Net signed leg amount on the account (debit positive). */
+            amountMicros: string;
+            fundedEffect: components["schemas"]["MoneyAmount"];
+            runningBalanceMicros: string;
+            runningFundedBalance: components["schemas"]["MoneyAmount"];
+            bankReference: string | null;
+            /**
+             * Format: uuid
+             * @description Platform path only
+             */
+            fundingRequestId?: string | null;
+        };
+        LedgerEntryPage: {
+            items: components["schemas"]["LedgerEntry"][];
+            /** Format: uuid */
+            nextCursor: string | null;
+        };
+        LedgerEntryLeg: {
+            ledgerAccountCode: string;
+            ledgerAccountType: string;
+            amountMicros: string;
+            /** @enum {string} */
+            side: "DEBIT" | "CREDIT";
+            isSubjectAccount: boolean;
+        };
+        LedgerEntryDetail: {
+            /** Format: uuid */
+            transactionId: string;
+            /** @enum {string} */
+            category: "FUNDING" | "OTHER";
+            operation: string;
+            /** Format: date-time */
+            effectiveAt: string;
+            /** Format: date-time */
+            recordedAt: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            /** @enum {string} */
+            side: "DEBIT" | "CREDIT";
+            amountMicros: string;
+            fundedEffect: components["schemas"]["MoneyAmount"];
+            bankReference: string | null;
+            /** Format: date */
+            valueDate: string | null;
+            /**
+             * Format: uuid
+             * @description Platform path only
+             */
+            fundingRequestId?: string | null;
+            legs: components["schemas"]["LedgerEntryLeg"][];
+        };
+        StatementFigure: {
+            rawMicros: string;
+            funded: components["schemas"]["MoneyAmount"];
+        };
+        /** @description On-demand statement view (never stored, numbered or issued). opening + debits - credits = closing (raw). */
+        Statement: {
+            /** @enum {string} */
+            kind: "ON_DEMAND";
+            /** Format: uuid */
+            billingAccountId: string;
+            /** Format: uuid */
+            tenantId: string;
+            accountNumber: string;
+            label: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            ledgerAccount: components["schemas"]["LedgerAccountRef"];
+            period: {
+                /** Format: date */
+                from: string;
+                /** Format: date */
+                to: string;
+                /** @enum {string} */
+                timezone: "UTC";
+                /** Format: date-time */
+                startsAt: string;
+                /** Format: date-time */
+                endsBefore: string;
+            };
+            /** Format: date-time */
+            generatedAt: string;
+            opening: components["schemas"]["StatementFigure"];
+            debits: components["schemas"]["StatementFigure"];
+            credits: components["schemas"]["StatementFigure"];
+            closing: components["schemas"]["StatementFigure"];
+            /** @description Number of ledger transactions (not legs). */
+            entryCount: number;
+            lines: components["schemas"]["LedgerEntry"][];
+            linesTruncated: boolean;
+        };
+        PlatformLedgerAccountBalance: {
+            /** Format: uuid */
+            ledgerAccountId: string;
+            code: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            type: string;
+            /** @enum {string} */
+            normalBalance: "DEBIT" | "CREDIT";
+            rawBalanceMicros: string;
+            balance: components["schemas"]["MoneyAmount"];
+            /** @description Number of ledger transactions (not legs). */
+            entryCount: number;
+        };
+        CustomerFundsTotal: {
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            accountCount: number;
+            /** @description Number of ledger transactions (not legs). */
+            entryCount: number;
+            rawBalanceMicros: string;
+            fundedBalance: components["schemas"]["MoneyAmount"];
+        };
+        PlatformLedgerBalances: {
+            /** Format: date-time */
+            asOf: string;
+            platformAccounts: components["schemas"]["PlatformLedgerAccountBalance"][];
+            customerFundsTotals: components["schemas"]["CustomerFundsTotal"][];
         };
         BillingAccountTransitionRecord: {
             /** Format: uuid */
@@ -6051,6 +6476,339 @@ export interface operations {
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
             500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listOwnBillingBalances: {
+        parameters: {
+            query?: {
+                currency?: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+                limit?: number;
+                /** @description nextCursor (a billing account id) from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingBalancePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getOwnBillingBalance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountBalance"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listOwnLedgerEntries: {
+        parameters: {
+            query: {
+                /** @description First UTC calendar day (inclusive). Not in the future. */
+                from: string;
+                /** @description Last UTC calendar day (inclusive). Period = [from 00:00Z, to + 1 day 00:00Z), at most 366 days. */
+                to: string;
+                category?: "FUNDING" | "OTHER";
+                /** @description By (effectiveAt, transactionId). */
+                order?: "asc" | "desc";
+                limit?: number;
+                /** @description nextCursor (a transaction id) from a prior page. Confers no authority: the scope is re-applied on every page. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerEntryPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getOwnLedgerEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                transactionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerEntryDetail"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getOwnStatement: {
+        parameters: {
+            query: {
+                /** @description First UTC calendar day (inclusive). Not in the future. */
+                from: string;
+                /** @description Last UTC calendar day (inclusive). Period = [from 00:00Z, to + 1 day 00:00Z), at most 366 days. */
+                to: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Statement"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listPlatformBillingBalances: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                currency?: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+                limit?: number;
+                /** @description nextCursor (a billing account id) from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingBalancePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getPlatformBillingBalance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccountBalance"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listPlatformLedgerEntries: {
+        parameters: {
+            query: {
+                /** @description First UTC calendar day (inclusive). Not in the future. */
+                from: string;
+                /** @description Last UTC calendar day (inclusive). Period = [from 00:00Z, to + 1 day 00:00Z), at most 366 days. */
+                to: string;
+                category?: "FUNDING" | "OTHER";
+                /** @description By (effectiveAt, transactionId). */
+                order?: "asc" | "desc";
+                limit?: number;
+                /** @description nextCursor (a transaction id) from a prior page. Confers no authority: the scope is re-applied on every page. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerEntryPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getPlatformLedgerEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                transactionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerEntryDetail"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getPlatformStatement: {
+        parameters: {
+            query: {
+                /** @description First UTC calendar day (inclusive). Not in the future. */
+                from: string;
+                /** @description Last UTC calendar day (inclusive). Period = [from 00:00Z, to + 1 day 00:00Z), at most 366 days. */
+                to: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Statement"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getPlatformLedgerBalances: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformLedgerBalances"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

@@ -739,3 +739,40 @@ Contract: `packages/contracts/openapi/telvyn.v1.yaml` (web types regenerated).
   audit event.
 - Internal operations: authn `step_up.confirm_begin`; finance `prepaid_funding.request|approve|reject|cancel|
   list|get` (caller assertions, strict bodies).
+
+## Financial balances, history and statements (Phase 13-3D, ADR-0027; implemented, not deployed)
+
+Contract: `packages/contracts/openapi/telvyn.v1.yaml` (web types regenerated). Read-only (GET only).
+Every route needs `billing.balance.read`, effective only through an ACTIVE governed assignment
+(ADR-0024), an MFA-enabled user, and the database re-check in `billing.financial_read_authorize`.
+
+**Tenant scope** (the caller's own tenant; no tenant filter accepted):
+
+| Route | Query | Response |
+|---|---|---|
+| `GET /v1/billing-balances` | `currency?`, `limit` 1..100 (25), `cursor?` (billing-account id) | `BillingBalancePage {items: BillingAccountBalance[], nextCursor}` |
+| `GET /v1/billing-accounts/{id}/balance` | — | `BillingAccountBalance` |
+| `GET /v1/billing-accounts/{id}/ledger-entries` | `from`, `to` (UTC `YYYY-MM-DD`, ≤ 366 days, `from` not future), `category?` `FUNDING`/`OTHER`, `order` `asc`/`desc` (desc), `limit` 1..100 (25), `cursor?` (transaction id) | `LedgerEntryPage` |
+| `GET /v1/billing-accounts/{id}/ledger-entries/{transactionId}` | — | `LedgerEntryDetail` (legs: subject account only) |
+| `GET /v1/billing-accounts/{id}/statement` | `from`, `to` (same rules) | `Statement` (`kind: "ON_DEMAND"`) |
+
+**Platform scope** (PLATFORM tenant + `PlatformGuard`; every read is recorded in the operational audit log):
+the same five routes under `/v1/platform/…` (`billing-balances` also accepts `tenantId`), plus
+`GET /v1/platform/ledger-balances` → `PlatformLedgerBalances {asOf, platformAccounts[], customerFundsTotals[]}`
+(one total per currency, never summed across currencies). Platform responses add `pendingFunding`
+(reported), `fundingRequestId` on entries and the counter legs in entry detail.
+
+- **Money fields:** `…Micros` are signed integer micros as decimal strings. `MoneyAmount = {micros, display,
+  exact}`; `display` is truncated toward zero to the currency's minor digits and `exact` is false when
+  sub-minor micros were dropped. Unsupported values are `{state: "not_supported", reason}`, tenant-scope
+  pending funding is `{state: "not_available", reason}`. Neither is ever a zero amount.
+- **Counts:** every `entryCount` is a number of ledger transactions, not legs.
+- **Inexact displays:** the web UI prefixes a display with `≈` when `exact` is false.
+- **Statements:** `opening`, `debits`, `credits`, `closing` as `{rawMicros, funded}`; `period {from, to,
+  timezone: "UTC", startsAt, endsBefore}`; `generatedAt`; `entryCount`; `lines` (≤ 500) and
+  `linesTruncated`.
+- **Errors:** 400 invalid query / id / period / cursor (strict schemas, unknown keys refused) and RD002 /
+  RD003; 401 unauthenticated; 403 missing or revoked key, no MFA, or non-PLATFORM caller on `/v1/platform`
+  (RD001); 404 unknown or other-tenant account or transaction (identical); 503 `busy` with `Retry-After`
+  on pool exhaustion or statement timeout; 500 if a statement invariant fails.
+- **Not provided:** exports, issued statements, mutations.

@@ -129,7 +129,9 @@ work merged with 13-2A (PR #26).
 | TB-RR-1 | Process isolation of authentication trust and financial execution (authn-svc / finance-svc, isolated TOTP key, operation-bound step-up attestations) | **Implemented + verified (ADR-0025, 2026-12-01)**, not deployed. Production prerequisites remain: transport mTLS / pg_hba, KMS for the TOTP key, compiled image, per-role connection limits, cross-replica jti cache. RR-TXSIG-001 (transaction signing) open |
 | 13-3C | Counterparty treatment + first catalogued operation (`prepaid.funding.manual`), mandatory positive end-to-end posting test | **Merged** (PR #46, `main` `1e7f1f5`; PR CI 142943462223, post-merge CI 142954306929) (ADR-0026, owner-authorized 2026-12-01); RR-2 + RR-TXSIG-001 closed for money movement; NOT deployed; funding screens deferred (UI-FUND-001) |
 | 13-3C-V | Funding verification and completion: verify-clean rebuild (VC-REBUILD-001), authentication-domain delivery worker (TXSIG-DELIVERY-001), DL-1 lock order, FA007 change-bound audit (RR-2-AUD), requirements reconciliation, positive + negative posting evidence | **Implemented + verified** `feat/phase-13-3c-v-funding-verification` (owner-authorized 2026-12-02; acceptance §4E); NOT deployed; production transport owner-gated |
-| 13-3D.. | Balance read function, wallet projection, closure obligations | Not started |
+| 13-3C-V | (merged) | **Merged** (PR #47, `main` `4eecc99`; PR CI 143024281130, post-merge CI 143031431211) |
+| 13-3D | Financial balances, transaction history and on-demand statements (ADR-0027): ledger-derived reads (no projection), governed `billing.balance.read`, web Billing screens | **Implemented + verified** `feat/phase-13-3d-financial-statements` (owner-authorized 2026-12-02; acceptance §4F); NOT deployed; exports deferred |
+| 13-3E.. | Bank reconciliation (FUND-RECON-001), reversal, refund, closure obligations | Not started |
 
 **13-3B decisions (ADR-0024 G1–G10, Accepted 2026-11-30; taken by engineering under the owner's 13-3B
 authorization, owner may ratify or amend):** G1 `billing.*` authority only from ACTIVE
@@ -196,7 +198,7 @@ the SECURITY DEFINER `billing.billing_account_transition`; the runtime holds no 
 auto-grant, no runtime assignment path. D4 ACTIVE↔SUSPENDED, ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE,
 CLOSING→CLOSED; CLOSED terminal. Closure needs a zero ledger balance; refund/forfeit stays 13-8 / Phase 15.
 
-### Remaining funding scope — implementation sequence (prepared in 13-3C-V; none started; 13-3D not started)
+### Remaining funding scope — implementation sequence (prepared in 13-3C-V; none started; 13-3D delivered balances / statements separately)
 
 Each step needs its own owner authorization. None assigns a real-user financial permission, takes a live
 payment, deploys, or activates anything commercially.

@@ -170,6 +170,17 @@ export const PERMISSIONS: PermissionDef[] = [
     group: "billing",
     wildcardExcluded: true,
   },
+  // Phase 13-3D (ADR-0027): balances, transaction history and on-demand statements derived
+  // from the ledger. Separate from billing.account.read ("no balances"). Governed,
+  // wildcard-excluded, MFA-only, assigned to no system role.
+  {
+    key: "billing.balance.read",
+    resource: "billing.balance",
+    action: "read",
+    description: "View ledger-derived balances, transaction history and on-demand statements",
+    group: "billing",
+    wildcardExcluded: true,
+  },
   // audit
   { key: "audit.read", resource: "audit", action: "read", description: "View the tenant audit log", group: "audit" },
   // telecom control plane (Phase 12). Platform infra = telecom.read/telecom.manage
