@@ -368,7 +368,11 @@ evidence only.
   `LedgerLeg` counts and the `cash_clearing` / customer sums are identical before and after.
 - **Authority:** governed PLATFORM-only keys `billing.recon.read`, `billing.recon.import`,
   `billing.recon.propose`, `billing.recon.approve` (ADR-0024; wildcard-excluded, MFA). A proposer can
-  never decide their own proposal, even with both keys.
+  never decide their own proposal, even with both keys. The statement importer and the funding requester /
+  approver can neither propose nor confirm that match, also when calling the database directly (E2E C8, C9).
+  Minimum staffing: four different people per reconciled funding (ADR-0028 A11; RUNBOOK).
+- **Evidence status:** every statement imported so far is a synthetic test CSV. That proves the matching
+  mechanism, not that money reached a bank: it is not live bank verification and not commercial readiness.
 - **Not in scope:** reversals, refunds, payment gateways, live bank feeds, many-to-one matching,
   receiving-account retirement, usage charging.
 

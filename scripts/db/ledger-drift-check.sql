@@ -2152,6 +2152,11 @@ BEGIN
       RAISE EXCEPTION 'DRIFT: % must run with jit=off (R15)', v_sig;
     END IF;
   END LOOP;
+  -- ... and ONLY those readers: no writer or other function may turn JIT off.
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.proconfig IS NOT NULL AND 'jit=off' = ANY (p.proconfig)
+                AND NOT (p.oid::regprocedure::text = ANY (v_read))) THEN
+    RAISE EXCEPTION 'DRIFT: jit=off is set on a function outside the reconciliation readers (R15)';
+  END IF;
 END
 $$;
 

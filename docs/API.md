@@ -830,6 +830,8 @@ operation's purpose and the exact details, TOTP code only):
   review required, already reconciled, exception already open, account already registered; 503 `busy`
   with `Retry-After` on lock contention, a concurrent writer winning the same unique key, timeout or
   finance-service unavailability. Database codes:
-  ADR-0028 R14.
+  ADR-0028 R14. When two callers race on the same match, the loser may see either 403
+  `separation_of_duties` or 409 `already_decided`, depending on which check it reaches first (E2E C9).
+  The acceptance closure changed no route, schema or contract.
 - **Not provided:** automatic matching, many-to-one matching, receiving-account retirement, exports,
   reversals or refunds.

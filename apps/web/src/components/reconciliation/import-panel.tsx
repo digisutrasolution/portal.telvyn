@@ -111,12 +111,12 @@ export function ImportPanel({ reloadKey, onChanged }: { reloadKey: number; onCha
         <section aria-labelledby="import-heading" className="rounded-lg border border-line bg-surface p-4">
           <h2 id="import-heading" className="mb-1 text-[14px] font-semibold text-ink">Import a bank statement</h2>
           <p className="mb-3 text-[12px] text-muted">
-            CSV with the header <code className="font-mono">bank_transaction_id,receiving_account,bank_reference,booking_date,value_date,currency,direction,amount,description</code>. One account and one currency per file; up to 2,000 rows (split larger statements; overlapping rows are deduplicated).
+            CSV with the header <code className="break-all font-mono">bank_transaction_id,receiving_account,bank_reference,booking_date,value_date,currency,direction,amount,description</code>. One account and one currency per file; up to 2,000 rows (split larger statements; overlapping rows are deduplicated).
           </p>
           {accounts.length === 0 ? (
             <p className="text-[13px] text-ink-2">No ACTIVE receiving account. Register one on the Overview tab and have another approver approve it.</p>
           ) : (
-            <form onSubmit={(e) => { e.preventDefault(); void run("preview"); }} className="grid gap-3 sm:grid-cols-2">
+            <form onSubmit={(e) => { e.preventDefault(); void run("preview"); }} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <SelectField id="imp-account" label="Receiving account" value={accountId} onChange={(v) => { setAccountId(v); setPreview(null); }} options={accounts.map((a) => ({ value: a.id, label: `${a.label} · ${a.currency} · •••• ${a.accountHint}` }))} />
               <Field id="imp-file" label="Statement file (CSV)" error={fileError}>
                 <input ref={fileRef} id="imp-file" type="file" accept=".csv,text/csv" onChange={(e) => void onFile(e)} className="block w-full text-[13px] text-ink file:mr-3 file:rounded-md file:border file:border-line-strong file:bg-surface file:px-2.5 file:py-1 file:text-[12px] file:text-ink" />

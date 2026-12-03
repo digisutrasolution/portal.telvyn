@@ -326,6 +326,29 @@ an additive migration or code change; migration 40 stays as applied.
   `billing.bank_recon_account_read(actor, tenant, account)`: same columns, authorization and aggregates
   for exactly one account, `jit = off`, EXECUTE `telvyn_app` only. Ten readers in total; drift and the
   trust-boundary pinned set include it.
+- **A11 — Acceptance closure (2026-12-03, branch `feat/phase-13-3e-acceptance-closure`; no migration).**
+  - **Segregation of duties at the database boundary (E2E C9).** A user holding all four keys who
+    imported the statement calls `billing.bank_recon_match_propose` / `bank_recon_match_decide` directly
+    as `telvyn_finance` (bypassing the API): both are refused `RC020`. A checker whose `billing.recon.approve`
+    assignment was revoked is refused `RC002` directly and 403 through the API. When the producer and an
+    eligible maker propose concurrently, only the maker succeeds; when the producer and an eligible checker
+    decide concurrently, only the checker succeeds; exactly one live match results and the producer has no
+    ALLOWED match audit row.
+  - **JIT scope pinned.** The drift check now fails if `jit=off` is set on any function other than the ten
+    reconciliation readers (negative control: setting it on `bank_recon_import` inside a rolled-back
+    transaction raised `DRIFT: jit=off is set on a function outside the reconciliation readers`).
+    The server-wide `jit` setting is unchanged (`on`).
+  - **Minimum staffing implied by R10 and migration 44 (the policy is not weakened).** Per reconciled
+    funding, four different people: funding requester, funding approver, match proposer, match checker.
+    The proposer and checker may be neither the statement importer nor the funding requester / approver, so
+    the importer is at least the requester or the approver (four people) or a fifth person. Receiving-account
+    registration, reopening and exception resolution each need a proposer and a different decider. Holding
+    several keys never permits deciding one's own proposal or one's own evidence.
+  - **Synthetic evidence only.** Every statement imported so far is a test CSV written by the test suite or
+    the browser harness. It proves the mechanism, not that any money arrived at any bank. It is not live bank
+    verification and not commercial readiness.
+  - **UI (A5 continued).** Import and exception forms and selects no longer overflow at 375 px; the account
+    form stacks to one column on narrow screens.
 - **Deferred, tracked (owner decision; nothing deployed):**
   - **RECON-LOCK-001 (medium, availability).** An import / preview holds the platform tenant's
     governance advisory lock (`telvyn.fin_gov.tenant:<platform>`, taken by `bank_recon_actor_hold` as
@@ -348,6 +371,7 @@ an additive migration or code change; migration 40 stays as applied.
 - **Positive:** independent evidence for every posted funding; governed, audited, immutable
   decisions; no ledger risk.
 - **Negative:** manual CSV only; one-to-one matching; no retirement of receiving accounts; a person
-  holding both maker and checker keys still needs a second person per decision.
+  holding both maker and checker keys still needs a second person per decision; each reconciled funding
+  needs at least four different people (A11).
 - **Production:** needs real approved bank statement evidence, an operational acceptance, and the
   open gates (TXSIG-DELIVERY-001, SEC-RLS-001, SEC-DEP-001, OPS-*).

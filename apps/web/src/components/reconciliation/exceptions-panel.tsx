@@ -125,13 +125,13 @@ function OpenExceptionForm({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <form id="open-exception-form" onSubmit={submit} className="grid gap-3 rounded-lg border border-line bg-surface p-4 sm:grid-cols-2">
+    <form id="open-exception-form" onSubmit={submit} className="grid grid-cols-1 gap-3 rounded-lg border border-line bg-surface p-4 sm:grid-cols-2">
       <SelectField id="oe-kind" label="Kind" value={kind} onChange={setKind} options={opt(EXCEPTION_KINDS)} />
       <SelectField id="oe-reason" label="Reason" value={reason} onChange={setReason} options={opt(RECON_REASON_CODES.exceptionOpen)} />
       <SelectField id="oe-side" label="Concerns" value={side} onChange={(v) => setSide(v as "bank" | "funding")} options={[{ value: "bank", label: "A bank transaction" }, { value: "funding", label: "A funding request" }]} />
-      <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-1">
         <label htmlFor="oe-id" className="text-[12px] font-medium text-ink-2">{side === "bank" ? "Bank transaction id" : "Funding request id"}</label>
-        <input id="oe-id" value={ref} onChange={(e) => setRef(e.target.value)} spellCheck={false} autoComplete="off" aria-invalid={idErr ? true : undefined} aria-describedby={idErr ? "oe-id-error" : undefined} className="h-8 rounded-md border border-line-strong bg-surface px-2 font-mono text-[12px] text-ink focus-visible:outline-2 focus-visible:outline-accent" />
+        <input id="oe-id" value={ref} onChange={(e) => setRef(e.target.value)} spellCheck={false} autoComplete="off" aria-invalid={idErr ? true : undefined} aria-describedby={idErr ? "oe-id-error" : undefined} className="h-8 w-full min-w-0 rounded-md border border-line-strong bg-surface px-2 font-mono text-[12px] text-ink focus-visible:outline-2 focus-visible:outline-accent" />
         {idErr && <p id="oe-id-error" role="alert" className="text-[12px] text-danger">{idErr}</p>}
       </div>
       {error && <div className="sm:col-span-2"><Notice message={error} tone="error" /></div>}
