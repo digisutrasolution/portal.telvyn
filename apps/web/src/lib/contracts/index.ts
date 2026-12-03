@@ -184,3 +184,32 @@ export type Statement = Schemas["Statement"];
 
 /** Platform ledger account balances + per-currency customer-fund totals (platform only). */
 export type PlatformLedgerBalances = Schemas["PlatformLedgerBalances"];
+
+// ---- Phase 13-3E bank reconciliation (ADR-0028; platform only) ----
+
+/** Per-currency reconciliation summary (never aggregated across currencies). */
+export type BankReconSummary = Schemas["BankReconSummary"];
+export type ReconCurrencySummary = Schemas["ReconCurrencySummary"];
+/** A registered receiving bank account (last-4 hint only; never the identifier). */
+export type BankReceivingAccount = Schemas["BankReceivingAccount"];
+export type BankReceivingAccountList = Schemas["BankReceivingAccountList"];
+export type BankStatementImport = Schemas["BankStatementImport"];
+export type BankStatementImportPage = Schemas["BankStatementImportPage"];
+export type BankStatementImportResult = Schemas["BankStatementImportResult"];
+export type BankTransaction = Schemas["BankTransaction"];
+export type BankTransactionPage = Schemas["BankTransactionPage"];
+export type MatchCandidate = Schemas["MatchCandidate"];
+export type ReconFunding = Schemas["ReconFunding"];
+export type ReconFundingPage = Schemas["ReconFundingPage"];
+export type ReconMatch = Schemas["ReconMatch"];
+export type ReconMatchPage = Schemas["ReconMatchPage"];
+export type ReconException = Schemas["ReconException"];
+export type ReconExceptionPage = Schemas["ReconExceptionPage"];
+export type ReconHistoryEvent = Schemas["ReconHistoryEvent"];
+export type ReconHistoryPage = Schemas["ReconHistoryPage"];
+export type BankReconDecision = Schemas["BankReconDecision"];
+export type ReconMatchProposed = Schemas["ReconMatchProposed"];
+export type ReconMatchDecision = Schemas["ReconMatchDecision"];
+/** A single-use step-up grant (POST /v1/auth/step-up). */
+export type StepUpGrant = Schemas["StepUpGrant"];
+export type StepUpPurpose = Schemas["StepUpIssueRequest"]["purpose"];

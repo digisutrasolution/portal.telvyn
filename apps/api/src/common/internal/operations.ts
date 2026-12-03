@@ -10,6 +10,18 @@ import {
   RejectFundingRequestDto,
 } from "@/billing/prepaid-funding.contract";
 import {
+  DecideMatchDto,
+  DecideReceivingAccountDto,
+  DecideReopenDto,
+  DecideResolutionDto,
+  ImportStatementDto,
+  OpenExceptionDto,
+  ProposeMatchDto,
+  ProposeReceivingAccountDto,
+  ProposeReopenDto,
+  ProposeResolutionDto,
+} from "@/billing/bank-reconciliation.contract";
+import {
   ApproveFinancialPermissionRequestDto,
   CancelFinancialPermissionRequestDto,
   CreateFinancialPermissionRequestDto,
@@ -62,6 +74,19 @@ export const FINANCE_OPERATIONS = [
   "prepaid_funding.cancel",
   "prepaid_funding.list",
   "prepaid_funding.get",
+  // Phase 13-3E bank reconciliation writes (ADR-0028). Reads run in the general API through
+  // telvyn_app SECURITY DEFINER read functions (billing.bank_recon_*_read).
+  "bank_recon.account_propose",
+  "bank_recon.account_decide",
+  "bank_recon.import_preview",
+  "bank_recon.import",
+  "bank_recon.match_propose",
+  "bank_recon.match_decide",
+  "bank_recon.reopen_propose",
+  "bank_recon.reopen_decide",
+  "bank_recon.exception_open",
+  "bank_recon.exception_propose",
+  "bank_recon.exception_decide",
 ] as const;
 export type FinanceOperation = (typeof FINANCE_OPERATIONS)[number];
 
@@ -219,3 +244,29 @@ export const FundingCancelInternal = z
   .strict();
 export const FundingListInternal = z.object({ actor: AssertedActor, query: ListFundingRequestsQuery }).strict();
 export const FundingGetInternal = z.object({ actor: AssertedActor, requestId: Uuid }).strict();
+
+// ---- bank reconciliation (ADR-0028) ------------------------------------------------------
+export const ReconAccountProposeInternal = z
+  .object({ actor: AssertedActor, request: ProposeReceivingAccountDto, correlationId: CorrelationId })
+  .strict();
+export const ReconAccountDecideInternal = z
+  .object({ actor: AssertedActor, receivingAccountId: Uuid, request: DecideReceivingAccountDto, correlationId: CorrelationId })
+  .strict();
+export const ReconImportInternal = z.object({ actor: AssertedActor, request: ImportStatementDto, correlationId: CorrelationId }).strict();
+export const ReconMatchProposeInternal = z.object({ actor: AssertedActor, request: ProposeMatchDto, correlationId: CorrelationId }).strict();
+export const ReconMatchDecideInternal = z
+  .object({ actor: AssertedActor, matchId: Uuid, request: DecideMatchDto, correlationId: CorrelationId })
+  .strict();
+export const ReconReopenProposeInternal = z
+  .object({ actor: AssertedActor, matchId: Uuid, request: ProposeReopenDto, correlationId: CorrelationId })
+  .strict();
+export const ReconReopenDecideInternal = z
+  .object({ actor: AssertedActor, matchId: Uuid, request: DecideReopenDto, correlationId: CorrelationId })
+  .strict();
+export const ReconExceptionOpenInternal = z.object({ actor: AssertedActor, request: OpenExceptionDto, correlationId: CorrelationId }).strict();
+export const ReconExceptionProposeInternal = z
+  .object({ actor: AssertedActor, exceptionId: Uuid, request: ProposeResolutionDto, correlationId: CorrelationId })
+  .strict();
+export const ReconExceptionDecideInternal = z
+  .object({ actor: AssertedActor, exceptionId: Uuid, request: DecideResolutionDto, correlationId: CorrelationId })
+  .strict();

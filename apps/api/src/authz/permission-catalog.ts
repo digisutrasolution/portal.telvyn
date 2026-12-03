@@ -181,6 +181,41 @@ export const PERMISSIONS: PermissionDef[] = [
     group: "billing",
     wildcardExcluded: true,
   },
+  // Phase 13-3E (ADR-0028 R8): bank reconciliation and financial exception management.
+  // PLATFORM only, governed (maker-checker assignment), wildcard-excluded, MFA-only,
+  // assigned to no system role. Proposing and approving are separate keys.
+  {
+    key: "billing.recon.read",
+    resource: "billing.recon",
+    action: "read",
+    description: "View bank statements, reconciliation matches, exceptions and summaries (platform only)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.recon.import",
+    resource: "billing.recon",
+    action: "import",
+    description: "Preview and import bank statement files (platform only)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.recon.propose",
+    resource: "billing.recon",
+    action: "propose",
+    description: "Propose receiving accounts, matches, reopenings and exception resolutions (maker)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
+  {
+    key: "billing.recon.approve",
+    resource: "billing.recon",
+    action: "approve",
+    description: "Approve or reject another member's reconciliation proposal (checker)",
+    group: "billing",
+    wildcardExcluded: true,
+  },
   // audit
   { key: "audit.read", resource: "audit", action: "read", description: "View the tenant audit log", group: "audit" },
   // telecom control plane (Phase 12). Platform infra = telecom.read/telecom.manage

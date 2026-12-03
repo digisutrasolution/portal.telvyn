@@ -776,3 +776,60 @@ the same five routes under `/v1/platform/…` (`billing-balances` also accepts `
   (RD001); 404 unknown or other-tenant account or transaction (identical); 503 `busy` with `Retry-After`
   on pool exhaustion or statement timeout; 500 if a statement invariant fails.
 - **Not provided:** exports, issued statements, mutations.
+
+## Bank reconciliation (Phase 13-3E, ADR-0028; implemented, not deployed)
+
+Contract: `packages/contracts/openapi/telvyn.v1.yaml` (web types regenerated). Base path
+`/v1/platform/bank-reconciliation`. Every route needs an authenticated MFA user in the PLATFORM tenant
+holding the governed key named below, re-checked in the database (`financial_read_authorize` for reads,
+the definer's actor check for writes). Reads are served by the general API through read definers and
+recorded in the operational audit log (`bank_recon.*_read`). Writes are forwarded to the finance
+service; they never post to the ledger.
+
+**Reads** (`billing.recon.read`; `limit` 1..100, default 25; keyset `cursor` = last id):
+
+| Route | Query | Response |
+|---|---|---|
+| `GET /summary` | — | per-currency `ReconSummary[]` (never summed across currencies) |
+| `GET /receiving-accounts`, `GET /receiving-accounts/{id}` | — | accounts with hint, status, window, mapped `cash_clearing`, coverage, latest bank-reported closing (list ≤ 200; by id reads exactly one, migration 47) |
+| `GET /imports`, `GET /imports/{id}` | `receivingAccountId?` | imports with counts, coverage, bank-declared balances |
+| `GET /transactions`, `GET /transactions/{id}` | `receivingAccountId?`, `currency?`, `importId?`, `state?` | bank transactions with state, live match, unresolved exception count |
+| `GET /transactions/{id}/candidates` | — | ≤ 20 classified funding candidates (`matchable` flag) |
+| `GET /fundings` | `currency?`, `state?` (`UNRECONCILED`/`MATCH_PROPOSED`/`RECONCILED`) | APPROVED fundings with reconciliation state |
+| `GET /matches`, `GET /matches/{id}` | `status?` | matches with both sides, class, details hashes |
+| `GET /exceptions`, `GET /exceptions/{id}` | `status?` (incl. `UNRESOLVED`), `kind?` | exceptions with both sides and age |
+| `GET /history` | `entityId` (required) | `bank_recon.*` financial-audit events for that entity; `details` carries only allow-listed scalar keys (ids, status, currency, amount, class, hash, counts, coverage) — never a fingerprint, grant id or digest |
+
+**Writes** (body strict; `stepUpGrantId` + `stepUpAttestation` from `POST /v1/auth/step-up` with the
+operation's purpose and the exact details, TOTP code only):
+
+| Route | Key | Body | Success |
+|---|---|---|---|
+| `POST /receiving-accounts` | propose | `currency`, `label`, `accountIdentifier`, `valueDateWindowDays` (0..10) + step-up | 201 `{id, status, detailsHash, accountHint}` |
+| `POST /receiving-accounts/{id}/decision` | approve | `decision` `APPROVE`/`REJECT`, `reasonCode`, `expectedDetailsHash` + step-up | 200 |
+| `POST /imports/preview` | import | `receivingAccountId`, `fileName`, `contentBase64` (≤ 1 MiB decoded), `bankOpeningBalance?`, `bankClosingBalance?` | 200 counts; nothing stored |
+| `POST /imports` | import | same (no step-up) | 201 import with counts |
+| `POST /matches` | propose | `bankTransactionId`, `fundingRequestId`, `reasonCode` `EXACT_MATCH`/`REFERENCE_VERIFIED` + step-up | 201 `{id, status, detailsHash}` |
+| `POST /matches/{id}/decision` | approve | `decision` `CONFIRM`/`REJECT`, `reasonCode`, `expectedDetailsHash` + step-up | 200 |
+| `POST /matches/{id}/reopen` | propose | `reasonCode` + step-up | 200 |
+| `POST /matches/{id}/reopen-decision` | approve | `decision` `APPROVE`/`REJECT`, `reasonCode`, `expectedDetailsHash` + step-up | 200 |
+| `POST /exceptions` | propose | `kind`, `bankTransactionId?` / `fundingRequestId?` (one required), `reasonCode` (no step-up) | 201 |
+| `POST /exceptions/{id}/resolution` | propose | `resolutionCode` + step-up | 200 |
+| `POST /exceptions/{id}/decision` | approve | `decision` `APPROVE`/`REJECT`, `reasonCode`, `expectedDetailsHash` + step-up | 200 |
+
+- **Money fields:** `{micros, display, exact}` with micros as decimal strings (same convention as 13-3D).
+  Statement amounts and declared balances are decimal strings in major units with at most the currency's
+  minor digits.
+- **Body limit:** only this route family accepts a JSON body up to 1,536 KiB; every other route keeps the
+  default.
+- **Errors** (problem JSON `{title, status, code, detail?}`; `code` is the lowercase reason): 400 / 422
+  invalid input or file (the title names the line and column); 401; 403 not PLATFORM, missing key, no
+  MFA, step-up missing / invalid, separation of duties (self-decision, or the statement importer / funding
+  requester / funding approver proposing or confirming that match); 404 not found; 409 stale details, already decided,
+  file already imported, ledger verification failed, not reconcilable, invariant failed, reference
+  review required, already reconciled, exception already open, account already registered; 503 `busy`
+  with `Retry-After` on lock contention, a concurrent writer winning the same unique key, timeout or
+  finance-service unavailability. Database codes:
+  ADR-0028 R14.
+- **Not provided:** automatic matching, many-to-one matching, receiving-account retirement, exports,
+  reversals or refunds.

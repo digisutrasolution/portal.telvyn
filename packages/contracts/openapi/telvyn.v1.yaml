@@ -2922,6 +2922,633 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "500": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/summary:
+    get:
+      tags: [billing]
+      summary: Reconciliation summary per currency
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited. Figures are per currency and never aggregated across currencies. The cash_clearing figure is the LEDGER balance; bank-reported balances are separate and never required to equal it.
+      operationId: getBankReconciliationSummary
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankReconSummary" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/receiving-accounts:
+    get:
+      tags: [billing]
+      summary: Registered receiving bank accounts (hints only)
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: listBankReceivingAccounts
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankReceivingAccountList" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+    post:
+      tags: [billing]
+      summary: Register a receiving bank account (maker)
+      description: >-
+        Phase 13-3E (ADR-0028 R2). PLATFORM + `billing.recon.propose` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.account.propose` whose operation digest matches {currency, label, accountIdentifier (normalized: spaces and hyphens removed, upper case), valueDateWindowDays (decimal string)}. The identifier is used only to derive a fingerprint and a last-4 hint; it is never stored or returned. Maps to the platform `cash_clearing:<currency>` ledger account. PENDING until a different member approves. 409 `account_already_registered`. Refusals are recorded as DENIED financial audit events.
+      operationId: proposeBankReceivingAccount
+      parameters:
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProposeBankReceivingAccount" }
+      responses:
+        "201":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankReceivingAccountProposed" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/receiving-accounts/{id}:
+    get:
+      tags: [billing]
+      summary: One receiving bank account
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: getBankReceivingAccount
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankReceivingAccount" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/receiving-accounts/{id}/decision:
+    post:
+      tags: [billing]
+      summary: Approve or reject a receiving account (checker)
+      description: >-
+        Phase 13-3E (ADR-0028 R2/R10). `billing.recon.approve` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.account.decide` whose operation digest matches {receivingAccountId, decision, reasonCode, expectedDetailsHash}. 403 `separation_of_duties` for the proposer; 409 `stale_approval` when the reviewed detailsHash differs; 409 `proposer_ineligible`.
+      operationId: decideBankReceivingAccount
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DecideBankRecon" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankReconDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/imports:
+    get:
+      tags: [billing]
+      summary: Imported bank statements
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: listBankStatementImports
+      parameters:
+        - { name: receivingAccountId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankStatementImportPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+    post:
+      tags: [billing]
+      summary: Import a bank statement file (evidence only)
+      description: >-
+        Phase 13-3E (ADR-0028 R3/R4). PLATFORM + `billing.recon.import`; no step-up (evidence recording, audited). Strict CSV (header bank_transaction_id,receiving_account,bank_reference,booking_date,value_date,currency,direction,amount,description), ≤ 1 MiB as base64, UTF-8, ≤ 2,000 rows, formula-prefixed cells refused. File-level dedup by SHA-256 (409 `file_already_imported`), transaction-level dedup by identity; conflicting identities become exceptions, never merged. Never posts to the ledger.
+      operationId: importBankStatement
+      parameters:
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ImportBankStatement" }
+      responses:
+        "201":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankStatementImportResult" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/imports/preview:
+    post:
+      tags: [billing]
+      summary: Validate a bank statement and count what an import would do
+      description: >-
+        Phase 13-3E (ADR-0028 R3). Same checks as the import, executed in a transaction that is rolled back: nothing is stored. The counts equal what an import of the same file would do at this moment.
+      operationId: previewBankStatement
+      parameters:
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ImportBankStatement" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankStatementImportResult" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/imports/{id}:
+    get:
+      tags: [billing]
+      summary: One imported bank statement
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: getBankStatementImport
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankStatementImport" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/transactions:
+    get:
+      tags: [billing]
+      summary: Imported bank transactions and their reconciliation state
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: listBankTransactions
+      parameters:
+        - { name: receivingAccountId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: currency, in: query, required: false, schema: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] } }
+        - { name: importId, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: state, in: query, required: false, schema: { type: string, enum: [UNMATCHED, MATCH_PROPOSED, RECONCILED, EXPLAINED, REFERRED, EXCEPTION, EXCLUDED_DEBIT] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankTransactionPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/transactions/{id}:
+    get:
+      tags: [billing]
+      summary: One imported bank transaction
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: getBankTransaction
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankTransaction" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/transactions/{id}/candidates:
+    get:
+      tags: [billing]
+      summary: Funding candidates for a bank credit (deterministic, never a decision)
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited. Up to 20 APPROVED, ledger-posted fundings sharing the normalized reference or the exact amount within the account's value-date window, each classified (EXACT, REFERENCE_VARIANT, AMBIGUOUS, AMOUNT_MISMATCH, CURRENCY_MISMATCH, DATE_DISCREPANCY, AMOUNT_DATE_ONLY).
+      operationId: listBankTransactionCandidates
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchCandidateList" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/fundings:
+    get:
+      tags: [billing]
+      summary: Approved, posted fundings and their reconciliation state
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: listReconciliationFundings
+      parameters:
+        - { name: currency, in: query, required: false, schema: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] } }
+        - { name: state, in: query, required: false, schema: { type: string, enum: [UNRECONCILED, MATCH_PROPOSED, RECONCILED] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconFundingPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/matches:
+    get:
+      tags: [billing]
+      summary: Reconciliation matches
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: listReconciliationMatches
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [PROPOSED, CONFIRMED, REJECTED, REOPEN_PROPOSED, REOPENED] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconMatchPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+    post:
+      tags: [billing]
+      summary: Propose a one-to-one match of a bank credit and a funding (maker)
+      description: >-
+        Phase 13-3E (ADR-0028 R6/R10). `billing.recon.propose` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.match.propose` whose operation digest matches {bankTransactionId, fundingRequestId, reasonCode}. The database re-verifies the funding's ledger posting (409 `ledger_verification_failed`), exact amount, currency and value-date window (409 `match_invariant_failed`) and that neither side is in a live match (409 `already_reconciled`). Non-EXACT candidates need reasonCode REFERENCE_VERIFIED (409 `reference_review_required`). Never confirmed automatically. The user who imported the bank transaction's statement, or requested or approved the funding, cannot propose it (403 `separation_of_duties`).
+      operationId: proposeReconciliationMatch
+      parameters:
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProposeReconMatch" }
+      responses:
+        "201":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconMatchProposed" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/matches/{id}:
+    get:
+      tags: [billing]
+      summary: One reconciliation match
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: getReconciliationMatch
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconMatch" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/matches/{id}/decision:
+    post:
+      tags: [billing]
+      summary: Confirm or reject a proposed match (checker)
+      description: >-
+        Phase 13-3E (ADR-0028 R7/R10/R12). `billing.recon.approve` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.match.decide` whose operation digest matches {matchId, decision (CONFIRM|REJECT), reasonCode, expectedDetailsHash}. A confirmation re-verifies every invariant and the ledger posting; it never creates, reverses or modifies a ledger posting or a balance. 403 `separation_of_duties` for the proposer, and on CONFIRM for the statement importer or the funding requester / approver; 409 `stale_approval`.
+      operationId: decideReconciliationMatch
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DecideReconMatch" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconMatchDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/matches/{id}/reopen:
+    post:
+      tags: [billing]
+      summary: Propose reopening a confirmed match (maker)
+      description: >-
+        Phase 13-3E (ADR-0028 R7). `billing.recon.propose` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.reopen.propose` whose operation digest matches {matchId, reasonCode}. The match stays live (REOPEN_PROPOSED) until a different member decides.
+      operationId: proposeReconciliationReopen
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProposeReconReopen" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconReopenProposed" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/matches/{id}/reopen-decision:
+    post:
+      tags: [billing]
+      summary: Approve or reject reopening a match (checker)
+      description: >-
+        Phase 13-3E (ADR-0028 R7). `billing.recon.approve` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.reopen.decide` whose operation digest matches {matchId, decision (APPROVE|REJECT), reasonCode, expectedDetailsHash}. Approval moves the match to REOPENED (history kept, nothing deleted); rejection returns it to CONFIRMED.
+      operationId: decideReconciliationReopen
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DecideBankRecon" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankReconDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/exceptions:
+    get:
+      tags: [billing]
+      summary: Reconciliation exceptions
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: listReconciliationExceptions
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [OPEN, RESOLUTION_PROPOSED, RESOLVED, UNRESOLVED] } }
+        - { name: kind, in: query, required: false, schema: { type: string, enum: [AMOUNT_MISMATCH, CURRENCY_MISMATCH, AMBIGUOUS_REFERENCE, DATE_DISCREPANCY, DUPLICATE_EVIDENCE, IDENTITY_CONFLICT, UNMATCHED_RECEIPT, UNMATCHED_FUNDING, OTHER] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconExceptionPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+    post:
+      tags: [billing]
+      summary: Open a reconciliation exception
+      description: >-
+        Phase 13-3E (ADR-0028 R7). PLATFORM + `billing.recon.propose`; no step-up (records a finding, decides nothing; audited). One unresolved exception per kind and item (409 `exception_already_open`).
+      operationId: openReconciliationException
+      parameters:
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OpenReconException" }
+      responses:
+        "201":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconExceptionOpened" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/exceptions/{id}:
+    get:
+      tags: [billing]
+      summary: One reconciliation exception
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: getReconciliationException
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconException" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/exceptions/{id}/resolution:
+    post:
+      tags: [billing]
+      summary: Propose an exception resolution (maker)
+      description: >-
+        Phase 13-3E (ADR-0028 R7). `billing.recon.propose` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.exception.propose` whose operation digest matches {exceptionId, resolutionCode}.
+      operationId: proposeReconciliationResolution
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProposeReconResolution" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconResolutionProposed" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/exceptions/{id}/decision:
+    post:
+      tags: [billing]
+      summary: Approve or reject an exception resolution (checker)
+      description: >-
+        Phase 13-3E (ADR-0028 R7). `billing.recon.approve` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.exception.decide` whose operation digest matches {exceptionId, decision (APPROVE|REJECT), reasonCode, expectedDetailsHash}. 403 `separation_of_duties`; 409 `stale_approval`.
+      operationId: decideReconciliationResolution
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9\\-_.:]{1,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DecideBankRecon" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankReconDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/history:
+    get:
+      tags: [billing]
+      summary: Audit history of one reconciliation item
+      description: >-
+        Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+      operationId: listReconciliationHistory
+      parameters:
+        - { name: entityId, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconHistoryPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -2958,6 +3585,14 @@ components:
             - prepaid.funding.approve
             - prepaid.funding.reject
             - prepaid.funding.cancel
+            - bank_recon.account.propose
+            - bank_recon.account.decide
+            - bank_recon.match.propose
+            - bank_recon.match.decide
+            - bank_recon.reopen.propose
+            - bank_recon.reopen.decide
+            - bank_recon.exception.propose
+            - bank_recon.exception.decide
         operation:
           type: object
           additionalProperties: true
@@ -2977,7 +3612,15 @@ components:
             bankReference, valueDate, idempotencyKey};
             prepaid.funding.approve: {requestId, expectedDetailsHash};
             prepaid.funding.reject: {requestId, reasonCode};
-            prepaid.funding.cancel: {requestId}.
+            prepaid.funding.cancel: {requestId};
+            bank_recon.account.propose: {currency, label, accountIdentifier,
+            valueDateWindowDays (string)}; bank_recon.account.decide /
+            bank_recon.reopen.decide / bank_recon.exception.decide: {<item>Id,
+            decision, reasonCode, expectedDetailsHash}; bank_recon.match.propose:
+            {bankTransactionId, fundingRequestId, reasonCode};
+            bank_recon.match.decide: {matchId, decision, reasonCode,
+            expectedDetailsHash}; bank_recon.reopen.propose: {matchId, reasonCode};
+            bank_recon.exception.propose: {exceptionId, resolutionCode}.
             `idempotencyKey` is the Idempotency-Key header value of the
             billing-account requests and the body field of the governance request.
         code: { type: string, pattern: "^[0-9]{6}$", description: "Current TOTP code (recovery codes are not accepted)" }
@@ -4688,3 +5331,432 @@ components:
           maxItems: 500
           items: { $ref: "#/components/schemas/LcrRouteInput" }
         expectedVersion: { type: integer, minimum: 0, description: "If set, the update applies only when the policy's current version matches." }
+    ProposeBankReceivingAccount:
+      type: object
+      additionalProperties: false
+      required: [currency, label, accountIdentifier, valueDateWindowDays, stepUpGrantId, stepUpAttestation]
+      properties:
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        label: { type: string, minLength: 1, maxLength: 64, description: "Printable; must not start with = + - @" }
+        accountIdentifier: { type: string, maxLength: 64, description: "Bank account identifier (e.g. IBAN). Spaces and hyphens are removed and letters upper-cased; 8-34 letters and digits. Used only for the fingerprint and the last-4 hint; never stored or returned." }
+        valueDateWindowDays: { type: integer, minimum: 0, maximum: 10 }
+        stepUpGrantId: { type: string, format: uuid }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    DecideBankRecon:
+      type: object
+      additionalProperties: false
+      required: [decision, reasonCode, expectedDetailsHash, stepUpGrantId, stepUpAttestation]
+      properties:
+        decision: { type: string, enum: [APPROVE, REJECT] }
+        reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
+        expectedDetailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+        stepUpGrantId: { type: string, format: uuid }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    ProposeReconMatch:
+      type: object
+      additionalProperties: false
+      required: [bankTransactionId, fundingRequestId, reasonCode, stepUpGrantId, stepUpAttestation]
+      properties:
+        bankTransactionId: { type: string, format: uuid }
+        fundingRequestId: { type: string, format: uuid }
+        reasonCode: { type: string, enum: [EXACT_MATCH, REFERENCE_VERIFIED] }
+        stepUpGrantId: { type: string, format: uuid }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    DecideReconMatch:
+      type: object
+      additionalProperties: false
+      required: [decision, reasonCode, expectedDetailsHash, stepUpGrantId, stepUpAttestation]
+      properties:
+        decision: { type: string, enum: [CONFIRM, REJECT] }
+        reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
+        expectedDetailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+        stepUpGrantId: { type: string, format: uuid }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    ProposeReconReopen:
+      type: object
+      additionalProperties: false
+      required: [reasonCode, stepUpGrantId, stepUpAttestation]
+      properties:
+        reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
+        stepUpGrantId: { type: string, format: uuid }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    ProposeReconResolution:
+      type: object
+      additionalProperties: false
+      required: [resolutionCode, stepUpGrantId, stepUpAttestation]
+      properties:
+        resolutionCode: { type: string, enum: [NOT_CUSTOMER_FUNDING, DUPLICATE_EVIDENCE_CONFIRMED, BANK_ERROR_CONFIRMED, REFERRED_FOR_CORRECTION, NO_ACTION_REQUIRED] }
+        stepUpGrantId: { type: string, format: uuid }
+        stepUpAttestation: { type: string, minLength: 16, maxLength: 4096, description: "The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4)" }
+    OpenReconException:
+      type: object
+      additionalProperties: false
+      description: >-
+        At least one of bankTransactionId / fundingRequestId.
+      required: [kind, reasonCode]
+      properties:
+        kind: { type: string, enum: [AMOUNT_MISMATCH, CURRENCY_MISMATCH, AMBIGUOUS_REFERENCE, DATE_DISCREPANCY, DUPLICATE_EVIDENCE, IDENTITY_CONFLICT, UNMATCHED_RECEIPT, UNMATCHED_FUNDING, OTHER] }
+        bankTransactionId: { type: string, format: uuid }
+        fundingRequestId: { type: string, format: uuid }
+        reasonCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
+    ImportBankStatement:
+      type: object
+      additionalProperties: false
+      required: [receivingAccountId, fileName, contentBase64]
+      properties:
+        receivingAccountId: { type: string, format: uuid }
+        fileName: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$" }
+        contentBase64: { type: string, minLength: 4, maxLength: 1398104, description: "The exact file bytes (≤ 1 MiB), standard base64. The server computes the SHA-256." }
+        bankOpeningBalance: { type: string, pattern: "^-?(0|[1-9][0-9]{0,9})(\\.[0-9]{1,6})?$", description: "Optional bank-reported opening balance (major units). Stored as reported; never compared with the ledger." }
+        bankClosingBalance: { type: string, pattern: "^-?(0|[1-9][0-9]{0,9})(\\.[0-9]{1,6})?$", description: "Optional bank-reported closing balance (major units). Stored as reported; never compared with the ledger." }
+    BankReceivingAccountProposed:
+      type: object
+      required: [id, status, detailsHash, accountHint]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+        accountHint: { type: string }
+    BankReconDecision:
+      type: object
+      required: [id, status, decidedAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        decidedAt: { type: string, format: date-time, nullable: true }
+    BankStatementImportResult:
+      type: object
+      required: [importId, preview, contentSha256, rowCount, newCount, duplicateCount, conflictCount, debitCount, exceptionCount, coverageFrom, coverageTo]
+      properties:
+        importId: { type: string, format: uuid, nullable: true }
+        preview: { type: boolean }
+        contentSha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        rowCount: { type: integer }
+        newCount: { type: integer }
+        duplicateCount: { type: integer }
+        conflictCount: { type: integer }
+        debitCount: { type: integer }
+        exceptionCount: { type: integer }
+        coverageFrom: { type: string, format: date, nullable: true }
+        coverageTo: { type: string, format: date, nullable: true }
+    ReconMatchProposed:
+      type: object
+      required: [id, status, candidateClass, requiresReview, detailsHash]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        candidateClass: { type: string, enum: [EXACT, REFERENCE_VARIANT, AMBIGUOUS, AMOUNT_MISMATCH, CURRENCY_MISMATCH, DATE_DISCREPANCY, AMOUNT_DATE_ONLY] }
+        requiresReview: { type: boolean }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+    ReconMatchDecision:
+      type: object
+      required: [id, status, decidedAt, ledgerTransactionId]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        decidedAt: { type: string, format: date-time, nullable: true }
+        ledgerTransactionId: { type: string, format: uuid, nullable: true, description: "The funding's EXISTING ledger transaction (verified; never created by reconciliation)." }
+    ReconReopenProposed:
+      type: object
+      required: [id, status, detailsHash]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+    ReconExceptionOpened:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+    ReconResolutionProposed:
+      type: object
+      required: [id, status, detailsHash]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+    BankReceivingAccount:
+      type: object
+      required: [id, status, currency, label, accountHint, ledgerAccountId, ledgerAccountCode, valueDateWindowDays, detailsHash, proposedByUserId, decidedByUserId, decisionReasonCode, decidedAt, createdAt, importCount, coverageFrom, coverageTo, latestImportAt, latestBankReportedClosingBalance]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, ACTIVE, REJECTED] }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        label: { type: string }
+        accountHint: { type: string, description: "Last four characters of the identifier" }
+        ledgerAccountId: { type: string, format: uuid }
+        ledgerAccountCode: { type: string }
+        valueDateWindowDays: { type: integer }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+        proposedByUserId: { type: string, format: uuid }
+        decidedByUserId: { type: string, format: uuid, nullable: true }
+        decisionReasonCode: { type: string, nullable: true }
+        decidedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        importCount: { type: integer }
+        coverageFrom: { type: string, format: date, nullable: true }
+        coverageTo: { type: string, format: date, nullable: true }
+        latestImportAt: { type: string, format: date-time, nullable: true }
+        latestBankReportedClosingBalance: { allOf: [{ $ref: "#/components/schemas/MoneyAmount" }], nullable: true }
+    BankReceivingAccountList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/BankReceivingAccount" } }
+    BankStatementImport:
+      type: object
+      required: [id, receivingAccountId, accountHint, currency, fileName, contentSha256, rowCount, newCount, duplicateCount, conflictCount, debitCount, coverageFrom, coverageTo, bankReportedOpeningBalance, bankReportedClosingBalance, importedByUserId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        receivingAccountId: { type: string, format: uuid }
+        accountHint: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        fileName: { type: string }
+        contentSha256: { type: string }
+        rowCount: { type: integer }
+        newCount: { type: integer }
+        duplicateCount: { type: integer }
+        conflictCount: { type: integer }
+        debitCount: { type: integer }
+        coverageFrom: { type: string, format: date, nullable: true }
+        coverageTo: { type: string, format: date, nullable: true }
+        bankReportedOpeningBalance: { allOf: [{ $ref: "#/components/schemas/MoneyAmount" }], nullable: true }
+        bankReportedClosingBalance: { allOf: [{ $ref: "#/components/schemas/MoneyAmount" }], nullable: true }
+        importedByUserId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+    BankStatementImportPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/BankStatementImport" } }
+        nextCursor: { type: string, nullable: true }
+    BankTransaction:
+      type: object
+      required: [id, importId, receivingAccountId, accountHint, currency, rowNumber, direction, amount, bankTransactionRef, bankReference, bankReferenceNormalized, bookingDate, valueDate, description, identityKey, state, liveMatchId, liveMatchStatus, unresolvedExceptionCount, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        importId: { type: string, format: uuid }
+        receivingAccountId: { type: string, format: uuid }
+        accountHint: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        rowNumber: { type: integer }
+        direction: { type: string, enum: [CREDIT, DEBIT] }
+        amount: { $ref: "#/components/schemas/MoneyAmount" }
+        bankTransactionRef: { type: string, nullable: true }
+        bankReference: { type: string }
+        bankReferenceNormalized: { type: string }
+        bookingDate: { type: string, format: date }
+        valueDate: { type: string, format: date }
+        description: { type: string, nullable: true }
+        identityKey: { type: string }
+        state: { type: string, enum: [UNMATCHED, MATCH_PROPOSED, RECONCILED, EXPLAINED, REFERRED, EXCEPTION, EXCLUDED_DEBIT] }
+        liveMatchId: { type: string, format: uuid, nullable: true }
+        liveMatchStatus: { type: string, nullable: true }
+        unresolvedExceptionCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+    BankTransactionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/BankTransaction" } }
+        nextCursor: { type: string, nullable: true }
+    ReconFunding:
+      type: object
+      required: [id, tenantId, billingAccountId, accountNumber, currency, amount, bankReference, valueDate, decidedAt, ledgerTransactionId, postingVerified, reconciliationState, liveMatchId, liveMatchStatus, unresolvedExceptionCount]
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        billingAccountId: { type: string, format: uuid }
+        accountNumber: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        amount: { $ref: "#/components/schemas/MoneyAmount" }
+        bankReference: { type: string }
+        valueDate: { type: string, format: date }
+        decidedAt: { type: string, format: date-time, nullable: true }
+        ledgerTransactionId: { type: string, format: uuid, nullable: true }
+        postingVerified: { type: boolean }
+        reconciliationState: { type: string, enum: [UNRECONCILED, MATCH_PROPOSED, RECONCILED] }
+        liveMatchId: { type: string, format: uuid, nullable: true }
+        liveMatchStatus: { type: string, nullable: true }
+        unresolvedExceptionCount: { type: integer }
+    ReconFundingPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ReconFunding" } }
+        nextCursor: { type: string, nullable: true }
+    MatchCandidate:
+      type: object
+      required: [fundingRequestId, tenantId, billingAccountId, currency, amount, bankReference, valueDate, valueDateDifferenceDays, ledgerTransactionId, postingVerified, candidateClass, matchable, requiresReview]
+      properties:
+        fundingRequestId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        billingAccountId: { type: string, format: uuid }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        amount: { $ref: "#/components/schemas/MoneyAmount" }
+        bankReference: { type: string }
+        valueDate: { type: string, format: date }
+        valueDateDifferenceDays: { type: integer }
+        ledgerTransactionId: { type: string, format: uuid, nullable: true }
+        postingVerified: { type: boolean }
+        candidateClass: { type: string, enum: [EXACT, REFERENCE_VARIANT, AMBIGUOUS, AMOUNT_MISMATCH, CURRENCY_MISMATCH, DATE_DISCREPANCY, AMOUNT_DATE_ONLY] }
+        matchable: { type: boolean }
+        requiresReview: { type: boolean }
+    MatchCandidateList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/MatchCandidate" } }
+    ReconMatch:
+      type: object
+      required: [id, status, bankTransactionId, fundingRequestId, ledgerTransactionId, tenantId, receivingAccountId, accountHint, currency, amount, candidateClass, requiresReview, detailsHash, bankReference, fundingBankReference, bankValueDate, fundingValueDate, proposedByUserId, proposeReasonCode, createdAt, decidedByUserId, decisionReasonCode, decidedAt, reopenProposedByUserId, reopenReasonCode, reopenProposedAt, reopenDecidedByUserId, reopenDecisionReasonCode, reopenDecidedAt, reopenDetailsHash]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PROPOSED, CONFIRMED, REJECTED, REOPEN_PROPOSED, REOPENED] }
+        bankTransactionId: { type: string, format: uuid }
+        fundingRequestId: { type: string, format: uuid }
+        ledgerTransactionId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        receivingAccountId: { type: string, format: uuid }
+        accountHint: { type: string }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        amount: { $ref: "#/components/schemas/MoneyAmount" }
+        candidateClass: { type: string, enum: [EXACT, REFERENCE_VARIANT, AMBIGUOUS, AMOUNT_MISMATCH, CURRENCY_MISMATCH, DATE_DISCREPANCY, AMOUNT_DATE_ONLY] }
+        requiresReview: { type: boolean }
+        detailsHash: { type: string, pattern: "^v1:[0-9a-f]{64}$" }
+        bankReference: { type: string }
+        fundingBankReference: { type: string }
+        bankValueDate: { type: string, format: date }
+        fundingValueDate: { type: string, format: date }
+        proposedByUserId: { type: string, format: uuid }
+        proposeReasonCode: { type: string }
+        createdAt: { type: string, format: date-time }
+        decidedByUserId: { type: string, format: uuid, nullable: true }
+        decisionReasonCode: { type: string, nullable: true }
+        decidedAt: { type: string, format: date-time, nullable: true }
+        reopenProposedByUserId: { type: string, format: uuid, nullable: true }
+        reopenReasonCode: { type: string, nullable: true }
+        reopenProposedAt: { type: string, format: date-time, nullable: true }
+        reopenDecidedByUserId: { type: string, format: uuid, nullable: true }
+        reopenDecisionReasonCode: { type: string, nullable: true }
+        reopenDecidedAt: { type: string, format: date-time, nullable: true }
+        reopenDetailsHash: { type: string, nullable: true, pattern: "^v1:[0-9a-f]{64}$" }
+    ReconMatchPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ReconMatch" } }
+        nextCursor: { type: string, nullable: true }
+    ReconException:
+      type: object
+      required: [id, kind, status, currency, bankTransactionId, receivingAccountId, accountHint, bankAmount, bankDirection, bankReference, bankValueDate, fundingRequestId, fundingAmount, fundingBankReference, fundingValueDate, openReasonCode, openedByUserId, createdAt, ageDays, resolutionCode, detailsHash, resolutionProposedByUserId, resolutionProposedAt, resolvedByUserId, resolvedAt]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string }
+        status: { type: string, enum: [OPEN, RESOLUTION_PROPOSED, RESOLVED] }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        bankTransactionId: { type: string, format: uuid, nullable: true }
+        receivingAccountId: { type: string, format: uuid, nullable: true }
+        accountHint: { type: string, nullable: true }
+        bankAmount: { allOf: [{ $ref: "#/components/schemas/MoneyAmount" }], nullable: true }
+        bankDirection: { type: string, nullable: true }
+        bankReference: { type: string, nullable: true }
+        bankValueDate: { type: string, format: date, nullable: true }
+        fundingRequestId: { type: string, format: uuid, nullable: true }
+        fundingAmount: { allOf: [{ $ref: "#/components/schemas/MoneyAmount" }], nullable: true }
+        fundingBankReference: { type: string, nullable: true }
+        fundingValueDate: { type: string, format: date, nullable: true }
+        openReasonCode: { type: string }
+        openedByUserId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        ageDays: { type: integer }
+        resolutionCode: { type: string, nullable: true }
+        detailsHash: { type: string, nullable: true, pattern: "^v1:[0-9a-f]{64}$" }
+        resolutionProposedByUserId: { type: string, format: uuid, nullable: true }
+        resolutionProposedAt: { type: string, format: date-time, nullable: true }
+        resolvedByUserId: { type: string, format: uuid, nullable: true }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+    ReconExceptionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ReconException" } }
+        nextCursor: { type: string, nullable: true }
+    ReconCountAmount:
+      type: object
+      required: [count, amount]
+      properties:
+        count: { type: integer }
+        amount: { $ref: "#/components/schemas/MoneyAmount" }
+    ReconCurrencySummary:
+      type: object
+      description: >-
+        Per-currency reconciliation figures (never aggregated across currencies). cashClearingLedgerBalance is the ledger balance of cash_clearing:<currency>; a bank balance is not required to equal it.
+      required: [currency, receivingAccountCount, importedReceipts, reconciledReceipts, matchProposedReceipts, explainedReceipts, referredReceipts, exceptionReceipts, unmatchedReceipts, excludedDebits, postedFunding, reconciledFunding, unreconciledFunding, unresolvedExceptions, cashClearingLedgerBalance, coverageFrom, coverageTo]
+      properties:
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        receivingAccountCount: { type: integer }
+        importedReceipts: { $ref: "#/components/schemas/ReconCountAmount" }
+        reconciledReceipts: { $ref: "#/components/schemas/ReconCountAmount" }
+        matchProposedReceipts: { $ref: "#/components/schemas/ReconCountAmount" }
+        explainedReceipts: { $ref: "#/components/schemas/ReconCountAmount" }
+        referredReceipts: { $ref: "#/components/schemas/ReconCountAmount" }
+        exceptionReceipts: { $ref: "#/components/schemas/ReconCountAmount" }
+        unmatchedReceipts:
+          allOf:
+            - { $ref: "#/components/schemas/ReconCountAmount" }
+            - type: object
+              required: [aged0To7Days, aged8To30Days, agedOver30Days, oldestDays]
+              properties:
+                aged0To7Days: { type: integer }
+                aged8To30Days: { type: integer }
+                agedOver30Days: { type: integer }
+                oldestDays: { type: integer, nullable: true }
+        excludedDebits: { $ref: "#/components/schemas/ReconCountAmount" }
+        postedFunding: { $ref: "#/components/schemas/ReconCountAmount" }
+        reconciledFunding: { $ref: "#/components/schemas/ReconCountAmount" }
+        unreconciledFunding:
+          allOf:
+            - { $ref: "#/components/schemas/ReconCountAmount" }
+            - type: object
+              required: [oldestDays]
+              properties:
+                oldestDays: { type: integer, nullable: true }
+        unresolvedExceptions:
+          type: object
+          required: [count, oldestDays]
+          properties:
+            count: { type: integer }
+            oldestDays: { type: integer, nullable: true }
+        cashClearingLedgerBalance: { $ref: "#/components/schemas/MoneyAmount" }
+        coverageFrom: { type: string, format: date, nullable: true }
+        coverageTo: { type: string, format: date, nullable: true }
+    BankReconSummary:
+      type: object
+      required: [asOf, currencies]
+      properties:
+        asOf: { type: string, format: date-time }
+        currencies: { type: array, items: { $ref: "#/components/schemas/ReconCurrencySummary" } }
+    ReconHistoryEvent:
+      type: object
+      required: [id, operation, decision, actorUserId, permission, reasonCode, before, after, details, ledgerTransactionId, correlationId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        operation: { type: string }
+        decision: { type: string }
+        actorUserId: { type: string, format: uuid }
+        permission: { type: string, nullable: true }
+        reasonCode: { type: string }
+        before: { type: object, nullable: true, additionalProperties: true }
+        after: { type: object, nullable: true, additionalProperties: true }
+        details: { type: object, nullable: true, additionalProperties: true }
+        ledgerTransactionId: { type: string, format: uuid, nullable: true }
+        correlationId: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+    ReconHistoryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ReconHistoryEvent" } }
+        nextCursor: { type: string, nullable: true }

@@ -1350,3 +1350,73 @@ Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4F; E2E `financial-balances.e2e
   - no rate limit on these authenticated reads (existing limits cover authentication, step-up and node
     heartbeats only); cost is bounded per request by the 5 s statement timeout and the pool (OPS-POOL-001);
   - statements are not immutable documents.
+
+## Bank reconciliation and financial exceptions (Phase 13-3E, 2026-12-03, ADR-0028; NOT deployed)
+
+Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4G; E2E `bank-reconciliation.e2e` (A–G) and
+`financial-trust-boundary.e2e` (pinned definer sets).
+
+- **No money movement:** reconciliation definers never write a ledger, funding or balance row (R1;
+  asserted in migration 40 and in `BANK_RECON_DRIFT_OK`). E2E A1 proves the ledger is unchanged across a
+  real maker-checker confirmation.
+- **Authority:** four governed PLATFORM-only keys `billing.recon.read|import|propose|approve`
+  (wildcard-excluded, MFA-only, in no system role, effective only through an ACTIVE governed assignment).
+  CUSTOMER / RESELLER members, `*` holders and owners get 403; the web route is hidden and guarded for
+  them (UX only).
+- **Process isolation:** writes go API → finance service (signed internal call) → `telvyn_finance` →
+  SECURITY DEFINER writers owned by `telvyn_ledger_fn`. `telvyn_app` can execute only the ten readers;
+  it cannot touch the tables, writers or helpers (`PRIV_CHECK_BANK_RECON_OK`; trust-boundary pinned
+  sets).
+- **Maker-checker:** every account registration, match, reopen and exception resolution needs a
+  proposer and a different decider, both holding the right key. Self-decision is refused even with both
+  keys (`RC020`); in the UI the proposer sees "Awaiting another approver" instead of decision buttons. The decider must confirm the
+  exact reviewed details (`expectedDetailsHash`, `v1:<64 hex>`): any change after review is `RC012`
+  (stale). A proposer who has lost the key is refused at decision time (`RC021`).
+- **Evidence-producer segregation (migration 44):** the user who imported a bank transaction's
+  statement, and the user who requested or approved the funding request, can neither propose nor
+  confirm a match between them (`RC020`, E2E C8). Without this, one person could approve a funding that
+  never arrived, import a matching row and propose it, leaving an honest checker an EXACT candidate.
+- **Step-up:** each proposal and decision needs a TOTP step-up grant bound to the operation details
+  (operation digest), single use, short-lived, issued by the authentication service; the
+  grant is consumed in the same transaction as the change. Bank-reconciliation purposes need no out-of-band
+  confirmation code (no money moves).
+- **Ledger verification:** matching trusts only APPROVED funding whose committed ledger transaction is
+  re-verified at proposal and at confirmation (R12, `RC040`).
+- **Input:** strict Zod DTOs; the CSV parser refuses non-UTF-8, control and invisible formatting
+  characters (bidirectional overrides / isolates, zero-width, word joiner, embedded BOM), multi-line fields,
+  formula-leading cells, future or impossible dates, extra columns, more than 2,000 rows or 1 MiB
+  (ADR-0028 R3). Only the statement route family accepts a 1,536 KiB JSON body; on the internal link
+  only the import / preview operations accept up to 2 MiB.
+- **Evidence integrity:** imports and bank transactions are immutable (`RC091`) and never deleted
+  (`RC092`); file and row dedup; identity conflicts open exceptions instead of merging.
+- **Audit:** ALLOWED `bank_recon.*` rows are written inside the definer and required at commit
+  (deferred `RC090`); `FA006` allows them only from the definer owner. DENIED rows come from the
+  service's `FinancialAuditDenialRecorder`. Platform reads write operational audit rows
+  (`bank_recon.*_read`). No account identifier, description, confirmation code or grant id is put in
+  audit metadata; history reads never return `stepUpGrantId` (migration 42), and the history API
+  passes only an allow-listed set of scalar `details` keys (the account fingerprint, grant ids and
+  digests the definers record are never served).
+- **Data minimization:** the full bank account identifier is used only to derive a fingerprint and a
+  last-4 hint; it is never stored, logged or returned.
+- **Independent security review (2026-12-03, read-only subagent over the 13-3E diff vs `34660f1`):**
+  0 critical, 0 high, 2 medium, 4 low, 2 informational. Fixed in this phase: evidence-producer
+  segregation of duties (medium → migration 44); history `details` allow-list (low); 23505 on the
+  one-open-exception index → 503 `busy` instead of 500 (low); import connection wait 2 s so its 14 s
+  budget fits the 15 s finance call (low); CSV currency `Object.hasOwn` and invisible-character
+  refusal (info). Verified clean: no ledger / funding / balance write path; TS + DB authorization;
+  step-up binding and replay; strict input; no web XSS sink; one live match per side.
+- **Residuals:**
+  - **RECON-LOCK-001 (medium, availability; owner decision, 13-3F):** an import / preview holds the
+    platform tenant's governance advisory lock for the whole transaction (≤ 12 s), so other platform
+    finance actions may return 503 `busy` meanwhile; previews need no step-up. The import also opens
+    conflict exceptions on existing bank transactions without locking them (low). Fixing either changes
+    the 13-3C governance lock protocol.
+  - **RECON-RATE-001 (low):** no per-user rate limit on the 1.5 MiB statement routes; the body is parsed
+    before the platform check (refusals are audited).
+  - **RECON-OWNER-001 (info):** the reconciliation definers share the owner `telvyn_ledger_fn`, which can
+    write ledger / funding rows; R1 is enforced by the migration assertions and the drift check over the
+    function source, not by privileges. A dedicated owner role is proposed for 13-3F.
+  - RR-2-AUD-META unchanged: the financial service still writes DENIED rows; no new ALLOWED path;
+  - reads have no dedicated rate limit (bounded by statement timeouts and the pool, as 13-3D);
+  - one-to-one matching only; split or aggregated bank receipts need an exception;
+  - production needs real bank evidence and an operational acceptance (ADR-0028 Consequences).

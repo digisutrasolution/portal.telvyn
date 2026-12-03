@@ -91,6 +91,18 @@ describe("financial authorization catalog rules (Phase 13-2B S1, BA-08)", () => 
   });
 });
 
+describe("bank reconciliation keys (Phase 13-3E, ADR-0028 R8)", () => {
+  const KEYS = ["billing.recon.read", "billing.recon.import", "billing.recon.propose", "billing.recon.approve"];
+  it("are catalogued, wildcard-excluded and covered by no wildcard or system role", () => {
+    for (const k of KEYS) {
+      expect(ALL_PERMISSION_KEYS).toContain(k);
+      expect(WILDCARD_EXCLUDED_KEYS.has(k)).toBe(true);
+      for (const w of ["*", "billing.*", "billing.recon.*"]) expect(expandGrants([w])).not.toContain(k);
+      for (const role of SYSTEM_ROLES) expect(expandGrants(role.permissions)).not.toContain(k);
+    }
+  });
+});
+
 describe("protected financial authority parity (Phase 13-3A, ADR-0023 TB-R3)", () => {
   // The database guards protect a permission iff its key matches ^billing\. — the
   // TypeScript wildcard-excluded set must be exactly that set, or a key could be

@@ -700,4 +700,66 @@ $$;
 
 \echo 'PRIV_CHECK_FUNDING_OK: runtime role denied funding requests, confirmations, the authn outbox and every funding / digest function.'
 
+-- =============================================================================
+-- Phase 13-3E (ADR-0028 R9): the general runtime role holds nothing on the
+-- reconciliation tables and cannot execute any reconciliation writer or helper.
+-- Its read definers authorize per call: without an ACTIVE billing.recon.read
+-- assignment on a PLATFORM membership they refuse with RD001.
+-- =============================================================================
+DO $$
+DECLARE
+  stmt text;
+  denied text[] := ARRAY[
+    'SELECT count(*) FROM "BankReceivingAccount"',
+    'INSERT INTO "BankReceivingAccount"("currency") VALUES (''USD'')',
+    'UPDATE "BankReceivingAccount" SET "status" = ''ACTIVE'' WHERE false',
+    'SELECT count(*) FROM "BankStatementImport"',
+    'INSERT INTO "BankStatementImport"("fileName") VALUES (''x'')',
+    'SELECT count(*) FROM "BankTransaction"',
+    'UPDATE "BankTransaction" SET "amountMicros" = 1 WHERE false',
+    'DELETE FROM "BankTransaction" WHERE false',
+    'SELECT count(*) FROM "ReconciliationMatch"',
+    'UPDATE "ReconciliationMatch" SET "status" = ''CONFIRMED'' WHERE false',
+    'SELECT count(*) FROM "ReconciliationException"',
+    'UPDATE "ReconciliationException" SET "status" = ''RESOLVED'' WHERE false',
+    'SELECT * FROM billing.bank_recon_account_propose(uuidv7(),uuidv7(),uuidv7(),uuidv7(),''USD'',''x'',''ABCDEFGH'',1)',
+    'SELECT * FROM billing.bank_recon_account_decide(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''APPROVE'',''OK_X'',''v1:x'')',
+    'SELECT * FROM billing.bank_recon_import(uuidv7(),uuidv7(),uuidv7(),''x'',''x'',''[]''::jsonb,NULL,NULL)',
+    'SELECT * FROM billing.bank_recon_match_propose(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''EXACT_MATCH'')',
+    'SELECT * FROM billing.bank_recon_match_decide(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''CONFIRM'',''OK_X'',''v1:x'')',
+    'SELECT * FROM billing.bank_recon_reopen_propose(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''WHY_X'')',
+    'SELECT * FROM billing.bank_recon_reopen_decide(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''APPROVE'',''OK_X'',''v1:x'')',
+    'SELECT * FROM billing.bank_recon_exception_open(uuidv7(),uuidv7(),''OTHER'',uuidv7(),NULL,''WHY_X'')',
+    'SELECT * FROM billing.bank_recon_exception_propose(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''NO_ACTION_REQUIRED'')',
+    'SELECT * FROM billing.bank_recon_exception_decide(uuidv7(),uuidv7(),uuidv7(),uuidv7(),uuidv7(),''APPROVE'',''OK_X'',''v1:x'')',
+    'SELECT billing.bank_recon_actor_hold(uuidv7(),uuidv7(),''billing.recon.read'',''ACTOR'')',
+    'SELECT billing.bank_recon_classify(uuidv7(),uuidv7())',
+    'SELECT billing.bank_recon_verified_posting(uuidv7())',
+    'SELECT billing.bank_recon_audit(''bank_recon.x'',NULL,''X_X'',uuidv7(),uuidv7(),NULL,uuidv7(),NULL,''OPEN'',NULL,NULL)'
+  ];
+BEGIN
+  IF to_regclass('public."BankTransaction"') IS NULL OR to_regclass('public."ReconciliationMatch"') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: 13-3E tables missing (bank reconciliation migration not applied)';
+  END IF;
+  FOREACH stmt IN ARRAY denied LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on the 13-3E reconciliation surface: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: 13-3E op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+  -- The read definer is callable but refuses an unauthorized actor (RD001).
+  BEGIN
+    PERFORM * FROM billing.bank_recon_summary_read(uuidv7(), uuidv7());
+    RAISE EXCEPTION 'PRIV_FAIL: bank_recon_summary_read answered an unauthorized actor';
+  EXCEPTION WHEN SQLSTATE 'RD001' THEN NULL;
+  END;
+END
+$$;
+
+\echo 'PRIV_CHECK_BANK_RECON_OK: runtime role denied the reconciliation tables, writers and helpers; reads refuse unauthorized actors.'
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

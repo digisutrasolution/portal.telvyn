@@ -324,6 +324,54 @@ Read-only. Nothing in 13-3D posts, reverses, refunds, reserves, rates or charges
 - **Not in scope (deferred):** exports (CSV / PDF / email / scheduled), immutable issued statements,
   available-to-spend, reservations, exposure, reseller subtree visibility.
 
+## Bank reconciliation and financial exceptions — Phase 13-3E (2026-12-03, ADR-0028; implemented, NOT deployed)
+
+Reconciliation checks each operator-attested funding against the bank's own record. It **never creates,
+reverses or changes a ledger posting, a funding request or a balance** (R1): a confirmed match records
+evidence only.
+
+- **Two independent sources:** imported bank-statement transactions, and the committed ledger postings of
+  APPROVED `prepaid.funding.manual` requests. Request status alone is never trusted: at proposal and at
+  confirmation the database re-verifies the funding's two ledger legs (+micros on `cash_clearing:<CUR>`,
+  −micros on the customer's `customer_funds`) against the bank amount (R12, `RC040`).
+- **Receiving accounts:** a registry of the platform's bank accounts, each mapped to its currency's
+  `cash_clearing` ledger account. Registration is maker-checker (PENDING → ACTIVE / REJECTED). The full
+  account identifier is used only for a fingerprint and a last-4 hint; it is never stored or returned.
+- **Statement import:** strict CSV template (ADR-0028 R3), ≤ 1 MiB, ≤ 2,000 rows, one account and one
+  currency per file. Preview first (rolled back, stores nothing), then import. Duplicates: the same file
+  is refused (`RC031`); a repeated row is counted as a duplicate; the same bank id with different
+  content becomes an `IDENTITY_CONFLICT` exception. Debits are imported as `EXCLUDED_DEBIT` and never
+  matched. Bank-declared opening / closing balances are stored as reported and **never compared with
+  `cash_clearing`** (the bank account may carry unrelated movements).
+- **Money:** integer micros throughout; amounts are checked against the currency's minor digits.
+- **Candidates (deterministic, never decisions):** for a bank credit, APPROVED funding in the same
+  currency is classed `EXACT`, `REFERENCE_VARIANT`, `AMBIGUOUS` or `AMOUNT_DATE_ONLY` (proposable), or
+  `AMOUNT_MISMATCH`, `CURRENCY_MISMATCH`, `DATE_DISCREPANCY` (not proposable: raise an exception).
+  `AMBIGUOUS` means another APPROVED, unmatched funding has the same amount within the account's
+  value-date window.
+- **Matching:** one bank credit ↔ one funding, never automatic. A maker proposes (`EXACT_MATCH` or
+  `REFERENCE_VERIFIED`); a different checker confirms or rejects. A confirmed match can be reopened only
+  by maker-checker. States: bank `UNMATCHED → MATCH_PROPOSED → RECONCILED` (or `EXPLAINED`, `REFERRED`,
+  `EXCEPTION`, `EXCLUDED_DEBIT`); funding `UNRECONCILED → MATCH_PROPOSED → RECONCILED`.
+- **Exceptions:** `AMOUNT_MISMATCH`, `CURRENCY_MISMATCH`, `AMBIGUOUS_REFERENCE`, `DATE_DISCREPANCY`,
+  `DUPLICATE_EVIDENCE`, `IDENTITY_CONFLICT`, `UNMATCHED_RECEIPT`, `UNMATCHED_FUNDING`, `OTHER`. Opened
+  without step-up; resolved by maker-checker with `NOT_CUSTOMER_FUNDING`, `DUPLICATE_EVIDENCE_CONFIRMED`,
+  `BANK_ERROR_CONFIRMED` (the receipt becomes `EXPLAINED`), `REFERRED_FOR_CORRECTION` (`REFERRED`) or
+  `NO_ACTION_REQUIRED`. A correction of the funding itself (reversal, refund) is out of scope
+  (FUND-REV-001, FUND-REFUND-001).
+- **Summary:** per currency, never added across currencies: imported, reconciled, proposed, unmatched
+  (with ageing), explained / referred, excluded debits, posted / reconciled / unreconciled funding,
+  unresolved exceptions, the `cash_clearing` ledger balance and statement coverage.
+- **Worked example (EXECUTED, E2E A1):** a real USD 2,500.00 maker-checker funding; an independently
+  imported USD 2,500.00 bank receipt; an `EXACT` candidate; proposal and confirmation by two people with
+  real TOTP step-up; the match records the funding's ledger transaction id. `LedgerTransaction` /
+  `LedgerLeg` counts and the `cash_clearing` / customer sums are identical before and after.
+- **Authority:** governed PLATFORM-only keys `billing.recon.read`, `billing.recon.import`,
+  `billing.recon.propose`, `billing.recon.approve` (ADR-0024; wildcard-excluded, MFA). A proposer can
+  never decide their own proposal, even with both keys.
+- **Not in scope:** reversals, refunds, payment gateways, live bank feeds, many-to-one matching,
+  receiving-account retirement, usage charging.
+
 ## Principles — PLANNED (locked by constitution)
 
 - Integer-minor-unit, currency-tagged money — no floats anywhere

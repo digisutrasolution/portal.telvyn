@@ -14,10 +14,12 @@ describe("requiredPermissionForPath", () => {
     expect(requiredPermissionForPath("/cdrs")).toBe("cdr.read");
     expect(requiredPermissionForPath("/admin")).toBe("member.read");
     expect(requiredPermissionForPath("/infrastructure")).toBe("telecom.read");
+    expect(requiredPermissionForPath("/reconciliation")).toBe("billing.recon.read");
   });
 
   it("marks the NOC infrastructure route platform-only", () => {
     expect(navItemForPath("/infrastructure")?.platform).toBe(true);
+    expect(navItemForPath("/reconciliation")?.platform).toBe(true);
     expect(navItemForPath("/numbers")?.platform).toBeUndefined();
   });
 

@@ -897,3 +897,83 @@ window is open (`telvyn_ledger_fn` SET), and S8 `financial_read_authorize` and 1
   - `verify-clean`: 38 and 39 applied additively (39 / 0 failed), checksums equal to the LF files, drift
     17/17, privilege OK.
   Next free scratch: `_18`.
+
+## Bank reconciliation — migrations 40–47 (Phase 13-3E, 2026-12-03, ADR-0028; not deployed)
+
+`20261204090000_bank_reconciliation` (40th, additive; PostgreSQL 18+; preconditions: the migration
+window is open (`telvyn_fin_gov` and `telvyn_ledger_fn` SET), the 13-3C / 13-3D functions exist and no
+`billing.recon.*` policy exists yet). No existing row is modified or deleted.
+
+- **Tables** (UUIDv7 ids, `createdAt` everywhere, FKs and indexes, no soft delete — evidence is never
+  deleted). `updatedAt` exists on the three tables with a state machine (accounts, matches,
+  exceptions); `BankStatementImport` and `BankTransaction` are insert-only evidence (any UPDATE is
+  refused by their guard), so they deliberately carry no `updatedAt`:
+
+  | Table | Holds |
+  |---|---|
+  | `BankReceivingAccount` | the platform's bank accounts: currency, label, account fingerprint (SHA-256) and last-4 hint (never the identifier), value-date window, mapped `cash_clearing:<CUR>` ledger account, PENDING / ACTIVE / REJECTED with maker-checker ids and step-up grant ids |
+  | `BankStatementImport` | one per imported file: receiving account, currency, file name, SHA-256 of the bytes, row / new / duplicate / conflict / debit counts, coverage dates, optional bank-declared opening / closing balance (micros), importer |
+  | `BankTransaction` | one per unique statement row: direction, amount micros, bank transaction id and reference (original + normalized), booking / value dates, description, identity key |
+  | `ReconciliationMatch` | one bank credit ↔ one APPROVED funding: candidate class, reason, ledger transaction id, PROPOSED / CONFIRMED / REJECTED / REOPEN_PROPOSED / REOPENED with maker-checker, details hashes and step-up grant ids |
+  | `ReconciliationException` | kind, bank transaction and / or funding, OPEN / RESOLUTION_PROPOSED / RESOLVED, resolution code, maker-checker |
+
+- **Uniqueness:** file per account (`receivingAccountId, contentSha256`); row identity per account
+  (`receivingAccountId, identityKey`); one live account per fingerprint (`status <> 'REJECTED'`); one
+  live match per bank transaction and per funding (`PROPOSED`, `CONFIRMED`, `REOPEN_PROPOSED`); one
+  unresolved exception per kind and item.
+- **Guards:** per table, a BEFORE trigger enforces the state machine and immutable columns, a writer guard
+  allows writes only from the definer owner, and a TRUNCATE guard refuses truncation. Deferred constraint
+  triggers (`*_audit_required`, `RC090`) refuse a commit without the same-transaction ALLOWED
+  `FinancialAuditEvent`. `financial_audit_funding_guard` (`FA006`) is replaced by a superset: ALLOWED
+  `bank_recon.*` rows only from the definer owner.
+- **Functions** (owner `telvyn_ledger_fn`, `search_path = pg_catalog, pg_temp`, PUBLIC revoked, no
+  dynamic SQL): ten writers, EXECUTE `telvyn_finance` only (`bank_recon_account_propose|decide`,
+  `bank_recon_import`, `bank_recon_match_propose|decide`, `bank_recon_reopen_propose|decide`,
+  `bank_recon_exception_open|propose|decide`); ten readers, EXECUTE `telvyn_app` only, each
+  authorized by `financial_read_authorize(…, 'billing.recon.read', 'PLATFORM', …)`
+  (`bank_recon_accounts|imports|transactions|fundings|candidates|matches|exceptions|summary|history_read`,
+  and since migration 47 `bank_recon_account_read`);
+  internal helpers (`bank_recon_bank_state`, `bank_recon_bank_explained`, `bank_recon_classify`, …) with
+  no grant. No function writes `LedgerTransaction`, `LedgerLeg`, `LedgerPostingAuthorization`,
+  `PrepaidFundingRequest` or a balance (asserted; drift-checked).
+- **Policies:** four `FinancialPermissionPolicy` rows `billing.recon.read|import|propose|approve`,
+  `GOVERNED`, PLATFORM only. No assignment.
+- **Follow-up migrations (same phase, additive, same window, `CREATE OR REPLACE` / owner re-create):**
+  - **41 `20261204100000_bank_recon_import_set_based`:** `bank_recon_import` pass 2 is one set-based CTE
+    and pass 3 one `INSERT … SELECT FROM unnest(…) WITH ORDINALITY`. The first version grew `jsonb`
+    in a loop: 48.3 s for 5,000 appends versus 30 ms with arrays.
+  - **42 `20261204110000_bank_recon_history_read_columns`:** `bank_recon_history_read` re-created
+    without `stepUpGrantId`, a column its owner holds no SELECT on (every history read failed with
+    42501). Grantees asserted `telvyn_app, telvyn_ledger_fn`.
+  - **43 `20261204120000_bank_recon_reader_state_inline`:** `bank_recon_transactions_read` and
+    `bank_recon_summary_read` inline the bank-state rule as index-backed `EXISTS` predicates instead of
+    calling `bank_recon_bank_state(id)` per row (a function with `SET search_path` is never inlined).
+    The migration proves equality with the canonical function for every existing row (5,026 / 5,026 on
+    `verify-clean`). Transactions read with a state filter: 7.3 s → ~0.1 s; summary: 2.9–4.9 s →
+    0.19–0.43 s.
+  - **44 `20261204130000_bank_recon_match_segregation`:** new internal helper
+    `bank_recon_match_sod(actor, bank transaction, funding)` (no runtime EXECUTE) refuses (`RC020`) the
+    statement importer and the funding requester / approver; `bank_recon_match_propose` calls it after
+    the match invariants, `bank_recon_match_decide` on CONFIRM. Grantees asserted `telvyn_finance,
+    telvyn_ledger_fn`.
+  - **45 `20261204140000_bank_recon_readers_jit_off`:** `ALTER FUNCTION … SET jit = off` on all nine
+    readers. With 15,072 bank transactions the summary took 4.67 s, 4.38 s of it JIT compilation; without
+    JIT 0.58 s. Body, owner and ACL unchanged (asserted).
+  - **46 `20261204150000_bank_recon_statement_row_limit`:** `bank_recon_import` re-created with the row
+    bound 1–2,000 (was 5,000); everything else byte-for-byte migration 41. A 5,000-row import exceeded
+    its 12 s transaction budget under full-suite load (ADR-0028 A9). Owner, hardening and ACL asserted.
+  - **47 `20261204160000_bank_recon_account_read`:** new reader `bank_recon_account_read(actor, tenant,
+    account)` (one account by id; the list stays bounded at 200), `jit = off`, EXECUTE `telvyn_app` only
+    (asserted). With 241 accounts the API's by-id lookup through the list answered 404 (ADR-0028 A10).
+- **Drift / privilege:** `BANK_RECON_DRIFT_OK` (definers, no ledger writes, PLATFORM reads, guards,
+  deferred `RC090`, uniqueness, `FA006` superset, policies, ACLs and — since migration 43 — the pinned
+  bank-state rule inlined in both readers; since 44 the evidence-producer segregation in propose /
+  decide; since 45 `jit=off` on every reader). The `telvyn_app` / `telvyn_finance` EXECUTE allowlists list
+  the ten readers and ten writers. `PRIV_CHECK_BANK_RECON_OK`: the runtime role cannot touch the tables,
+  writers or helpers, and reads refuse unauthorized actors.
+- **Rollback:** previous release plus a forward migration revoking EXECUTE (ADR-0028 R16). Imported
+  evidence is never deleted.
+- **Replay evidence (2026-12-03):** a fresh scratch database (`telvyn_trust_scratch_21`) migrated from
+  empty to 45 migrations with seed: drift 18 / 18 `_OK`, privilege 5 / 5 `_OK`; the checksums of all 45
+  migrations match `verify-clean` (0 mismatch, 0 database-only). Migrations 43–45 were each dry-run in a
+  rolled-back transaction on scratch 20 before being applied to `verify-clean`.

@@ -6,6 +6,40 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-03 — **Phase 13-3E: bank reconciliation and financial exception management (ADR-0028,
+  FUND-RECON-001).** Branch `feat/phase-13-3e-bank-reconciliation`; not deployed. Reconciliation never
+  creates, reverses or changes a ledger posting or balance (R1). Eight additive migrations:
+  - `20261204090000_bank_reconciliation` (40th): tables `BankReceivingAccount`, `BankStatementImport`,
+    `BankTransaction`, `ReconciliationMatch`, `ReconciliationException`; four governed PLATFORM-only keys
+    `billing.recon.read|import|propose|approve`; ten finance-only writer definers and nine `telvyn_app`
+    read definers (`billing.bank_recon_*`); deferred `RC090` audit triggers; `FA006` superset.
+  - `20261204100000_bank_recon_import_set_based` (41st): set-based import (the first version was quadratic).
+  - `20261204110000_bank_recon_history_read_columns` (42nd): history read without `stepUpGrantId`.
+  - `20261204120000_bank_recon_reader_state_inline` (43rd): set-based bank state in the transactions and
+    summary readers (7.3 s → ~0.1 s on 5,026 transactions).
+  - `20261204130000_bank_recon_match_segregation` (44th): the statement importer and the funding
+    requester / approver can neither propose nor confirm the match (`RC020`; security review, medium).
+  - `20261204140000_bank_recon_readers_jit_off` (45th): reconciliation readers run without JIT (summary
+    on 15,072 transactions 4.67 s → 0.58 s).
+  - `20261204150000_bank_recon_statement_row_limit` (46th): statements hold 1–2,000 rows (a 5,000-row
+    import exceeded its 12 s budget under load).
+  - `20261204160000_bank_recon_account_read` (47th): by-id receiving-account reader (the list is bounded
+    at 200; a valid id beyond it answered 404).
+
+  API `/v1/platform/bank-reconciliation/…`: summary; receiving accounts (propose / decide); statement
+  preview and import (strict CSV, ≤ 1 MiB, ≤ 2,000 rows, file and row dedup); transactions and
+  candidates; fundings; matches (propose / decide / reopen / reopen-decision); exceptions (open / propose
+  resolution / decide); history. Maker-checker with TOTP step-up bound to the reviewed evidence for every
+  decision. Only APPROVED, ledger-verified funding can be matched; matching is one-to-one and never
+  automatic. The statement routes get a 1,536 KiB JSON limit (route-scoped; named `statementUploadBody` so
+  Nest still registers its global parser). `express` is now a direct API dependency (same version, no new
+  package). Web: PLATFORM-only `/reconciliation` (Overview, Import, Matching, Exceptions, History; nav key
+  `billing.recon.read`). Drift `BANK_RECON_DRIFT_OK` (now also pins the bank-state rule) and
+  `PRIV_CHECK_BANK_RECON_OK`; E2E `bank-reconciliation` (26 tests, A–H). Independent security review:
+  0 critical / 0 high; the medium segregation-of-duties gap and the low / info items fixed in phase
+  (history `details` allow-list, 23505 → 503 `busy`, import connection wait 2 s, CSV `Object.hasOwn` and
+  invisible-character refusal); RECON-LOCK-001, RECON-RATE-001 and RECON-OWNER-001 tracked for 13-3F. Acceptance §4G records the PR #48
+  CI evidence (PR job 143616479517 + audit 143616479830; post-merge job 143628427361 + audit 143628426893).
 - 2026-12-02 — **Phase 13-3D: financial balances, transaction history and on-demand statements (ADR-0027).**
   Branch `feat/phase-13-3d-financial-statements`; not deployed. Read-only, ledger-derived (no projection, no
   wallet table, no new index). Migrations `20261203090000_financial_balances_statements` (38th, additive) and

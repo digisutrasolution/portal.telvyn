@@ -573,3 +573,38 @@ SELECT a."code", SUM(l."amountMicros") AS raw_micros, -SUM(l."amountMicros") AS 
  WHERE a."code" = 'customer_funds:<account number>'
  GROUP BY a."code";
 ```
+
+## Bank reconciliation (Phase 13-3E, ADR-0028) — not deployed
+
+- **Migrate:** migrations 40–47 run inside the normal ledger migration window (`ledger-migration-pre.sql`
+  → `prisma migrate deploy` → `ledger-migration-post.sql`). The drift check must then echo
+  `BANK_RECON_DRIFT_OK` and the privilege check `PRIV_CHECK_BANK_RECON_OK`. Rows written: four policy
+  rows. If a migration fails, `prisma migrate deploy` leaves an unfinished `_prisma_migrations` row and
+  the E2E Gate B refuses the database (`MIGRATION_INCOMPLETE`): fix forward on a disposable copy, never
+  edit or delete the row by hand on a shared database.
+- **Enable for people:** assign `billing.recon.read` plus exactly one of `billing.recon.import`,
+  `billing.recon.propose`, `billing.recon.approve` through governance (ADR-0024 maker-checker). Keep at
+  least two approvers so no decision waits on the proposer.
+- **Daily flow:** register the receiving account (maker) → approve it (checker) → preview, then import
+  the bank's CSV → for each unmatched credit open candidates → propose (maker) → confirm (checker), or
+  open an exception and resolve it by maker-checker. Debits are excluded automatically.
+- **Symptoms:**
+  - `409 file already imported`: the same bytes were imported before for this account; nothing to do.
+  - Import shows conflicts: the bank sent the same transaction id with different content; an
+    `IDENTITY_CONFLICT` exception is open — ask the bank which is correct, then resolve.
+  - `409 stale` on a decision: the item changed after review; reload and review again.
+  - `409 ledger verification failed`: the funding's posting does not match its request — treat as a
+    ledger integrity incident (run the drift check; do not match).
+  - Candidate `AMBIGUOUS`: two approved fundings share the amount within the window; check the reference
+    before proposing.
+  - `503 busy`: lock contention, timeout or finance service down; retry after `Retry-After`.
+- **What reconciliation never does:** change a balance, reverse or refund a funding. A wrong funding is
+  referred (`REFERRED_FOR_CORRECTION`) and corrected by the future reversal / refund workflow
+  (FUND-REV-001 / FUND-REFUND-001).
+- **Unresolved items per currency (read-only, database operator):**
+
+```sql
+SELECT "currency", "kind", count(*) AS unresolved, min("createdAt") AS oldest
+  FROM "ReconciliationException" WHERE "status" <> 'RESOLVED'
+ GROUP BY "currency", "kind" ORDER BY "currency", "kind";
+```

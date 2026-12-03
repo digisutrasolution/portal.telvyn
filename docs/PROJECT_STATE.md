@@ -249,8 +249,45 @@ OPS-READ-001/-002, OPS-POOL-001 (three pools), LIFECYCLE-POLICY-001, CLOSE-OBL-0
 ENV-CHK-001, M-R02. Owner values open: dual-control thresholds, assignment re-certification, governance-event
 retention, production holders of `billing.governance.revoke`, refund/forfeit at closure, export rules.
 
+**Phase 13-3E — bank reconciliation and financial exception management (2026-12-03, ADR-0028 Accepted) — CURRENT
+PHASE: IMPLEMENTED + VERIFIED on branch, NOT deployed, NOT commercially active.** Owner authorization "Phase
+13-3E" (AUTO-001; routine commit, push, PR, CI, conditional merge authorized). Worktree
+`D:\Claude Dev\portal.telvyn-13-3e`, branch `feat/phase-13-3e-bank-reconciliation` from `main` `34660f1` (13-3D
+merged via PR #48; PR CI 143616479517 + audit 143616479830, post-merge CI 143628427361 + audit 143628426893, all
+green — recorded in acceptance §4G).
+
+- **What exists:**
+  - eight additive migrations 40–47: five evidence tables (insert-only imports and bank transactions), four
+    governed PLATFORM-only keys `billing.recon.read|import|propose|approve`, ten finance-only writer definers and
+    nine `telvyn_app` read definers; follow-ups 41 (set-based import), 42 (history columns), 43 (set-based reader
+    state), 44 (evidence-producer segregation of duties), 45 (readers without JIT), 46 (statements ≤ 2,000 rows),
+    47 (by-id receiving-account reader, the tenth reader);
+  - API `/v1/platform/bank-reconciliation/…` (summary, receiving accounts, statement preview / import,
+    transactions, candidates, fundings, matches incl. reopen, exceptions, history);
+  - web `/reconciliation` (Overview, Import, Matching, Exceptions, History), PLATFORM only.
+- **Guarantees:** no ledger, funding or balance write (drift-checked; ledger snapshot unchanged in E2E A1 and in
+  the browser run); maker-checker with TOTP step-up bound to the reviewed evidence; the statement importer and
+  the funding requester / approver cannot reconcile that evidence; only APPROVED, ledger-verified funding is
+  matchable; one-to-one, never automatic; audit atomic with each change.
+- **Verified:** full guarded E2E 635 (632 / 3 skipped); API unit 976; web 284; builds green; drift 18 / 18 and
+  privilege OK on `verify-clean` and on clean replay `telvyn_trust_scratch_22` (47 migrations, checksums 47 / 47); browser checks
+  OBSERVED (axe NOT RUN, no screen-reader test); independent security review 0 critical / 0 high (medium SoD gap
+  fixed). Evidence: acceptance §4G, `D:\Claude Dev\portal.telvyn-evidence\13-3e\`.
+- **Open:**
+  - new: RECON-LOCK-001 (import holds the platform governance lock; medium, availability), RECON-RATE-001,
+    RECON-OWNER-001, AUTH-REFRESH-001 (reload signs the user out — pre-existing since the Express 5 upgrade),
+    SHELL-TENANT-001 (static platform label), axe / screen-reader checks for 13-3D and 13-3E screens;
+  - FUND-RECON-001 is IMPLEMENTED for manual CSV evidence; production still needs real approved bank evidence
+    and an operational acceptance;
+  - unchanged: TXSIG-DELIVERY-001, FUND-REV-001, FUND-REFUND-001, UI-FUND-001, UI-GOV-001, RR-2-AUD-META,
+    EMAIL-VERIFY-001, GOV-DL-001, FUND-ID-001, RR-3..RR-5, GOV-RATE-001, SEC-RLS-001, SEC-DEP-001,
+    OPS-READ-001/-002, OPS-POOL-001, LIFECYCLE-POLICY-001, CLOSE-OBL-001, QA-LEASE-001, CI-NODE20, ENV-CHK-001,
+    M-R02, balance checkpoints before Phase 14, and the ADR-0025 production prerequisites.
+- **Next (owner-gated):** 13-3F (proposed: RECON-LOCK-001 / RECON-OWNER-001 hardening, then reversals and refunds
+  FUND-REV-001 / FUND-REFUND-001) — not started. **Commercial Beta NOT READY.**
+
 **Phase 13-3D — financial balances, transaction history and on-demand statements (2026-12-02, ADR-0027
-Accepted) — CURRENT PHASE: IMPLEMENTED + VERIFIED on branch, NOT deployed, NOT commercially active.** Owner
+Accepted) — PREVIOUS PHASE: MERGED (PR #48, `main` `34660f1`; PR and post-merge CI green), NOT deployed, NOT commercially active.** Owner
 authorization "Phase 13-3D" (AUTO-001). Worktree `D:\Claude Dev\portal.telvyn-13-3d`, branch
 `feat/phase-13-3d-financial-statements` from `main` `4eecc99` (13-3C-V merged via PR #47; PR CI 143024281130 +
 audit 143024280587, post-merge CI 143031431211 + audit 143031430739, all green).
@@ -1386,3 +1423,4 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-12-02 | **Phase 13-3C — prepaid manual funding IMPLEMENTED** (ADR-0026 Accepted). Worktree `D:\Claude Dev\portal.telvyn-13-3c`, branch `feat/phase-13-3c-prepaid-funding` from `8ec3621`. Migration `20261201120000_prepaid_manual_funding` (36): RR-2 + RR-TXSIG-001 closed for money movement, maker-checker `prepaid.funding.manual` (debit `cash_clearing`, credit `customer_funds`). Security review F1–F4 fixed. Scratch 12 replay 36/36, 15 drift blocks, privilege OK; API unit 884, web 257, builds green. Local E2E not run (verify-clean Gate B refuses two rolled-back attempts — VC-REBUILD-001); E2E in CI. Not deployed. |
 | 2026-12-02 | **Phase 13-3C-V — funding verification and completion IMPLEMENTED + VERIFIED.** Worktree `D:\Claude Dev\portal.telvyn-13-3c-v`, branch `feat/phase-13-3c-v-funding-verification` from `1e7f1f5`. verify-clean rebuilt (VC-REBUILD-001 closed; checksums equal git). Migration 37: delivery read grant + retention, DL-1, FA007. Authn-domain delivery worker (TXSIG-DELIVERY-001 PARTIAL, transport `disabled`). V1–V6 verification E2E incl. positive posting. PR #46 CI ids recorded. Full E2E 591 (588 / 3 skipped), unit 894, web 257, builds green; security review no critical / high. Not deployed. |
 | 2026-12-02 | **Phase 13-3D — financial balances, history and statements IMPLEMENTED + VERIFIED** (ADR-0027 Accepted). Worktree `D:\Claude Dev\portal.telvyn-13-3d`, branch `feat/phase-13-3d-financial-statements` from `4eecc99`. Migrations 38 (policy + five read definers) and 39 (cursor resolution, platform transaction counts). Governed `billing.balance.read`; web Billing screens. Query plans at 1 / 2k / 20k transactions (acceptance §4F). PR #47 CI ids recorded. Full E2E 609 (606 / 3 skipped), unit 909, web 270, builds green. Security review: no critical / high / medium. Not deployed. |
+| 2026-12-03 | **Phase 13-3E — bank reconciliation and financial exception management IMPLEMENTED + VERIFIED** (ADR-0028 Accepted, FUND-RECON-001). Worktree `D:\Claude Dev\portal.telvyn-13-3e`, branch `feat/phase-13-3e-bank-reconciliation` from `34660f1`. Migrations 40–47 (tables, governed PLATFORM keys, definers; set-based import, SoD, readers without JIT, 2,000-row cap, by-id account read). PR #48 CI ids recorded (acceptance §4G). Full E2E 635 (632 / 3 skipped), unit 976, web 284, builds green, scratch 22 replay 47/47. Security review 0 critical / 0 high; medium SoD fixed; RECON-LOCK-001 / RATE / OWNER deferred. Browser OBSERVED; axe NOT RUN. Not deployed. |
