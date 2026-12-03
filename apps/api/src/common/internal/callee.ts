@@ -20,19 +20,20 @@ import { ZodError } from "zod";
 import { PROBLEM_CODE_PATTERN, isPoolExhaustion } from "@/common/problem.filter";
 import {
   INTERNAL_ASSERTION_HEADER,
-  INTERNAL_BODY_MAX_BYTES,
   InternalCallError,
   JtiReplayCache,
+  internalBodyLimit,
   verifyCallerAssertion,
   type ServiceName,
 } from "./caller-assertion";
-import type { InternalErrorBody } from "./operations";
+import { INTERNAL_ROUTE_PREFIX, type InternalErrorBody } from "./operations";
 
 /**
  * Callee side of the internal protocol (ADR-0025 I3), used by the authn and
  * finance processes:
- *   - `internalRawBody`: collects the exact request bytes (16 KiB cap, before
- *     any JSON parsing) — the caller assertion signs their SHA-256;
+ *   - `internalRawBody`: collects the exact request bytes (16 KiB cap — 2 MiB for the
+ *     two bank-statement operations only, ADR-0028 R3 — before any JSON parsing) —
+ *     the caller assertion signs their SHA-256;
  *   - `InternalCallerGuard`: verifies the caller assertion for the route's one
  *     operation (`@InternalOperation`), then parses the body as JSON; the route's
  *     STRICT zod pipe validates it;
@@ -63,8 +64,10 @@ export function internalRawBody(req: RawRequest, res: Response, next: NextFuncti
     next();
     return;
   }
+  const routePrefix = `/${INTERNAL_ROUTE_PREFIX}/`;
+  const max = internalBodyLimit(req.path.startsWith(routePrefix) ? req.path.slice(routePrefix.length) : "");
   const declared = Number(req.headers["content-length"] ?? "0");
-  if (Number.isFinite(declared) && declared > INTERNAL_BODY_MAX_BYTES) {
+  if (Number.isFinite(declared) && declared > max) {
     res.status(413).json({ code: "body_too_large" });
     req.resume();
     return;
@@ -75,7 +78,7 @@ export function internalRawBody(req: RawRequest, res: Response, next: NextFuncti
   req.on("data", (c: Buffer) => {
     if (done) return;
     size += c.length;
-    if (size > INTERNAL_BODY_MAX_BYTES) {
+    if (size > max) {
       done = true;
       res.status(413).json({ code: "body_too_large" });
       req.resume();

@@ -20,6 +20,18 @@ export const CALLER_ASSERTION_TYP = "telvyn-caller+jws";
 export const CALLER_ASSERTION_MAX_TTL_SECONDS = 30;
 export const CLOCK_SKEW_SECONDS = 5;
 export const INTERNAL_BODY_MAX_BYTES = 16 * 1024;
+/**
+ * ADR-0028 R3: the bank-statement operations carry one ≤ 1 MiB file as base64 inside
+ * the signed JSON body, so ONLY these operations accept up to 2 MiB. Every other
+ * operation keeps the 16 KiB cap.
+ */
+export const INTERNAL_LARGE_BODY_MAX_BYTES = 2 * 1024 * 1024;
+export const INTERNAL_LARGE_BODY_OPERATIONS: ReadonlySet<string> = new Set(["bank_recon.import_preview", "bank_recon.import"]);
+
+/** The body cap of one internal operation. */
+export function internalBodyLimit(operation: string): number {
+  return INTERNAL_LARGE_BODY_OPERATIONS.has(operation) ? INTERNAL_LARGE_BODY_MAX_BYTES : INTERNAL_BODY_MAX_BYTES;
+}
 export const INTERNAL_OPERATION_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
 export type InternalCallFailure =
@@ -131,7 +143,7 @@ export interface CallerVerification {
 }
 
 export function verifyCallerAssertion(token: unknown, v: CallerVerification): CallerClaims {
-  if (v.rawBody.length > INTERNAL_BODY_MAX_BYTES) throw new InternalCallError("body_too_large");
+  if (v.rawBody.length > internalBodyLimit(v.operation)) throw new InternalCallError("body_too_large");
   let payload: unknown;
   try {
     payload = verifyJws(token, CALLER_ASSERTION_TYP, (h) => (h.kid === undefined ? v.callerKey : undefined));

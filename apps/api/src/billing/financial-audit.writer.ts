@@ -55,6 +55,31 @@ import {
   PREPAID_FUNDING_PERMISSION,
   type FundingOperation,
 } from "./prepaid-funding.contract";
+import {
+  RECON_ALLOWED_REASON_CODES,
+  RECON_DENIED_REASON_CODES,
+  RECON_OPERATIONS,
+  RECON_OPERATION_PERMISSION,
+  ReconDeniedDetailsSchema,
+  type ReconOperation,
+} from "./bank-reconciliation.contract";
+
+/**
+ * Phase 13-3E (ADR-0028 R11) reconciliation operations: DENIED attempts only from this
+ * writer. ALLOWED bank_recon.* events are written by the billing.bank_recon_* definers in
+ * the same transaction as the change (RC090); the database refuses an ALLOWED bank_recon.*
+ * row from any other writer (FA006). No new successful-audit path exists (RR-2-AUD-META).
+ */
+function reconAuditSpec(operation: ReconOperation): [string, FinancialAuditOperationSpec] {
+  return [
+    operation,
+    {
+      permission: RECON_OPERATION_PERMISSION[operation],
+      allowed: { before: null, after: null, details: null, reasonCodes: RECON_ALLOWED_REASON_CODES },
+      denied: { details: ReconDeniedDetailsSchema, reasonCodes: RECON_DENIED_REASON_CODES },
+    },
+  ];
+}
 
 /**
  * Phase 13-3C (ADR-0026) prepaid funding operations: DENIED attempts only from this
@@ -179,6 +204,7 @@ export const FINANCIAL_AUDIT_OPERATIONS: ReadonlyMap<string, FinancialAuditOpera
   fundingAuditSpec(FUNDING_APPROVE_OPERATION),
   fundingAuditSpec(FUNDING_REJECT_OPERATION),
   fundingAuditSpec(FUNDING_CANCEL_OPERATION),
+  ...RECON_OPERATIONS.map(reconAuditSpec),
 ]);
 
 /**

@@ -3,7 +3,10 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import {
   CALLER_ASSERTION_TYP,
   INTERNAL_BODY_MAX_BYTES,
+  INTERNAL_LARGE_BODY_MAX_BYTES,
+  INTERNAL_LARGE_BODY_OPERATIONS,
   InternalCallError,
+  internalBodyLimit,
   JtiReplayCache,
   signCallerAssertion,
   verifyCallerAssertion,
@@ -142,6 +145,22 @@ describe("caller assertion (ADR-0025 I3)", () => {
     })();
     expect(e?.code).toBe("body_too_large");
     expect(e?.status).toBe(413);
+  });
+
+  it("ADR-0028 R3: only the two statement operations accept a larger body (2 MiB); every other stays at 16 KiB", () => {
+    expect([...INTERNAL_LARGE_BODY_OPERATIONS].sort()).toEqual(["bank_recon.import", "bank_recon.import_preview"]);
+    for (const op of Ops.FINANCE_OPERATIONS) {
+      expect(internalBodyLimit(op)).toBe(INTERNAL_LARGE_BODY_OPERATIONS.has(op) ? INTERNAL_LARGE_BODY_MAX_BYTES : INTERNAL_BODY_MAX_BYTES);
+    }
+    for (const op of Ops.AUTHN_OPERATIONS) expect(internalBodyLimit(op)).toBe(INTERNAL_BODY_MAX_BYTES);
+    expect(internalBodyLimit("")).toBe(INTERNAL_BODY_MAX_BYTES);
+    const mid = Buffer.alloc(INTERNAL_BODY_MAX_BYTES + 1, 0x61);
+    // A large body for an ordinary operation is refused before any cryptography…
+    expect(refusal(() => verifyCallerAssertion("not-even-a-token", verification({ rawBody: mid })))).toBe("body_too_large");
+    // …but for the import it proceeds to the signature check (and fails there, not on size).
+    expect(refusal(() => verifyCallerAssertion("not-even-a-token", verification({ rawBody: mid, operation: "bank_recon.import" })))).toBe("malformed_assertion");
+    const huge = Buffer.alloc(INTERNAL_LARGE_BODY_MAX_BYTES + 1, 0x61);
+    expect(refusal(() => verifyCallerAssertion("not-even-a-token", verification({ rawBody: huge, operation: "bank_recon.import" })))).toBe("body_too_large");
   });
 
   it("refuses missing, malformed, unknown-field and wrong-typ tokens", () => {

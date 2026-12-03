@@ -131,7 +131,9 @@ work merged with 13-2A (PR #26).
 | 13-3C-V | Funding verification and completion: verify-clean rebuild (VC-REBUILD-001), authentication-domain delivery worker (TXSIG-DELIVERY-001), DL-1 lock order, FA007 change-bound audit (RR-2-AUD), requirements reconciliation, positive + negative posting evidence | **Implemented + verified** `feat/phase-13-3c-v-funding-verification` (owner-authorized 2026-12-02; acceptance §4E); NOT deployed; production transport owner-gated |
 | 13-3C-V | (merged) | **Merged** (PR #47, `main` `4eecc99`; PR CI 143024281130, post-merge CI 143031431211) |
 | 13-3D | Financial balances, transaction history and on-demand statements (ADR-0027): ledger-derived reads (no projection), governed `billing.balance.read`, web Billing screens | **Implemented + verified** `feat/phase-13-3d-financial-statements` (owner-authorized 2026-12-02; acceptance §4F); NOT deployed; exports deferred |
-| 13-3E.. | Bank reconciliation (FUND-RECON-001), reversal, refund, closure obligations | Not started |
+| 13-3D | (merged) | **Merged** (PR #48, `main` `34660f1`; PR CI 143616479517, post-merge CI 143628427361) |
+| 13-3E | Bank reconciliation and financial exception management (ADR-0028, FUND-RECON-001): receiving-account registry, strict CSV statement import, deterministic candidates, one-to-one maker-checker matching, exceptions, per-currency summary, PLATFORM web screens; never touches the ledger | **Implemented + verified** `feat/phase-13-3e-bank-reconciliation` (owner-authorized 2026-12-03; acceptance §4G); NOT deployed; production needs real bank evidence |
+| 13-3F.. | Reversal (FUND-REV-001), refund (FUND-REFUND-001), closure obligations | Not started |
 
 **13-3B decisions (ADR-0024 G1–G10, Accepted 2026-11-30; taken by engineering under the owner's 13-3B
 authorization, owner may ratify or amend):** G1 `billing.*` authority only from ACTIVE
@@ -198,7 +200,7 @@ the SECURITY DEFINER `billing.billing_account_transition`; the runtime holds no 
 auto-grant, no runtime assignment path. D4 ACTIVE↔SUSPENDED, ACTIVE/SUSPENDED→CLOSING, CLOSING→ACTIVE,
 CLOSING→CLOSED; CLOSED terminal. Closure needs a zero ledger balance; refund/forfeit stays 13-8 / Phase 15.
 
-### Remaining funding scope — implementation sequence (prepared in 13-3C-V; none started; 13-3D delivered balances / statements separately)
+### Remaining funding scope — implementation sequence (prepared in 13-3C-V; 13-3D delivered balances / statements separately; 13-3E delivered item 4)
 
 Each step needs its own owner authorization. None assigns a real-user financial permission, takes a live
 payment, deploys, or activates anything commercially.
@@ -208,7 +210,7 @@ payment, deploys, or activates anything commercially.
 | 1 | TXSIG-DELIVERY-001 (production transport) | Owner-chosen provider behind `AuthnMailTransport`; SPF / DKIM / DMARC; secret only in the authn domain; egress limit; delivery alerting | Owner decision (provider) | Without it no funding can be confirmed outside tests |
 | 2 | UI-FUND-001 | Funding screens on the design system: request, confirmation entry, review with details hash, approve / reject / cancel, history; accessible; E2E | 1 (to be usable), existing API | Constitution definition of done (API + UI) |
 | 3 | UI-GOV-001 | Governance screens (request, review, decide, revoke, history) | existing API | Same deviation as 2; funders are assigned through governance |
-| 4 | FUND-RECON-001 | Bank reconciliation of `cash_clearing:<CUR>`: statement import or manual match, unmatched / ageing report, maker-checker exceptions | 13-3C ledger | Turns operator-attested receipts into verified receipts (R7) |
+| 4 | FUND-RECON-001 — **implemented in 13-3E (development scope; ADR-0028)** | Bank reconciliation of `cash_clearing:<CUR>`: statement import or manual match, unmatched / ageing report, maker-checker exceptions | 13-3C ledger | Turns operator-attested receipts into verified receipts (R7) |
 | 5 | FUND-REV-001 | Catalogued reversing operation for a posted funding (maker-checker, out-of-band confirmation, reversal legs, linked to the original) | 4 (reason evidence) | A wrong posting can only be corrected by a reversal |
 | 6 | FUND-REFUND-001 | Refund at closure (POL-REFUND-001: refund, never forfeit); lifts BL008 for refunded accounts | 5, payment-rail decision | Needed before any funded account can close |
 

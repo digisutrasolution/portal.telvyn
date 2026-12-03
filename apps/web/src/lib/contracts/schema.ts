@@ -1946,14 +1946,450 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/platform/bank-reconciliation/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reconciliation summary per currency
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited. Figures are per currency and never aggregated across currencies. The cash_clearing figure is the LEDGER balance; bank-reported balances are separate and never required to equal it.
+         */
+        get: operations["getBankReconciliationSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/receiving-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Registered receiving bank accounts (hints only)
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["listBankReceivingAccounts"];
+        put?: never;
+        /**
+         * Register a receiving bank account (maker)
+         * @description Phase 13-3E (ADR-0028 R2). PLATFORM + `billing.recon.propose` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.account.propose` whose operation digest matches {currency, label, accountIdentifier (normalized: spaces and hyphens removed, upper case), valueDateWindowDays (decimal string)}. The identifier is used only to derive a fingerprint and a last-4 hint; it is never stored or returned. Maps to the platform `cash_clearing:<currency>` ledger account. PENDING until a different member approves. 409 `account_already_registered`. Refusals are recorded as DENIED financial audit events.
+         */
+        post: operations["proposeBankReceivingAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/receiving-accounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One receiving bank account
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["getBankReceivingAccount"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/receiving-accounts/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve or reject a receiving account (checker)
+         * @description Phase 13-3E (ADR-0028 R2/R10). `billing.recon.approve` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.account.decide` whose operation digest matches {receivingAccountId, decision, reasonCode, expectedDetailsHash}. 403 `separation_of_duties` for the proposer; 409 `stale_approval` when the reviewed detailsHash differs; 409 `proposer_ineligible`.
+         */
+        post: operations["decideBankReceivingAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Imported bank statements
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["listBankStatementImports"];
+        put?: never;
+        /**
+         * Import a bank statement file (evidence only)
+         * @description Phase 13-3E (ADR-0028 R3/R4). PLATFORM + `billing.recon.import`; no step-up (evidence recording, audited). Strict CSV (header bank_transaction_id,receiving_account,bank_reference,booking_date,value_date,currency,direction,amount,description), ≤ 1 MiB as base64, UTF-8, ≤ 2,000 rows, formula-prefixed cells refused. File-level dedup by SHA-256 (409 `file_already_imported`), transaction-level dedup by identity; conflicting identities become exceptions, never merged. Never posts to the ledger.
+         */
+        post: operations["importBankStatement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/imports/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate a bank statement and count what an import would do
+         * @description Phase 13-3E (ADR-0028 R3). Same checks as the import, executed in a transaction that is rolled back: nothing is stored. The counts equal what an import of the same file would do at this moment.
+         */
+        post: operations["previewBankStatement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/imports/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One imported bank statement
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["getBankStatementImport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/transactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Imported bank transactions and their reconciliation state
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["listBankTransactions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/transactions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One imported bank transaction
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["getBankTransaction"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/transactions/{id}/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Funding candidates for a bank credit (deterministic, never a decision)
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited. Up to 20 APPROVED, ledger-posted fundings sharing the normalized reference or the exact amount within the account's value-date window, each classified (EXACT, REFERENCE_VARIANT, AMBIGUOUS, AMOUNT_MISMATCH, CURRENCY_MISMATCH, DATE_DISCREPANCY, AMOUNT_DATE_ONLY).
+         */
+        get: operations["listBankTransactionCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/fundings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Approved, posted fundings and their reconciliation state
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["listReconciliationFundings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/matches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reconciliation matches
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["listReconciliationMatches"];
+        put?: never;
+        /**
+         * Propose a one-to-one match of a bank credit and a funding (maker)
+         * @description Phase 13-3E (ADR-0028 R6/R10). `billing.recon.propose` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.match.propose` whose operation digest matches {bankTransactionId, fundingRequestId, reasonCode}. The database re-verifies the funding's ledger posting (409 `ledger_verification_failed`), exact amount, currency and value-date window (409 `match_invariant_failed`) and that neither side is in a live match (409 `already_reconciled`). Non-EXACT candidates need reasonCode REFERENCE_VERIFIED (409 `reference_review_required`). Never confirmed automatically. The user who imported the bank transaction's statement, or requested or approved the funding, cannot propose it (403 `separation_of_duties`).
+         */
+        post: operations["proposeReconciliationMatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/matches/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One reconciliation match
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["getReconciliationMatch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/matches/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm or reject a proposed match (checker)
+         * @description Phase 13-3E (ADR-0028 R7/R10/R12). `billing.recon.approve` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.match.decide` whose operation digest matches {matchId, decision (CONFIRM|REJECT), reasonCode, expectedDetailsHash}. A confirmation re-verifies every invariant and the ledger posting; it never creates, reverses or modifies a ledger posting or a balance. 403 `separation_of_duties` for the proposer, and on CONFIRM for the statement importer or the funding requester / approver; 409 `stale_approval`.
+         */
+        post: operations["decideReconciliationMatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/matches/{id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose reopening a confirmed match (maker)
+         * @description Phase 13-3E (ADR-0028 R7). `billing.recon.propose` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.reopen.propose` whose operation digest matches {matchId, reasonCode}. The match stays live (REOPEN_PROPOSED) until a different member decides.
+         */
+        post: operations["proposeReconciliationReopen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/matches/{id}/reopen-decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve or reject reopening a match (checker)
+         * @description Phase 13-3E (ADR-0028 R7). `billing.recon.approve` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.reopen.decide` whose operation digest matches {matchId, decision (APPROVE|REJECT), reasonCode, expectedDetailsHash}. Approval moves the match to REOPENED (history kept, nothing deleted); rejection returns it to CONFIRMED.
+         */
+        post: operations["decideReconciliationReopen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/exceptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reconciliation exceptions
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["listReconciliationExceptions"];
+        put?: never;
+        /**
+         * Open a reconciliation exception
+         * @description Phase 13-3E (ADR-0028 R7). PLATFORM + `billing.recon.propose`; no step-up (records a finding, decides nothing; audited). One unresolved exception per kind and item (409 `exception_already_open`).
+         */
+        post: operations["openReconciliationException"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/exceptions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One reconciliation exception
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["getReconciliationException"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/exceptions/{id}/resolution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose an exception resolution (maker)
+         * @description Phase 13-3E (ADR-0028 R7). `billing.recon.propose` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.exception.propose` whose operation digest matches {exceptionId, resolutionCode}.
+         */
+        post: operations["proposeReconciliationResolution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/exceptions/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve or reject an exception resolution (checker)
+         * @description Phase 13-3E (ADR-0028 R7). `billing.recon.approve` + a fresh single-use step-up grant (TOTP; no out-of-band confirmation — no money moves) for purpose `bank_recon.exception.decide` whose operation digest matches {exceptionId, decision (APPROVE|REJECT), reasonCode, expectedDetailsHash}. 403 `separation_of_duties`; 409 `stale_approval`.
+         */
+        post: operations["decideReconciliationResolution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/bank-reconciliation/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Audit history of one reconciliation item
+         * @description Phase 13-3E (ADR-0028). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function. Read-only; every read is audited.
+         */
+        get: operations["listReconciliationHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         StepUpIssueRequest: {
             /** @enum {string} */
-            purpose: "billing_account.provision" | "billing_account.transition" | "financial_permission.request" | "financial_permission.approve" | "financial_permission.reject" | "financial_permission.cancel" | "financial_permission.revoke" | "prepaid.funding.request" | "prepaid.funding.approve" | "prepaid.funding.reject" | "prepaid.funding.cancel";
-            /** @description The immutable details of the ONE protected request (ADR-0025 I4), validated strictly per purpose (unknown or missing fields are refused). billing_account.provision: {targetTenantId, currency, label, isDefault, idempotencyKey}; billing_account.transition: {billingAccountId, toStatus, reasonCode, idempotencyKey}; financial_permission.request: {subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey}; financial_permission.approve: {requestId, expectedDetailsHash}; financial_permission.reject: {requestId, reasonCode}; financial_permission.cancel: {requestId}; financial_permission.revoke: {assignmentId, reasonCode}; prepaid.funding.request: {billingAccountId, currency, amountMinor, bankReference, valueDate, idempotencyKey}; prepaid.funding.approve: {requestId, expectedDetailsHash}; prepaid.funding.reject: {requestId, reasonCode}; prepaid.funding.cancel: {requestId}. `idempotencyKey` is the Idempotency-Key header value of the billing-account requests and the body field of the governance request. */
+            purpose: "billing_account.provision" | "billing_account.transition" | "financial_permission.request" | "financial_permission.approve" | "financial_permission.reject" | "financial_permission.cancel" | "financial_permission.revoke" | "prepaid.funding.request" | "prepaid.funding.approve" | "prepaid.funding.reject" | "prepaid.funding.cancel" | "bank_recon.account.propose" | "bank_recon.account.decide" | "bank_recon.match.propose" | "bank_recon.match.decide" | "bank_recon.reopen.propose" | "bank_recon.reopen.decide" | "bank_recon.exception.propose" | "bank_recon.exception.decide";
+            /** @description The immutable details of the ONE protected request (ADR-0025 I4), validated strictly per purpose (unknown or missing fields are refused). billing_account.provision: {targetTenantId, currency, label, isDefault, idempotencyKey}; billing_account.transition: {billingAccountId, toStatus, reasonCode, idempotencyKey}; financial_permission.request: {subjectMembershipId, permissionKey, reasonCode, justification, idempotencyKey}; financial_permission.approve: {requestId, expectedDetailsHash}; financial_permission.reject: {requestId, reasonCode}; financial_permission.cancel: {requestId}; financial_permission.revoke: {assignmentId, reasonCode}; prepaid.funding.request: {billingAccountId, currency, amountMinor, bankReference, valueDate, idempotencyKey}; prepaid.funding.approve: {requestId, expectedDetailsHash}; prepaid.funding.reject: {requestId, reasonCode}; prepaid.funding.cancel: {requestId}; bank_recon.account.propose: {currency, label, accountIdentifier, valueDateWindowDays (string)}; bank_recon.account.decide / bank_recon.reopen.decide / bank_recon.exception.decide: {<item>Id, decision, reasonCode, expectedDetailsHash}; bank_recon.match.propose: {bankTransactionId, fundingRequestId, reasonCode}; bank_recon.match.decide: {matchId, decision, reasonCode, expectedDetailsHash}; bank_recon.reopen.propose: {matchId, reasonCode}; bank_recon.exception.propose: {exceptionId, resolutionCode}. `idempotencyKey` is the Idempotency-Key header value of the billing-account requests and the body field of the governance request. */
             operation: {
                 [key: string]: unknown;
             };
@@ -3872,6 +4308,482 @@ export interface components {
             routes?: components["schemas"]["LcrRouteInput"][];
             /** @description If set, the update applies only when the policy's current version matches. */
             expectedVersion?: number;
+        };
+        ProposeBankReceivingAccount: {
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            /** @description Printable; must not start with = + - @ */
+            label: string;
+            /** @description Bank account identifier (e.g. IBAN). Spaces and hyphens are removed and letters upper-cased; 8-34 letters and digits. Used only for the fingerprint and the last-4 hint; never stored or returned. */
+            accountIdentifier: string;
+            valueDateWindowDays: number;
+            /** Format: uuid */
+            stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
+        };
+        DecideBankRecon: {
+            /** @enum {string} */
+            decision: "APPROVE" | "REJECT";
+            reasonCode: string;
+            expectedDetailsHash: string;
+            /** Format: uuid */
+            stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
+        };
+        ProposeReconMatch: {
+            /** Format: uuid */
+            bankTransactionId: string;
+            /** Format: uuid */
+            fundingRequestId: string;
+            /** @enum {string} */
+            reasonCode: "EXACT_MATCH" | "REFERENCE_VERIFIED";
+            /** Format: uuid */
+            stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
+        };
+        DecideReconMatch: {
+            /** @enum {string} */
+            decision: "CONFIRM" | "REJECT";
+            reasonCode: string;
+            expectedDetailsHash: string;
+            /** Format: uuid */
+            stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
+        };
+        ProposeReconReopen: {
+            reasonCode: string;
+            /** Format: uuid */
+            stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
+        };
+        ProposeReconResolution: {
+            /** @enum {string} */
+            resolutionCode: "NOT_CUSTOMER_FUNDING" | "DUPLICATE_EVIDENCE_CONFIRMED" | "BANK_ERROR_CONFIRMED" | "REFERRED_FOR_CORRECTION" | "NO_ACTION_REQUIRED";
+            /** Format: uuid */
+            stepUpGrantId: string;
+            /** @description The attestation returned with that grant by POST /v1/auth/step-up (ADR-0025 I4) */
+            stepUpAttestation: string;
+        };
+        /** @description At least one of bankTransactionId / fundingRequestId. */
+        OpenReconException: {
+            /** @enum {string} */
+            kind: "AMOUNT_MISMATCH" | "CURRENCY_MISMATCH" | "AMBIGUOUS_REFERENCE" | "DATE_DISCREPANCY" | "DUPLICATE_EVIDENCE" | "IDENTITY_CONFLICT" | "UNMATCHED_RECEIPT" | "UNMATCHED_FUNDING" | "OTHER";
+            /** Format: uuid */
+            bankTransactionId?: string;
+            /** Format: uuid */
+            fundingRequestId?: string;
+            reasonCode: string;
+        };
+        ImportBankStatement: {
+            /** Format: uuid */
+            receivingAccountId: string;
+            fileName: string;
+            /** @description The exact file bytes (≤ 1 MiB), standard base64. The server computes the SHA-256. */
+            contentBase64: string;
+            /** @description Optional bank-reported opening balance (major units). Stored as reported; never compared with the ledger. */
+            bankOpeningBalance?: string;
+            /** @description Optional bank-reported closing balance (major units). Stored as reported; never compared with the ledger. */
+            bankClosingBalance?: string;
+        };
+        BankReceivingAccountProposed: {
+            /** Format: uuid */
+            id: string;
+            status: string;
+            detailsHash: string;
+            accountHint: string;
+        };
+        BankReconDecision: {
+            /** Format: uuid */
+            id: string;
+            status: string;
+            /** Format: date-time */
+            decidedAt: string | null;
+        };
+        BankStatementImportResult: {
+            /** Format: uuid */
+            importId: string | null;
+            preview: boolean;
+            contentSha256: string;
+            rowCount: number;
+            newCount: number;
+            duplicateCount: number;
+            conflictCount: number;
+            debitCount: number;
+            exceptionCount: number;
+            /** Format: date */
+            coverageFrom: string | null;
+            /** Format: date */
+            coverageTo: string | null;
+        };
+        ReconMatchProposed: {
+            /** Format: uuid */
+            id: string;
+            status: string;
+            /** @enum {string} */
+            candidateClass: "EXACT" | "REFERENCE_VARIANT" | "AMBIGUOUS" | "AMOUNT_MISMATCH" | "CURRENCY_MISMATCH" | "DATE_DISCREPANCY" | "AMOUNT_DATE_ONLY";
+            requiresReview: boolean;
+            detailsHash: string;
+        };
+        ReconMatchDecision: {
+            /** Format: uuid */
+            id: string;
+            status: string;
+            /** Format: date-time */
+            decidedAt: string | null;
+            /**
+             * Format: uuid
+             * @description The funding's EXISTING ledger transaction (verified; never created by reconciliation).
+             */
+            ledgerTransactionId: string | null;
+        };
+        ReconReopenProposed: {
+            /** Format: uuid */
+            id: string;
+            status: string;
+            detailsHash: string;
+        };
+        ReconExceptionOpened: {
+            /** Format: uuid */
+            id: string;
+            status: string;
+        };
+        ReconResolutionProposed: {
+            /** Format: uuid */
+            id: string;
+            status: string;
+            detailsHash: string;
+        };
+        BankReceivingAccount: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "PENDING" | "ACTIVE" | "REJECTED";
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            label: string;
+            /** @description Last four characters of the identifier */
+            accountHint: string;
+            /** Format: uuid */
+            ledgerAccountId: string;
+            ledgerAccountCode: string;
+            valueDateWindowDays: number;
+            detailsHash: string;
+            /** Format: uuid */
+            proposedByUserId: string;
+            /** Format: uuid */
+            decidedByUserId: string | null;
+            decisionReasonCode: string | null;
+            /** Format: date-time */
+            decidedAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            importCount: number;
+            /** Format: date */
+            coverageFrom: string | null;
+            /** Format: date */
+            coverageTo: string | null;
+            /** Format: date-time */
+            latestImportAt: string | null;
+            latestBankReportedClosingBalance: components["schemas"]["MoneyAmount"] | null;
+        };
+        BankReceivingAccountList: {
+            items: components["schemas"]["BankReceivingAccount"][];
+        };
+        BankStatementImport: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            receivingAccountId: string;
+            accountHint: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            fileName: string;
+            contentSha256: string;
+            rowCount: number;
+            newCount: number;
+            duplicateCount: number;
+            conflictCount: number;
+            debitCount: number;
+            /** Format: date */
+            coverageFrom: string | null;
+            /** Format: date */
+            coverageTo: string | null;
+            bankReportedOpeningBalance: components["schemas"]["MoneyAmount"] | null;
+            bankReportedClosingBalance: components["schemas"]["MoneyAmount"] | null;
+            /** Format: uuid */
+            importedByUserId: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        BankStatementImportPage: {
+            items: components["schemas"]["BankStatementImport"][];
+            nextCursor: string | null;
+        };
+        BankTransaction: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            importId: string;
+            /** Format: uuid */
+            receivingAccountId: string;
+            accountHint: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            rowNumber: number;
+            /** @enum {string} */
+            direction: "CREDIT" | "DEBIT";
+            amount: components["schemas"]["MoneyAmount"];
+            bankTransactionRef: string | null;
+            bankReference: string;
+            bankReferenceNormalized: string;
+            /** Format: date */
+            bookingDate: string;
+            /** Format: date */
+            valueDate: string;
+            description: string | null;
+            identityKey: string;
+            /** @enum {string} */
+            state: "UNMATCHED" | "MATCH_PROPOSED" | "RECONCILED" | "EXPLAINED" | "REFERRED" | "EXCEPTION" | "EXCLUDED_DEBIT";
+            /** Format: uuid */
+            liveMatchId: string | null;
+            liveMatchStatus: string | null;
+            unresolvedExceptionCount: number;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        BankTransactionPage: {
+            items: components["schemas"]["BankTransaction"][];
+            nextCursor: string | null;
+        };
+        ReconFunding: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            tenantId: string;
+            /** Format: uuid */
+            billingAccountId: string;
+            accountNumber: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            amount: components["schemas"]["MoneyAmount"];
+            bankReference: string;
+            /** Format: date */
+            valueDate: string;
+            /** Format: date-time */
+            decidedAt: string | null;
+            /** Format: uuid */
+            ledgerTransactionId: string | null;
+            postingVerified: boolean;
+            /** @enum {string} */
+            reconciliationState: "UNRECONCILED" | "MATCH_PROPOSED" | "RECONCILED";
+            /** Format: uuid */
+            liveMatchId: string | null;
+            liveMatchStatus: string | null;
+            unresolvedExceptionCount: number;
+        };
+        ReconFundingPage: {
+            items: components["schemas"]["ReconFunding"][];
+            nextCursor: string | null;
+        };
+        MatchCandidate: {
+            /** Format: uuid */
+            fundingRequestId: string;
+            /** Format: uuid */
+            tenantId: string;
+            /** Format: uuid */
+            billingAccountId: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            amount: components["schemas"]["MoneyAmount"];
+            bankReference: string;
+            /** Format: date */
+            valueDate: string;
+            valueDateDifferenceDays: number;
+            /** Format: uuid */
+            ledgerTransactionId: string | null;
+            postingVerified: boolean;
+            /** @enum {string} */
+            candidateClass: "EXACT" | "REFERENCE_VARIANT" | "AMBIGUOUS" | "AMOUNT_MISMATCH" | "CURRENCY_MISMATCH" | "DATE_DISCREPANCY" | "AMOUNT_DATE_ONLY";
+            matchable: boolean;
+            requiresReview: boolean;
+        };
+        MatchCandidateList: {
+            items: components["schemas"]["MatchCandidate"][];
+        };
+        ReconMatch: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "PROPOSED" | "CONFIRMED" | "REJECTED" | "REOPEN_PROPOSED" | "REOPENED";
+            /** Format: uuid */
+            bankTransactionId: string;
+            /** Format: uuid */
+            fundingRequestId: string;
+            /** Format: uuid */
+            ledgerTransactionId: string;
+            /** Format: uuid */
+            tenantId: string;
+            /** Format: uuid */
+            receivingAccountId: string;
+            accountHint: string;
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            amount: components["schemas"]["MoneyAmount"];
+            /** @enum {string} */
+            candidateClass: "EXACT" | "REFERENCE_VARIANT" | "AMBIGUOUS" | "AMOUNT_MISMATCH" | "CURRENCY_MISMATCH" | "DATE_DISCREPANCY" | "AMOUNT_DATE_ONLY";
+            requiresReview: boolean;
+            detailsHash: string;
+            bankReference: string;
+            fundingBankReference: string;
+            /** Format: date */
+            bankValueDate: string;
+            /** Format: date */
+            fundingValueDate: string;
+            /** Format: uuid */
+            proposedByUserId: string;
+            proposeReasonCode: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: uuid */
+            decidedByUserId: string | null;
+            decisionReasonCode: string | null;
+            /** Format: date-time */
+            decidedAt: string | null;
+            /** Format: uuid */
+            reopenProposedByUserId: string | null;
+            reopenReasonCode: string | null;
+            /** Format: date-time */
+            reopenProposedAt: string | null;
+            /** Format: uuid */
+            reopenDecidedByUserId: string | null;
+            reopenDecisionReasonCode: string | null;
+            /** Format: date-time */
+            reopenDecidedAt: string | null;
+            reopenDetailsHash: string | null;
+        };
+        ReconMatchPage: {
+            items: components["schemas"]["ReconMatch"][];
+            nextCursor: string | null;
+        };
+        ReconException: {
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            /** @enum {string} */
+            status: "OPEN" | "RESOLUTION_PROPOSED" | "RESOLVED";
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            /** Format: uuid */
+            bankTransactionId: string | null;
+            /** Format: uuid */
+            receivingAccountId: string | null;
+            accountHint: string | null;
+            bankAmount: components["schemas"]["MoneyAmount"] | null;
+            bankDirection: string | null;
+            bankReference: string | null;
+            /** Format: date */
+            bankValueDate: string | null;
+            /** Format: uuid */
+            fundingRequestId: string | null;
+            fundingAmount: components["schemas"]["MoneyAmount"] | null;
+            fundingBankReference: string | null;
+            /** Format: date */
+            fundingValueDate: string | null;
+            openReasonCode: string;
+            /** Format: uuid */
+            openedByUserId: string;
+            /** Format: date-time */
+            createdAt: string;
+            ageDays: number;
+            resolutionCode: string | null;
+            detailsHash: string | null;
+            /** Format: uuid */
+            resolutionProposedByUserId: string | null;
+            /** Format: date-time */
+            resolutionProposedAt: string | null;
+            /** Format: uuid */
+            resolvedByUserId: string | null;
+            /** Format: date-time */
+            resolvedAt: string | null;
+        };
+        ReconExceptionPage: {
+            items: components["schemas"]["ReconException"][];
+            nextCursor: string | null;
+        };
+        ReconCountAmount: {
+            count: number;
+            amount: components["schemas"]["MoneyAmount"];
+        };
+        /** @description Per-currency reconciliation figures (never aggregated across currencies). cashClearingLedgerBalance is the ledger balance of cash_clearing:<currency>; a bank balance is not required to equal it. */
+        ReconCurrencySummary: {
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            receivingAccountCount: number;
+            importedReceipts: components["schemas"]["ReconCountAmount"];
+            reconciledReceipts: components["schemas"]["ReconCountAmount"];
+            matchProposedReceipts: components["schemas"]["ReconCountAmount"];
+            explainedReceipts: components["schemas"]["ReconCountAmount"];
+            referredReceipts: components["schemas"]["ReconCountAmount"];
+            exceptionReceipts: components["schemas"]["ReconCountAmount"];
+            unmatchedReceipts: components["schemas"]["ReconCountAmount"] & {
+                aged0To7Days: number;
+                aged8To30Days: number;
+                agedOver30Days: number;
+                oldestDays: number | null;
+            };
+            excludedDebits: components["schemas"]["ReconCountAmount"];
+            postedFunding: components["schemas"]["ReconCountAmount"];
+            reconciledFunding: components["schemas"]["ReconCountAmount"];
+            unreconciledFunding: components["schemas"]["ReconCountAmount"] & {
+                oldestDays: number | null;
+            };
+            unresolvedExceptions: {
+                count: number;
+                oldestDays: number | null;
+            };
+            cashClearingLedgerBalance: components["schemas"]["MoneyAmount"];
+            /** Format: date */
+            coverageFrom: string | null;
+            /** Format: date */
+            coverageTo: string | null;
+        };
+        BankReconSummary: {
+            /** Format: date-time */
+            asOf: string;
+            currencies: components["schemas"]["ReconCurrencySummary"][];
+        };
+        ReconHistoryEvent: {
+            /** Format: uuid */
+            id: string;
+            operation: string;
+            decision: string;
+            /** Format: uuid */
+            actorUserId: string;
+            permission: string | null;
+            reasonCode: string;
+            before: {
+                [key: string]: unknown;
+            } | null;
+            after: {
+                [key: string]: unknown;
+            } | null;
+            details: {
+                [key: string]: unknown;
+            } | null;
+            /** Format: uuid */
+            ledgerTransactionId: string | null;
+            correlationId: string | null;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        ReconHistoryPage: {
+            items: components["schemas"]["ReconHistoryEvent"][];
+            nextCursor: string | null;
         };
     };
     responses: {
@@ -7320,6 +8232,780 @@ export interface operations {
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
             500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getBankReconciliationSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReconSummary"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listBankReceivingAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReceivingAccountList"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    proposeBankReceivingAccount: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposeBankReceivingAccount"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReceivingAccountProposed"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getBankReceivingAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReceivingAccount"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    decideBankReceivingAccount: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideBankRecon"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReconDecision"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listBankStatementImports: {
+        parameters: {
+            query?: {
+                receivingAccountId?: string;
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankStatementImportPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    importBankStatement: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportBankStatement"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankStatementImportResult"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    previewBankStatement: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportBankStatement"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankStatementImportResult"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getBankStatementImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankStatementImport"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listBankTransactions: {
+        parameters: {
+            query?: {
+                receivingAccountId?: string;
+                currency?: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+                importId?: string;
+                state?: "UNMATCHED" | "MATCH_PROPOSED" | "RECONCILED" | "EXPLAINED" | "REFERRED" | "EXCEPTION" | "EXCLUDED_DEBIT";
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankTransactionPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getBankTransaction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankTransaction"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listBankTransactionCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchCandidateList"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listReconciliationFundings: {
+        parameters: {
+            query?: {
+                currency?: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+                state?: "UNRECONCILED" | "MATCH_PROPOSED" | "RECONCILED";
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconFundingPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listReconciliationMatches: {
+        parameters: {
+            query?: {
+                status?: "PROPOSED" | "CONFIRMED" | "REJECTED" | "REOPEN_PROPOSED" | "REOPENED";
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconMatchPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    proposeReconciliationMatch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposeReconMatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconMatchProposed"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getReconciliationMatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconMatch"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    decideReconciliationMatch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideReconMatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconMatchDecision"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    proposeReconciliationReopen: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposeReconReopen"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconReopenProposed"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    decideReconciliationReopen: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideBankRecon"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReconDecision"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listReconciliationExceptions: {
+        parameters: {
+            query?: {
+                status?: "OPEN" | "RESOLUTION_PROPOSED" | "RESOLVED" | "UNRESOLVED";
+                kind?: "AMOUNT_MISMATCH" | "CURRENCY_MISMATCH" | "AMBIGUOUS_REFERENCE" | "DATE_DISCREPANCY" | "DUPLICATE_EVIDENCE" | "IDENTITY_CONFLICT" | "UNMATCHED_RECEIPT" | "UNMATCHED_FUNDING" | "OTHER";
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconExceptionPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    openReconciliationException: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenReconException"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconExceptionOpened"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getReconciliationException: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconException"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    proposeReconciliationResolution: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposeReconResolution"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconResolutionProposed"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    decideReconciliationResolution: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideBankRecon"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReconDecision"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listReconciliationHistory: {
+        parameters: {
+            query: {
+                entityId: string;
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconHistoryPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

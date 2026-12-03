@@ -67,7 +67,15 @@ DECLARE
     -- to telvyn_authn. The general runtime holds nothing on any of them.
     'PrepaidFundingRequest',
     'StepUpConfirmation',
-    'AuthnMessageOutbox'
+    'AuthnMessageOutbox',
+    -- Phase 13-3E (ADR-0028 R9): bank reconciliation evidence and decisions are
+    -- written only by the telvyn_ledger_fn definers and read only through the
+    -- billing.recon.read definers.
+    'BankReceivingAccount',
+    'BankStatementImport',
+    'BankTransaction',
+    'ReconciliationMatch',
+    'ReconciliationException'
   ];
   -- Financial step-up grants (Phase 13-2B S1, BA-15). Phase 13-3A (ADR-0023
   -- TB-R5/R12): the GENERAL runtime role holds NOTHING here - issuance belongs to

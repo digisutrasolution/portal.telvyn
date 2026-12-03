@@ -16,6 +16,7 @@ import {
   FUNDING_IDEMPOTENCY_KEY_PATTERN,
   ValueDateSchema,
 } from "@/billing/prepaid-funding.contract";
+import { RECON_OPERATION_DETAILS_SCHEMAS } from "@/billing/bank-reconciliation.contract";
 
 /**
  * Operation digest (ADR-0025 I4): binds step-up evidence to the immutable
@@ -91,6 +92,9 @@ export const OPERATION_DETAILS_SCHEMAS = {
     .strict(),
   "prepaid.funding.reject": z.object({ requestId: Uuid, reasonCode: ReasonCode }).strict(),
   "prepaid.funding.cancel": z.object({ requestId: Uuid }).strict(),
+  // Phase 13-3E (ADR-0028 R10): TOTP step-up only (no out-of-band confirmation: no money
+  // moves). The database recomputes these digests from its own arguments.
+  ...RECON_OPERATION_DETAILS_SCHEMAS,
 } as const;
 
 export type OperationPurpose = keyof typeof OPERATION_DETAILS_SCHEMAS;

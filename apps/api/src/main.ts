@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
-import type { Request, Response, NextFunction } from "express";
+import { json, type Request, type Response, type NextFunction } from "express";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
@@ -10,6 +10,10 @@ import { isInProcessTestTopology, parseApiInternalConfig, type ApiInternalConfig
 import { loadServiceEnvFile } from "./config/env-file";
 import { startInProcessServices } from "./config/inprocess-services";
 import { ProblemFilter } from "./common/problem.filter";
+
+/** The statement preview / import routes (ADR-0028 R3) and their JSON body limit. */
+const STATEMENT_UPLOAD_PATH = "/v1/platform/bank-reconciliation/imports";
+const STATEMENT_UPLOAD_JSON_LIMIT = "1536kb";
 
 /**
  * Build the general API. Production / development: the internal-link config
@@ -83,6 +87,16 @@ export async function createApp(): Promise<NestExpressApplication> {
     next();
   });
 
+  // ADR-0028 R3: a bank-statement upload carries one ≤ 1 MiB file as base64 JSON. Only
+  // this route family gets a larger JSON limit (registered before Nest's default parser,
+  // which then skips the already-parsed body); every other route keeps the default.
+  // The wrapper must NOT be named `jsonParser`: Nest's Express adapter skips registering
+  // its global JSON parser when a layer of that name already exists, which would leave
+  // every other route without a parsed body.
+  const statementJson = json({ limit: STATEMENT_UPLOAD_JSON_LIMIT });
+  app.use(STATEMENT_UPLOAD_PATH, function statementUploadBody(req: Request, res: Response, next: NextFunction) {
+    statementJson(req, res, next);
+  });
   app.use(cookieParser());
   app.useGlobalFilters(new ProblemFilter());
   app.enableCors({

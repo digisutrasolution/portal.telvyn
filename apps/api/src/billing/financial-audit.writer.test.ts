@@ -50,7 +50,7 @@ function reason(fn: () => unknown): string {
 }
 
 describe("operation catalog (F1, S5)", () => {
-  it("the production catalog names exactly the S5 provisioning, S6 lifecycle, S7 minting-decision, 13-3B governance and 13-3C funding operations", () => {
+  it("the production catalog names exactly the S5 provisioning, S6 lifecycle, S7 minting-decision, 13-3B governance, 13-3C funding and 13-3E reconciliation operations", () => {
     expect([...FINANCIAL_AUDIT_OPERATIONS.keys()]).toEqual([
       "billing_account.provision",
       "billing_account.transition",
@@ -64,7 +64,23 @@ describe("operation catalog (F1, S5)", () => {
       "prepaid.funding.approve",
       "prepaid.funding.reject",
       "prepaid.funding.cancel",
+      "bank_recon.account.propose",
+      "bank_recon.account.decide",
+      "bank_recon.match.propose",
+      "bank_recon.match.decide",
+      "bank_recon.reopen.propose",
+      "bank_recon.reopen.decide",
+      "bank_recon.exception.propose",
+      "bank_recon.exception.decide",
+      "bank_recon.import",
+      "bank_recon.exception.open",
     ]);
+    // 13-3E: reconciliation ALLOWED events are written only by the definers (FA006) — DENIED-only here.
+    for (const [op, spec] of FINANCIAL_AUDIT_OPERATIONS) {
+      if (!op.startsWith("bank_recon.")) continue;
+      expect(spec.allowed.reasonCodes).toEqual([]);
+      expect(String(spec.permission)).toMatch(/^billing\.recon\.(import|propose|approve)$/);
+    }
     // 13-3C: funding ALLOWED events are written only by the definers (FA006) — DENIED-only here.
     for (const op of ["request", "approve", "reject", "cancel"]) {
       const spec = FINANCIAL_AUDIT_OPERATIONS.get(`prepaid.funding.${op}`);
@@ -202,7 +218,7 @@ describe("metadata (F5)", () => {
 });
 
 describe("caller boundary (S2 → S5)", () => {
-  it("only FinanceModule (ADR-0025: the financial process), the S5 provisioning / S6 lifecycle services, the S7 minting service, the 13-3B governance service and the 13-3C funding service import the writer", () => {
+  it("only FinanceModule (ADR-0025: the financial process), the S5 provisioning / S6 lifecycle services, the S7 minting service, the 13-3B governance service, the 13-3C funding service and the 13-3E reconciliation service import the writer", () => {
     const root = join(__dirname, "..");
     const files: string[] = [];
     const walk = (d: string) => {
@@ -218,6 +234,7 @@ describe("caller boundary (S2 → S5)", () => {
       .map((f) => relative(root, f).replace(/\\/g, "/"))
       .filter((f) => f !== "billing/financial-audit.writer.ts");
     expect(importers.sort()).toEqual([
+      "billing/bank-reconciliation.service.ts",
       "billing/billing-account-lifecycle.service.ts",
       "billing/billing-account-provisioning.service.ts",
       "billing/financial-authorization.service.ts",

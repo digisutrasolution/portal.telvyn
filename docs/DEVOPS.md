@@ -447,3 +447,19 @@ Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod 
 - Migrations 38 and 39 add or replace functions only; rollback is a forward migration that revokes EXECUTE and drops them.
 - Capacity signal: per-account read latency (§4F of `FINANCIAL_FOUNDATION_ACCEPTANCE.md`). Revisit with
   balance checkpoints (new ADR) before usage charging posts per call.
+
+## Bank reconciliation (Phase 13-3E) — not deployed
+
+- No new service, environment variable, queue or secret. Reads run in the general API (`telvyn_app`);
+  writes run in the existing finance service (`telvyn_finance`).
+- Body limits: the API accepts up to 1,536 KiB JSON on `/v1/platform/bank-reconciliation/imports*`
+  only; the internal API → finance link accepts up to 2 MiB for the import / preview operations only.
+  A reverse proxy in front of the API must allow at least 1,536 KiB on that path (and keep its default
+  elsewhere).
+- Timeouts: import / preview transaction 12 s, other reconciliation writes 10 s, API → finance call 15 s.
+- `express` is now a direct dependency of `@telvyn/api` (pinned to the version already installed).
+- Migrations 40–47 add tables, functions and policy rows only; rollback is a forward migration that
+  revokes EXECUTE (ADR-0028 R16). Imported evidence is never deleted.
+- Capacity signal: statements are capped at 2,000 rows (a 5,000-row import exceeded its 12 s budget under
+  load); a 2,000-row preview + import takes ~2.2–2.8 s locally; summary ≤ 0.6 s at ~15,000 bank
+  transactions with reader JIT off (§4G).

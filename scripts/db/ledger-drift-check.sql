@@ -1016,7 +1016,18 @@ BEGIN
          'billing.billing_account_ledger_entries_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone,text,text,uuid,integer)',
          'billing.billing_account_statement_read(uuid,uuid,text,uuid,timestamp with time zone,timestamp with time zone)',
          'billing.billing_account_ledger_entry_read(uuid,uuid,text,uuid,uuid)',
-         'billing.platform_ledger_balances_read(uuid,uuid)');
+         'billing.platform_ledger_balances_read(uuid,uuid)',
+         -- Phase 13-3E (ADR-0028): bank reconciliation reads.
+         'billing.bank_recon_accounts_read(uuid,uuid)',
+         'billing.bank_recon_account_read(uuid,uuid,uuid)',
+         'billing.bank_recon_imports_read(uuid,uuid,uuid,uuid,uuid,integer)',
+         'billing.bank_recon_transactions_read(uuid,uuid,uuid,"Currency",uuid,text,uuid,uuid,integer)',
+         'billing.bank_recon_fundings_read(uuid,uuid,"Currency",text,uuid,uuid,integer)',
+         'billing.bank_recon_candidates_read(uuid,uuid,uuid)',
+         'billing.bank_recon_matches_read(uuid,uuid,text,uuid,uuid,integer)',
+         'billing.bank_recon_exceptions_read(uuid,uuid,text,text,uuid,uuid,integer)',
+         'billing.bank_recon_summary_read(uuid,uuid)',
+         'billing.bank_recon_history_read(uuid,uuid,uuid,uuid,integer)');
     CONTINUE WHEN r.secdef AND r.who = 'telvyn_finance' AND r.sig IN (
          'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)',
          'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)',
@@ -1033,7 +1044,18 @@ BEGIN
          'billing.prepaid_funding_request_create(uuid,uuid,uuid,uuid,uuid,"Currency",bigint,text,date,text)',
          'billing.prepaid_funding_request_approve(uuid,uuid,uuid,uuid,uuid,text)',
          'billing.prepaid_funding_request_reject(uuid,uuid,uuid,uuid,uuid,text)',
-         'billing.prepaid_funding_request_cancel(uuid,uuid,uuid,uuid,uuid)');
+         'billing.prepaid_funding_request_cancel(uuid,uuid,uuid,uuid,uuid)',
+         -- Phase 13-3E bank reconciliation workflow (ADR-0028).
+         'billing.bank_recon_account_propose(uuid,uuid,uuid,uuid,"Currency",text,text,integer)',
+         'billing.bank_recon_account_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)',
+         'billing.bank_recon_import(uuid,uuid,uuid,text,text,jsonb,bigint,bigint)',
+         'billing.bank_recon_match_propose(uuid,uuid,uuid,uuid,uuid,uuid,text)',
+         'billing.bank_recon_match_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)',
+         'billing.bank_recon_reopen_propose(uuid,uuid,uuid,uuid,uuid,text)',
+         'billing.bank_recon_reopen_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)',
+         'billing.bank_recon_exception_open(uuid,uuid,text,uuid,uuid,text)',
+         'billing.bank_recon_exception_propose(uuid,uuid,uuid,uuid,uuid,text)',
+         'billing.bank_recon_exception_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)');
     RAISE EXCEPTION 'DRIFT: % may execute % (security definer: %) - not on its allow-list (TB-R2)', r.who, r.sig, r.secdef;
   END LOOP;
   -- ... and the finance allow-list is complete (no silent loss either).
@@ -1339,7 +1361,8 @@ BEGIN
      AND p.prosrc !~* '\mexecute\M' AND p.prosrc !~* '\mformat\s*\(';
   -- 13-3C (ADR-0026): + 5 digest-binding wrappers (the originals are now *_core),
   -- funding_actor_hold, funding_actor_eligible and fin_gov_user_email_revoke_trg.
-  IF v <> 21 THEN RAISE EXCEPTION 'DRIFT: expected 21 hardened telvyn_fin_gov functions (found %) (G-R4)', v; END IF;
+  -- 13-3E (ADR-0028): + bank_recon_actor_hold.
+  IF v <> 22 THEN RAISE EXCEPTION 'DRIFT: expected 22 hardened telvyn_fin_gov functions (found %) (G-R4)', v; END IF;
   SELECT count(*) INTO v FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND p.prosecdef
      AND p.proname IN ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
@@ -1351,7 +1374,8 @@ BEGIN
              CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
             WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND a.privilege_type = 'EXECUTE' LOOP
     CONTINUE WHEN r.grantee = 'telvyn_fin_gov'::regrole;
-    CONTINUE WHEN r.grantee = 'telvyn_ledger_fn'::regrole AND r.proname IN ('funding_actor_hold', 'funding_actor_eligible');
+    CONTINUE WHEN r.grantee = 'telvyn_ledger_fn'::regrole AND r.proname IN ('funding_actor_hold', 'funding_actor_eligible',
+                                                                            'bank_recon_actor_hold');
     CONTINUE WHEN r.grantee = 'telvyn_finance'::regrole AND r.proname IN
       ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
        'fin_gov_assignment_revoke','fin_gov_expire_due');
@@ -1452,7 +1476,9 @@ BEGIN
                             'billing.account.suspend:GOVERNED,billing.audit.read:GOVERNED,billing.balance.read:GOVERNED,billing.funding.manual:GOVERNED,'
                             'billing.governance.approve:OWNER_ONLY,'
                             'billing.governance.read:OWNER_ONLY,billing.governance.request:OWNER_ONLY,'
-                            'billing.governance.revoke:OWNER_ONLY,billing.lifecycle.read:GOVERNED' THEN
+                            'billing.governance.revoke:OWNER_ONLY,billing.lifecycle.read:GOVERNED,'
+                            'billing.recon.approve:GOVERNED,billing.recon.import:GOVERNED,'
+                            'billing.recon.propose:GOVERNED,billing.recon.read:GOVERNED' THEN
     RAISE EXCEPTION 'DRIFT: FinancialPermissionPolicy catalogue changed (G-R7): %', coalesce(v_txt, '<none>');
   END IF;
   SELECT substring(c FROM '^telvyn\.e2e_instance=(.*)$') INTO v_marker
@@ -1956,3 +1982,177 @@ END
 $$;
 
 \echo 'BALANCE_READ_DRIFT_OK: balance / history / statement / entry / platform-balance read functions, scope masking, period bound, policy and ACLs verified.'
+
+-- =============================================================================
+-- BANK RECONCILIATION (Phase 13-3E; ADR-0028; migration 20261204090000).
+-- Evidence and decisions only: no reconciliation function writes a ledger, funding or
+-- balance row. Writers: SECURITY DEFINER, owner telvyn_ledger_fn, hardened, EXECUTE
+-- telvyn_finance only. Readers: STABLE, authorized through billing.recon.read with
+-- PLATFORM scope, EXECUTE telvyn_app only. Tables: guards, writer guard, no truncate,
+-- deferred RC090 audit; no runtime table privilege.
+-- =============================================================================
+DO $$
+DECLARE
+  v int; v_txt text; v_sig text; v_t text; v_role text;
+  v_write text[] := ARRAY[
+    'billing.bank_recon_account_propose(uuid,uuid,uuid,uuid,"Currency",text,text,integer)',
+    'billing.bank_recon_account_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)',
+    'billing.bank_recon_import(uuid,uuid,uuid,text,text,jsonb,bigint,bigint)',
+    'billing.bank_recon_match_propose(uuid,uuid,uuid,uuid,uuid,uuid,text)',
+    'billing.bank_recon_match_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)',
+    'billing.bank_recon_reopen_propose(uuid,uuid,uuid,uuid,uuid,text)',
+    'billing.bank_recon_reopen_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)',
+    'billing.bank_recon_exception_open(uuid,uuid,text,uuid,uuid,text)',
+    'billing.bank_recon_exception_propose(uuid,uuid,uuid,uuid,uuid,text)',
+    'billing.bank_recon_exception_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)'];
+  v_read text[] := ARRAY[
+    'billing.bank_recon_accounts_read(uuid,uuid)',
+    'billing.bank_recon_account_read(uuid,uuid,uuid)',
+    'billing.bank_recon_imports_read(uuid,uuid,uuid,uuid,uuid,integer)',
+    'billing.bank_recon_transactions_read(uuid,uuid,uuid,"Currency",uuid,text,uuid,uuid,integer)',
+    'billing.bank_recon_fundings_read(uuid,uuid,"Currency",text,uuid,uuid,integer)',
+    'billing.bank_recon_candidates_read(uuid,uuid,uuid)',
+    'billing.bank_recon_matches_read(uuid,uuid,text,uuid,uuid,integer)',
+    'billing.bank_recon_exceptions_read(uuid,uuid,text,text,uuid,uuid,integer)',
+    'billing.bank_recon_summary_read(uuid,uuid)',
+    'billing.bank_recon_history_read(uuid,uuid,uuid,uuid,integer)'];
+BEGIN
+  FOREACH v_sig IN ARRAY v_write LOOP
+    IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
+    SELECT count(*) INTO v FROM pg_proc p
+     WHERE p.oid = to_regprocedure(v_sig) AND p.prosecdef AND p.provolatile = 'v'
+       AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+       AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig) AND 'lock_timeout=2s' = ANY(p.proconfig);
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, owned by telvyn_ledger_fn, hardened, lock_timeout 2s', v_sig; END IF;
+    SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
+    IF v_txt NOT LIKE '%bank_recon_actor_hold%' OR v_txt ILIKE '%EXECUTE %'
+       OR v_txt ~* '"(LedgerTransaction|LedgerLeg|LedgerPostingAuthorization|IdempotencyKey)"\s*(\(|SET|WHERE)'
+       OR v_txt ~* '(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+public\."(LedgerTransaction|LedgerLeg|LedgerAccount|PrepaidFundingRequest|BillingAccount|LedgerPostingAuthorization)"'
+       OR v_txt ILIKE '%ledger_post%' THEN
+      RAISE EXCEPTION 'DRIFT: % lost its actor hold, gained dynamic SQL, or writes the ledger / funding (R1)', v_sig;
+    END IF;
+    IF v_sig NOT LIKE '%bank_recon_import(%' AND v_sig NOT LIKE '%bank_recon_exception_open(%'
+       AND v_txt NOT LIKE '%funding_step_up_ok%' THEN
+      RAISE EXCEPTION 'DRIFT: % lost its step-up check (R10)', v_sig;
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+      FROM pg_proc p, aclexplode(p.proacl) a
+     WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
+    IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_ledger_fn' THEN
+      RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
+    END IF;
+  END LOOP;
+  FOREACH v_sig IN ARRAY v_read LOOP
+    IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
+    SELECT count(*) INTO v FROM pg_proc p
+     WHERE p.oid = to_regprocedure(v_sig) AND p.prosecdef AND p.provolatile = 's'
+       AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+       AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, STABLE, owned by telvyn_ledger_fn, hardened', v_sig; END IF;
+    SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
+    IF v_txt NOT LIKE '%financial_read_authorize%''billing.recon.read'', ''PLATFORM''%' OR v_txt ILIKE '%EXECUTE %'
+       OR v_txt ~* '\m(INSERT|UPDATE|DELETE|TRUNCATE)\M' THEN
+      RAISE EXCEPTION 'DRIFT: % lost its PLATFORM billing.recon.read authorization or gained dynamic SQL / a write', v_sig;
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+      FROM pg_proc p, aclexplode(p.proacl) a
+     WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
+    IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+      RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
+    END IF;
+  END LOOP;
+  -- Actor hold: governance owner, ledger owner only.
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a
+   WHERE p.oid = to_regprocedure('billing.bank_recon_actor_hold(uuid,uuid,text,text)') AND a.privilege_type = 'EXECUTE'
+     AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND p.prosecdef;
+  IF v_txt IS DISTINCT FROM 'telvyn_fin_gov,telvyn_ledger_fn' THEN
+    RAISE EXCEPTION 'DRIFT: bank_recon_actor_hold owner or EXECUTE changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  -- Tables: four triggers each, RC090 deferred, writer guard = telvyn_ledger_fn; no runtime privilege.
+  FOREACH v_t IN ARRAY ARRAY['BankReceivingAccount', 'BankStatementImport', 'BankTransaction', 'ReconciliationMatch',
+                             'ReconciliationException'] LOOP
+    SELECT count(*) INTO v FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE t.tgrelid = format('public.%I', v_t)::regclass AND t.tgenabled = 'O' AND NOT t.tgisinternal
+       AND ((t.tgname LIKE '%\_writer\_guard' AND p.proname = 'trust_writer_guard'
+             AND encode(t.tgargs, 'escape') = 'telvyn_ledger_fn\000')
+         OR (t.tgname LIKE '%\_no\_truncate' AND (t.tgtype & 32) = 32)
+         OR (t.tgname LIKE '%\_audit\_required' AND t.tgdeferrable AND t.tginitdeferred AND p.prosecdef
+             AND p.proname = 'bank_recon_audit_required')
+         OR (t.tgname NOT LIKE '%\_writer\_guard' AND t.tgname LIKE '%\_guard' AND (t.tgtype & 31) = 31 AND NOT p.prosecdef));
+    IF v <> 4 THEN RAISE EXCEPTION 'DRIFT: % triggers missing or changed (found % of 4)', v_t, v; END IF;
+    FOREACH v_role IN ARRAY ARRAY['telvyn_app', 'telvyn_finance', 'telvyn_authn'] LOOP
+      IF has_table_privilege(v_role, format('public.%I', v_t), 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+         OR has_any_column_privilege(v_role, format('public.%I', v_t), 'SELECT,INSERT,UPDATE') THEN
+        RAISE EXCEPTION 'DRIFT: % holds a privilege on % (R9)', v_role, v_t;
+      END IF;
+    END LOOP;
+  END LOOP;
+  -- One live match per receipt and per funding; one unresolved exception per item and kind.
+  SELECT count(*) INTO v FROM pg_indexes
+   WHERE schemaname = 'public' AND indexname IN ('ReconciliationMatch_live_bank_transaction_key',
+           'ReconciliationMatch_live_funding_request_key', 'ReconciliationException_open_bank_key',
+           'ReconciliationException_open_funding_key', 'BankReceivingAccount_fingerprint_live_key',
+           'BankTransaction_receivingAccountId_identityKey_key', 'BankStatementImport_receivingAccountId_contentSha256_key')
+     AND indexdef LIKE 'CREATE UNIQUE INDEX%';
+  IF v <> 7 THEN RAISE EXCEPTION 'DRIFT: reconciliation uniqueness missing (found % of 7)', v; END IF;
+  -- FA006 superset: ALLOWED bank_recon.* only from the definer owner.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.financial_audit_funding_guard()'::regprocedure;
+  IF v_txt NOT LIKE '%starts_with(NEW."operation", ''bank_recon.'')%' OR v_txt NOT LIKE '%FA006%' THEN
+    RAISE EXCEPTION 'DRIFT: FA006 no longer covers bank_recon.* (ADR-0028 R11)';
+  END IF;
+  -- Policies: four PLATFORM-only GOVERNED keys.
+  SELECT count(*) INTO v FROM "FinancialPermissionPolicy"
+   WHERE "permissionKey" IN ('billing.recon.read', 'billing.recon.import', 'billing.recon.propose', 'billing.recon.approve')
+     AND "grantPath" = 'GOVERNED' AND "allowedTenantTypes" = ARRAY['PLATFORM']::"TenantType"[];
+  IF v <> 4 THEN RAISE EXCEPTION 'DRIFT: billing.recon.* policies changed'; END IF;
+  -- No reconciliation ledger operation (R1).
+  IF EXISTS (SELECT 1 FROM "FinancialOperation" WHERE "key" LIKE 'bank_recon%') THEN
+    RAISE EXCEPTION 'DRIFT: a bank_recon ledger operation exists (R1)';
+  END IF;
+  -- Migration 43 (R15): the transactions / summary readers inline the bank-state rule.
+  -- The canonical rule is pinned, so any change to it forces the inlined copies to be
+  -- reviewed and re-created together; the readers never call it per row.
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'billing.bank_recon_bank_state(uuid)'::regprocedure) <> '68017cc10d5736b190bdc118bd468d69'
+     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'billing.bank_recon_bank_explained(uuid)'::regprocedure) <> '4e5226509f15c210d3ac7f642e58304f' THEN
+    RAISE EXCEPTION 'DRIFT: the bank-state rule changed; re-inline it in bank_recon_transactions_read / bank_recon_summary_read (R15)';
+  END IF;
+  FOREACH v_t IN ARRAY ARRAY['billing.bank_recon_transactions_read(uuid,uuid,uuid,"Currency",uuid,text,uuid,uuid,integer)',
+                             'billing.bank_recon_summary_read(uuid,uuid)'] LOOP
+    SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_t);
+    IF v_txt LIKE '%bank_recon_bank_state%' OR v_txt NOT LIKE '%''REFERRED_FOR_CORRECTION''%'
+       OR v_txt NOT LIKE '%''NOT_CUSTOMER_FUNDING'', ''DUPLICATE_EVIDENCE_CONFIRMED'', ''BANK_ERROR_CONFIRMED''%'
+       OR v_txt NOT LIKE '%''CONFIRMED'', ''REOPEN_PROPOSED''%' THEN
+      RAISE EXCEPTION 'DRIFT: % no longer inlines the bank-state rule (R15)', v_t;
+    END IF;
+  END LOOP;
+  -- Migration 44 (R10): the producers of the evidence (statement importer, funding
+  -- requester / approver) can neither propose nor confirm its match.
+  IF to_regprocedure('billing.bank_recon_match_sod(uuid,uuid,uuid)') IS NULL
+     OR (SELECT prosrc FROM pg_proc WHERE oid = 'billing.bank_recon_match_sod(uuid,uuid,uuid)'::regprocedure)
+        NOT LIKE '%"importedByUserId" = p_actor_user_id%'
+     OR (SELECT prosrc FROM pg_proc WHERE oid = 'billing.bank_recon_match_sod(uuid,uuid,uuid)'::regprocedure)
+        NOT LIKE '%"requesterUserId" = p_actor_user_id OR f."decidedByUserId" = p_actor_user_id%' THEN
+    RAISE EXCEPTION 'DRIFT: billing.bank_recon_match_sod missing or weakened (R10)';
+  END IF;
+  FOREACH v_role IN ARRAY ARRAY['telvyn_app', 'telvyn_finance', 'telvyn_authn', 'public'] LOOP
+    IF has_function_privilege(v_role, 'billing.bank_recon_match_sod(uuid,uuid,uuid)'::regprocedure, 'EXECUTE') THEN
+      RAISE EXCEPTION 'DRIFT: % may execute billing.bank_recon_match_sod', v_role;
+    END IF;
+  END LOOP;
+  IF (SELECT prosrc FROM pg_proc WHERE oid = 'billing.bank_recon_match_propose(uuid,uuid,uuid,uuid,uuid,uuid,text)'::regprocedure)
+       NOT LIKE '%bank_recon_match_sod"(p_actor_user_id, p_bank_transaction_id, p_funding_request_id)%'
+     OR (SELECT prosrc FROM pg_proc WHERE oid = 'billing.bank_recon_match_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)'::regprocedure)
+       NOT LIKE '%bank_recon_match_sod"(p_actor_user_id, m."bankTransactionId", m."fundingRequestId")%' THEN
+    RAISE EXCEPTION 'DRIFT: match propose / decide lost the evidence-producer segregation of duties (R10)';
+  END IF;
+  -- Migration 45 (R15): bounded OLTP readers never pay JIT compilation.
+  FOREACH v_sig IN ARRAY v_read LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(v_sig) AND 'jit=off' = ANY (p.proconfig)) THEN
+      RAISE EXCEPTION 'DRIFT: % must run with jit=off (R15)', v_sig;
+    END IF;
+  END LOOP;
+END
+$$;
+
+\echo 'BANK_RECON_DRIFT_OK: reconciliation definers (no ledger writes, actor hold, step-up), PLATFORM reads, table guards, deferred RC090, uniqueness, FA006 superset, policies and ACLs verified.'

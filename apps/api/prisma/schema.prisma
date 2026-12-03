@@ -69,6 +69,17 @@ model User {
   authnMessages            AuthnMessageOutbox[]    @relation("AuthnMessageOutboxUser")
   fundingRequestsRequested PrepaidFundingRequest[] @relation("PrepaidFundingRequestRequester")
   fundingRequestsDecided   PrepaidFundingRequest[] @relation("PrepaidFundingRequestDecidedBy")
+  // Phase 13-3E (ADR-0028): bank reconciliation actors.
+  bankAccountsProposed      BankReceivingAccount[]    @relation("BankReceivingAccountProposer")
+  bankAccountsDecided       BankReceivingAccount[]    @relation("BankReceivingAccountDecider")
+  bankImports               BankStatementImport[]     @relation("BankStatementImportActor")
+  reconMatchesProposed      ReconciliationMatch[]     @relation("ReconciliationMatchProposer")
+  reconMatchesDecided       ReconciliationMatch[]     @relation("ReconciliationMatchDecider")
+  reconReopensProposed      ReconciliationMatch[]     @relation("ReconciliationMatchReopenProposer")
+  reconReopensDecided       ReconciliationMatch[]     @relation("ReconciliationMatchReopenDecider")
+  reconExceptionsOpened     ReconciliationException[] @relation("ReconciliationExceptionOpener")
+  reconExceptionsProposed   ReconciliationException[] @relation("ReconciliationExceptionResolutionProposer")
+  reconExceptionsResolved   ReconciliationException[] @relation("ReconciliationExceptionResolver")
 
   @@index([tenantId])
 }
@@ -154,6 +165,7 @@ model Tenant {
   stepUpConfirmations    StepUpConfirmation[]    @relation("StepUpConfirmationTenant")
   fundingRequests        PrepaidFundingRequest[] @relation("PrepaidFundingRequestTenant")
   fundingRequestsAsMaker PrepaidFundingRequest[] @relation("PrepaidFundingRequestRequesterTenant")
+  reconciliationMatches  ReconciliationMatch[] // Phase 13-3E: tenant owning the reconciled funding
 
   @@index([status])
 }
@@ -1329,6 +1341,7 @@ model LedgerAccount {
   billingAccount   BillingAccount? @relation(fields: [billingAccountId, tenantId, currency], references: [id, tenantId, currency], onDelete: Restrict, onUpdate: Restrict)
 
   legs LedgerLeg[]
+  bankReceivingAccounts BankReceivingAccount[] // Phase 13-3E: cash_clearing:<CUR> mappings
 
   // Natural identity, deduped per owner (platform = null). The raw-SQL migration
   // makes this UNIQUE ... NULLS NOT DISTINCT (PG18) so platform accounts (null
@@ -1368,6 +1381,7 @@ model LedgerTransaction {
   // Phase 13-3A: the authorization consumed by this posting.
   postingAuthorizations LedgerPostingAuthorization[]
   fundingRequest PrepaidFundingRequest? // Phase 13-3C: the approved funding request that posted it
+  reconciliationMatches ReconciliationMatch[] // Phase 13-3E: reconciliations of this posting (history)
 
   @@index([ownerTenantId, effectiveAt])
   @@index([correlationId])
@@ -1547,6 +1561,15 @@ model StepUpGrant {
   // Phase 13-3C (ADR-0026): funding actions this grant authorized (single use).
   fundingRequestCreated  PrepaidFundingRequest? @relation("PrepaidFundingRequestStepUp")
   fundingRequestDecision PrepaidFundingRequest? @relation("PrepaidFundingRequestDecisionStepUp")
+  // Phase 13-3E (ADR-0028): each grant authorizes at most one reconciliation decision.
+  bankAccountProposal     BankReceivingAccount?    @relation("BankReceivingAccountProposeStepUp")
+  bankAccountDecision     BankReceivingAccount?    @relation("BankReceivingAccountDecisionStepUp")
+  reconMatchProposal      ReconciliationMatch?     @relation("ReconciliationMatchProposeStepUp")
+  reconMatchDecision      ReconciliationMatch?     @relation("ReconciliationMatchDecisionStepUp")
+  reconReopenProposal     ReconciliationMatch?     @relation("ReconciliationMatchReopenStepUp")
+  reconReopenDecision     ReconciliationMatch?     @relation("ReconciliationMatchReopenDecisionStepUp")
+  reconExceptionProposal  ReconciliationException? @relation("ReconciliationExceptionProposeStepUp")
+  reconExceptionDecision  ReconciliationException? @relation("ReconciliationExceptionDecisionStepUp")
 
   @@index([userId, sessionId])
   @@index([tenantId])
@@ -1963,6 +1986,9 @@ model PrepaidFundingRequest {
   createdAt             DateTime           @default(now()) @db.Timestamptz(6)
   updatedAt             DateTime           @default(now()) @updatedAt @db.Timestamptz(6)
 
+  reconciliationMatches    ReconciliationMatch[] // Phase 13-3E
+  reconciliationExceptions ReconciliationException[] // Phase 13-3E
+
   @@unique([requesterUserId, idempotencyKey])
   @@index([status, createdAt])
   @@index([tenantId, createdAt])
@@ -1970,4 +1996,219 @@ model PrepaidFundingRequest {
   @@index([requesterTenantId])
   @@index([requesterMembershipId])
   @@index([decidedByUserId])
+}
+
+/// Platform bank receiving account (Phase 13-3E, ADR-0028 R2). Minimum identity:
+/// the full account identifier is NEVER stored — only a v1 SHA-256 fingerprint of
+/// the normalized identifier and its last four characters. Maps to exactly the
+/// cash_clearing:<currency> LedgerAccount. Maker-checker registration
+/// (PENDING -> ACTIVE | REJECTED); the mapping is immutable (guard RC091). Written
+/// only by the reconciliation definers (owner telvyn_ledger_fn).
+model BankReceivingAccount {
+  id                    String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  status                String       @default("PENDING") // CHECK IN (PENDING, ACTIVE, REJECTED)
+  currency              Currency
+  ledgerAccountId       String       @db.Uuid
+  ledgerAccount         LedgerAccount @relation(fields: [ledgerAccountId, currency], references: [id, currency], onDelete: Restrict, onUpdate: Restrict)
+  label                 String // CHECK 1..64 printable
+  accountHint           String // CHECK last 4 of the normalized identifier
+  accountFingerprint    String // CHECK ^v1:[0-9a-f]{64}$; partial UNIQUE while not REJECTED (raw SQL)
+  valueDateWindowDays   Int // CHECK 0..10
+  detailsHash           String // CHECK ^v1:[0-9a-f]{64}$ — the binding the checker reviews
+  proposedByUserId      String       @db.Uuid
+  proposedByUser        User         @relation("BankReceivingAccountProposer", fields: [proposedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  proposeStepUpGrantId  String       @unique @db.Uuid
+  proposeStepUpGrant    StepUpGrant  @relation("BankReceivingAccountProposeStepUp", fields: [proposeStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decidedByUserId       String?      @db.Uuid
+  decidedByUser         User?        @relation("BankReceivingAccountDecider", fields: [decidedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionStepUpGrantId String?      @unique @db.Uuid
+  decisionStepUpGrant   StepUpGrant? @relation("BankReceivingAccountDecisionStepUp", fields: [decisionStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionReasonCode    String?
+  decidedAt             DateTime?    @db.Timestamptz(6)
+  createdAt             DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
+
+  imports      BankStatementImport[]
+  transactions BankTransaction[]
+  matches      ReconciliationMatch[]
+  exceptions   ReconciliationException[]
+
+  @@unique([id, currency])
+  @@index([currency, status])
+  @@index([ledgerAccountId, currency])
+  @@index([proposedByUserId])
+  @@index([decidedByUserId])
+}
+
+/// One imported bank statement file (Phase 13-3E, ADR-0028 R3/R4). Immutable
+/// evidence: stable id, actor, SHA-256 of the exact bytes (file-level dedup per
+/// receiving account), counts and coverage period. Bank-declared opening/closing
+/// balances are optional, signed micros, and never compared with the ledger.
+model BankStatementImport {
+  id                    String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  receivingAccountId    String               @db.Uuid
+  currency              Currency
+  receivingAccount      BankReceivingAccount @relation(fields: [receivingAccountId, currency], references: [id, currency], onDelete: Restrict, onUpdate: Restrict)
+  contentSha256         String // CHECK ^[0-9a-f]{64}$
+  fileName              String // CHECK sanitized, 1..128
+  rowCount              Int
+  newCount              Int
+  duplicateCount        Int
+  conflictCount         Int
+  debitCount            Int
+  coverageFrom          DateTime             @db.Date
+  coverageTo            DateTime             @db.Date
+  bankOpeningBalanceMicros BigInt? // bank-reported, signed; never compared with cash_clearing
+  bankClosingBalanceMicros BigInt?
+  importedByUserId      String               @db.Uuid
+  importedByUser        User                 @relation("BankStatementImportActor", fields: [importedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdAt             DateTime             @default(now()) @db.Timestamptz(6)
+
+  transactions BankTransaction[]
+
+  @@unique([receivingAccountId, contentSha256])
+  @@unique([id, receivingAccountId, currency])
+  @@index([receivingAccountId, createdAt])
+  @@index([currency, createdAt])
+  @@index([importedByUserId])
+}
+
+/// One bank statement line (Phase 13-3E, ADR-0028 R4/R5). Immutable. Amount is a
+/// positive integer of micros plus a direction (CREDIT = money in). identityKey is
+/// unique per receiving account: bank:<id>, bank:<id>#conflict:<digest>, or
+/// row:<digest>#<n>. The original bank reference is kept next to its normalized
+/// form ([A-Z0-9] only).
+model BankTransaction {
+  id                      String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  importId                String               @db.Uuid
+  receivingAccountId      String               @db.Uuid
+  currency                Currency
+  statementImport         BankStatementImport  @relation(fields: [importId, receivingAccountId, currency], references: [id, receivingAccountId, currency], onDelete: Restrict, onUpdate: Restrict)
+  receivingAccount        BankReceivingAccount @relation(fields: [receivingAccountId, currency], references: [id, currency], onDelete: Restrict, onUpdate: Restrict)
+  rowNumber               Int
+  direction               String // CHECK IN (CREDIT, DEBIT)
+  amountMicros            BigInt // CHECK > 0
+  bankTransactionRef      String?
+  bankReference           String
+  bankReferenceNormalized String
+  bookingDate             DateTime             @db.Date
+  valueDate               DateTime             @db.Date
+  description             String?
+  rowDigest               String // CHECK ^[0-9a-f]{64}$
+  identityKey             String
+  createdAt               DateTime             @default(now()) @db.Timestamptz(6)
+
+  matches    ReconciliationMatch[]
+  exceptions ReconciliationException[]
+
+  @@unique([receivingAccountId, identityKey])
+  @@unique([id, currency])
+  @@index([importId, rowNumber])
+  @@index([currency, bankReferenceNormalized])
+  @@index([currency, amountMicros, valueDate])
+  @@index([receivingAccountId, valueDate])
+}
+
+/// A one-to-one reconciliation of a bank CREDIT with an APPROVED funding request
+/// and its ledger posting (Phase 13-3E, ADR-0028 R6/R7). PROPOSED -> CONFIRMED |
+/// REJECTED; CONFIRMED -> REOPEN_PROPOSED -> REOPENED | CONFIRMED. One live match
+/// per bank transaction and per funding request (partial unique indexes). Never
+/// touches the ledger.
+model ReconciliationMatch {
+  id                          String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  status                      String               @default("PROPOSED")
+  bankTransactionId           String               @db.Uuid
+  currency                    Currency
+  bankTransaction             BankTransaction      @relation(fields: [bankTransactionId, currency], references: [id, currency], onDelete: Restrict, onUpdate: Restrict)
+  receivingAccountId          String               @db.Uuid
+  receivingAccount            BankReceivingAccount @relation(fields: [receivingAccountId, currency], references: [id, currency], onDelete: Restrict, onUpdate: Restrict)
+  fundingRequestId            String               @db.Uuid
+  fundingRequest              PrepaidFundingRequest @relation(fields: [fundingRequestId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  ledgerTransactionId         String               @db.Uuid
+  ledgerTransaction           LedgerTransaction    @relation(fields: [ledgerTransactionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  tenantId                    String               @db.Uuid // owner of the funding
+  tenant                      Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  amountMicros                BigInt
+  candidateClass              String
+  requiresReview              Boolean
+  detailsHash                 String
+  proposedByUserId            String               @db.Uuid
+  proposedByUser              User                 @relation("ReconciliationMatchProposer", fields: [proposedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  proposeStepUpGrantId        String               @unique @db.Uuid
+  proposeStepUpGrant          StepUpGrant          @relation("ReconciliationMatchProposeStepUp", fields: [proposeStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  proposeReasonCode           String
+  decidedByUserId             String?              @db.Uuid
+  decidedByUser               User?                @relation("ReconciliationMatchDecider", fields: [decidedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionStepUpGrantId       String?              @unique @db.Uuid
+  decisionStepUpGrant         StepUpGrant?         @relation("ReconciliationMatchDecisionStepUp", fields: [decisionStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionReasonCode          String?
+  decidedAt                   DateTime?            @db.Timestamptz(6)
+  reopenProposedByUserId      String?              @db.Uuid
+  reopenProposedByUser        User?                @relation("ReconciliationMatchReopenProposer", fields: [reopenProposedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reopenStepUpGrantId         String?              @unique @db.Uuid
+  reopenStepUpGrant           StepUpGrant?         @relation("ReconciliationMatchReopenStepUp", fields: [reopenStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reopenReasonCode            String?
+  reopenProposedAt            DateTime?            @db.Timestamptz(6)
+  reopenDecidedByUserId       String?              @db.Uuid
+  reopenDecidedByUser         User?                @relation("ReconciliationMatchReopenDecider", fields: [reopenDecidedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reopenDecisionStepUpGrantId String?              @unique @db.Uuid
+  reopenDecisionStepUpGrant   StepUpGrant?         @relation("ReconciliationMatchReopenDecisionStepUp", fields: [reopenDecisionStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reopenDecisionReasonCode    String?
+  reopenDecidedAt             DateTime?            @db.Timestamptz(6)
+  createdAt                   DateTime             @default(now()) @db.Timestamptz(6)
+  updatedAt                   DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@index([status, createdAt])
+  @@index([bankTransactionId])
+  @@index([fundingRequestId])
+  @@index([ledgerTransactionId])
+  @@index([receivingAccountId, currency])
+  @@index([tenantId])
+  @@index([proposedByUserId])
+  @@index([decidedByUserId])
+  @@index([reopenProposedByUserId])
+  @@index([reopenDecidedByUserId])
+}
+
+/// A reconciliation exception (Phase 13-3E, ADR-0028 R7). OPEN ->
+/// RESOLUTION_PROPOSED -> RESOLVED | OPEN. Refers to a bank transaction, a funding
+/// request, or both. Resolutions never move money: REFERRED_FOR_CORRECTION hands
+/// the item to a future controlled correction case.
+model ReconciliationException {
+  id                         String                 @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  kind                       String
+  status                     String                 @default("OPEN")
+  currency                   Currency
+  bankTransactionId          String?                @db.Uuid
+  bankTransaction            BankTransaction?       @relation(fields: [bankTransactionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  receivingAccountId         String?                @db.Uuid
+  receivingAccount           BankReceivingAccount?  @relation(fields: [receivingAccountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  fundingRequestId           String?                @db.Uuid
+  fundingRequest             PrepaidFundingRequest? @relation(fields: [fundingRequestId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  openReasonCode             String
+  openedByUserId             String                 @db.Uuid
+  openedByUser               User                   @relation("ReconciliationExceptionOpener", fields: [openedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  resolutionCode             String?
+  detailsHash                String?
+  resolutionProposedByUserId String?                @db.Uuid
+  resolutionProposedByUser   User?                  @relation("ReconciliationExceptionResolutionProposer", fields: [resolutionProposedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  proposeStepUpGrantId       String?                @unique @db.Uuid
+  proposeStepUpGrant         StepUpGrant?           @relation("ReconciliationExceptionProposeStepUp", fields: [proposeStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  resolutionProposedAt       DateTime?              @db.Timestamptz(6)
+  resolvedByUserId           String?                @db.Uuid
+  resolvedByUser             User?                  @relation("ReconciliationExceptionResolver", fields: [resolvedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionStepUpGrantId      String?                @unique @db.Uuid
+  decisionStepUpGrant        StepUpGrant?           @relation("ReconciliationExceptionDecisionStepUp", fields: [decisionStepUpGrantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  resolvedAt                 DateTime?              @db.Timestamptz(6)
+  createdAt                  DateTime               @default(now()) @db.Timestamptz(6)
+  updatedAt                  DateTime               @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@index([status, createdAt])
+  @@index([currency, status])
+  @@index([bankTransactionId])
+  @@index([fundingRequestId])
+  @@index([receivingAccountId])
+  @@index([openedByUserId])
+  @@index([resolutionProposedByUserId])
+  @@index([resolvedByUserId])
 }

@@ -43,6 +43,11 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 > **Phase 13-3D update (2026-12-02, ADR-0027).** 13-3C-V merged (PR #47, `main` `4eecc99`; PR CI 143024281130,
 > post-merge CI 143031431211). Read-only ledger-derived balances, transaction history and on-demand statements
 > behind the governed key `billing.balance.read` (§4F). Not deployed; Commercial Beta remains NOT READY.
+>
+> **Phase 13-3E update (2026-12-03, ADR-0028).** 13-3D merged (PR #48, `main` `34660f1`; PR CI 143616479517,
+> post-merge CI 143628427361). Bank reconciliation and financial exception management: manual CSV bank evidence
+> matched one-to-one, by maker-checker, to APPROVED, ledger-verified funding, with no ledger effect (§4G). Not
+> deployed; Commercial Beta remains NOT READY.
 ## 1. Verdicts
 
 | Verdict | Result |
@@ -50,6 +55,7 @@ migration replay), **SOURCE-INSPECTED**, **INFERRED**.
 | **Financial foundation (13-2) — inert, as designed** | **ACCEPTED WITH CONDITIONS.** Every BA-01..BA-15 control required *before 13-3* exists and is verified on the normal application path. The conditions are the open trust-boundary findings below; they do not affect the foundation's correctness for an honest application, but they are mandatory gates before any money moves. |
 | **Commercial activation readiness (13-3 posting / production)** | **NOT READY — BLOCKED.** FIN-TRUST-001/002/003, production RLS, SEC-DEP-001, financial-permission governance and the 13-3 posting matrix must be resolved first (§5). |
 | **13-3C prepaid manual funding (ADR-0026)** | **IMPLEMENTED (§4D); NOT deployed, NOT commercially active.** First catalogued money-moving operation `prepaid.funding.manual` behind governed authority, maker-checker for every amount, two TOTPs, two out-of-band confirmations and DB-verified operation digests. RR-2 and RR-TXSIG-001 closed for money movement. Open before any real funding: TXSIG-DELIVERY-001 (sender), FUND-RECON-001, FUND-REV-001, FUND-REFUND-001, UI-FUND-001, plus SEC-RLS-001, SEC-DEP-001, OPS-READ-001/OPS-POOL-001 and the ADR-0025 production prerequisites. |
+| **13-3E bank reconciliation and financial exceptions (ADR-0028)** | **IMPLEMENTED + VERIFIED (§4G); NOT deployed.** Evidence only — no ledger, funding or balance write; maker-checker with step-up bound to the evidence; the evidence producer cannot reconcile; per-currency summaries. Browser checks OBSERVED; axe and screen-reader testing NOT RUN. Open: RECON-LOCK-001, RECON-RATE-001, RECON-OWNER-001. |
 | **13-3D balances, history and statements (ADR-0027)** | **IMPLEMENTED + VERIFIED (§4F); NOT deployed.** Ledger-derived reads only (no projection), governed `billing.balance.read`, tenant / platform scope enforced in the database, snapshot-consistent statements; exports deferred; in-browser UI checks NOT RUN. |
 | **13-3C-V funding verification** | **VERIFIED (§4E); NOT deployed.** Requirements R1–R15 reconciled (12 VERIFIED, 3 PARTIAL: TXSIG-DELIVERY-001 production transport, verified payment receipt / FUND-RECON-001, RR-2-AUD-META). RR-2 and RR-TXSIG-001 verified for money movement through real services; not phishing-resistant signing. |
 | **TB-RR-1 process isolation (ADR-0025)** | **SATISFIED for single-runtime-process compromise — IMPLEMENTED + VERIFIED + MERGED (§4C; PR #44, `main` `2c243b4`, PR and post-merge CI green); NOT deployed.** A general-API compromise no longer yields authn / finance credentials, MFA keys, TOTP ciphertext or financial execution without a real user's live TOTP. Not claimed against host administrators, two compromised identities or a trusted service inside its own authority (RR-2, RR-3, RR-TXSIG-001 open). |
@@ -670,6 +676,116 @@ real-user permission.
 **13-3D verdict:** ledger-derived balances, transaction history and on-demand statements are IMPLEMENTED and
 VERIFIED through real services and restricted roles. In-browser UI checks were NOT RUN. **NOT deployed, NOT
 commercially active; Commercial Beta NOT READY.**
+
+## 4G. Phase 13-3E bank reconciliation and financial exception management (2026-12-03; ADR-0028; NOT deployed)
+
+**Scope.** Owner authorization "Phase 13-3E" (2026-12-03, AUTO-001). Worktree `D:\Claude Dev\portal.telvyn-13-3e`,
+branch `feat/phase-13-3e-bank-reconciliation` from `main` `34660f1` (39 migrations). Eight additive migrations
+(40–47, `20261204090000` … `20261204160000`). Evidence only: reconciliation never creates, reverses or changes a
+ledger posting, a funding request or a balance. No reversal, refund, gateway, live bank feed, usage charging or
+deployment; no real-user permission.
+
+**PR #48 CI evidence (13-3D, recorded here as authorized — no separate docs PR):** PR required job 143616479517 +
+advisory audit 143616479830; post-merge (`main` `34660f1`) required job 143628427361 + audit 143628426893 — all
+green (EXECUTED; per-test CI counts not read).
+
+### Requirements reconciliation
+
+| # | Requirement | Classification | Evidence |
+|---|---|---|---|
+| E-R1 | No ledger / funding / balance effect | **VERIFIED** | Migration 40 assertions; drift `BANK_RECON_DRIFT_OK` (no write to ledger, funding, balance tables in any definer); A1 ledger snapshot identical before / after; browser run snapshot `21\|42\|922540870000` identical before / after |
+| E-R2 | Receiving-account registry mapped to `cash_clearing:<cur>`, maker-checker, minimum bank identity | **VERIFIED** | B1, B2; fingerprint + last-4 hint only; browser: EUR account approved by a second person |
+| E-R3 | Strict CSV import; file and row dedup; integer micros | **VERIFIED** | CSV unit tests (incl. invisible-character and inherited-name refusals); B5, B6, F2; G1 (2,000 rows, the maximum since migration 46) |
+| E-R4 | Deterministic one-to-one matching, never automatic; only APPROVED, ledger-verified funding | **VERIFIED** | C1–C4, C6; R12 re-verification at proposal and confirmation |
+| E-R5 | Maker-checker, governed keys, step-up bound to the evidence, no self-approval, stale refused | **VERIFIED** | B1, B3, B4, C5, C8, D1–D3; browser: maker and checker with real TOTP |
+| E-R6 | Audit atomic with every change; refusals audited | **VERIFIED** | Deferred `RC090`; E1; H1 (a change without its audit cannot commit; injected rollback leaves nothing); browser: `match.propose` / `match.confirm` ALLOWED |
+| E-R7 | Process isolation: `telvyn_app` reads only; writes via finance service | **VERIFIED** | E2; `PRIV_CHECK_BANK_RECON_OK`; `financial-trust-boundary` pinned definer sets |
+| E-R8 | Per-currency summaries, never cross-currency; bank balance not equated with `cash_clearing` | **VERIFIED** | A1 summary assertions; R13; browser Overview (USD / EUR cards) |
+| E-R9 | PLATFORM-only UI: Overview, Import, Matching, Exceptions, History | **VERIFIED** | Web tests (42 files / 284); browser checks below; customer tenant sees no Reconciliation nav |
+| E-R10 | Browser verification incl. 13-3D Billing screens; desktop / mobile; light / dark; keyboard; a11y | **PARTIAL** | OBSERVED (below). axe NOT RUN; no screen-reader test performed |
+| E-R11 | Mandatory example USD 2,500.00 with ledger-unchanged proof | **VERIFIED** | A1 (E2E, real TOTP) and the browser run |
+| E-R12 | Negatives and concurrency | **VERIFIED** | B3–B6, C1–C8, F1–F3, H1 (missing audit, injected rollback, safe retry) |
+| E-R13 | Performance within limits | **VERIFIED** | Timings below; read fixes (migrations 43, 45, 47) and write fixes (41, 46) came from the evidence |
+| E-R14 | Existing gates preserved; DB safety | **VERIFIED** | Drift 18 / 18 and privilege OK on `verify-clean` and scratch 22; checksums 47 / 47; protected ports untouched |
+| E-R15 | Docs | **VERIFIED** | ADR-0028 (+ addendum A1–A10), BILLING, DATABASE, SECURITY, API, RUNBOOK, DEVOPS, ROADMAP, UI_UX, PROJECT_STATE, CHANGELOG, this section |
+| E-R16 | Reversals, refunds, gateways, live banks, usage charging, deployment | **DEFERRED** (by scope) | ADR-0028 Consequences; 13-3F plan |
+
+### Performance (EXECUTED on `verify-clean`, PostgreSQL 18 local container)
+
+| Measurement | Before fix | After fix |
+|---|---|---|
+| 5,000-row statement preview (first version, migration 40) | > finance call timeout (48.3 s for 5,000 `jsonb` appends) | migration 41: 6.5–20.8 s for preview **plus** import across E2E runs before migration 46; 2,000-row cap since: G1 preview + import 2.2–3.0 s (3.0 s in the final full run) |
+| Transactions read with a state filter, 5,026 transactions | 7.3 s | migration 43: ~0.1 s |
+| Summary read, 5,026 transactions | 2.9–4.9 s | migration 43: 0.19–0.43 s |
+| Summary read, 15,072 transactions | 4.67 s (4.38 s JIT compilation; exceeded the 5 s read timeout under E2E load) | migration 45 (`jit = off`): 0.58 s |
+| 5,000-row import under full-suite load | import transaction exceeded its 12 s budget (`P2028`, answered 500; rolled back, nothing stored) | migration 46: files capped at 2,000 rows; `P2028` / `P2024` answer 503 `busy` |
+| Receiving account by id, 241 accounts | valid id answered 404 (looked up in the 200-row-bounded list) | migration 47: one-account reader |
+| Other readers (accounts, imports, fundings, candidates, matches, exceptions, history) | — | 2–39 ms |
+
+No index was added beyond those in migration 40.
+
+### Browser verification (OBSERVED, 2026-12-03; built-in browser against the local dev stack on `verify-clean`)
+
+- **Flow:** maker and checker signed in with password + real TOTP; the maker proposed the USD 2,500.00 match
+  through the step-up dialog; the checker confirmed it; ledger snapshot identical before and after; audit
+  `bank_recon.match.propose` / `bank_recon.match.confirm` ALLOWED. A wrong TOTP code shows "Step-up
+  verification failed"; Escape closes the dialog. EUR account approval by a second person. History, Import and
+  Exceptions tabs.
+- **Modes:** dark and light; 1440, 390 and 375 px widths; keyboard arrow navigation between tabs.
+- **13-3D Billing:** platform view, account activity, statement (dark), platform mobile (light); a CUSTOMER
+  tenant member sees only its own account and no Reconciliation nav.
+- **Fixed from the observation (addendum A5):** row-specific accessible names on per-row decision buttons; the
+  tab strip no longer scrolls vertically; currency-card rows stack on narrow screens.
+- **Not done:** axe NOT RUN; no screen-reader test was performed.
+- **Out-of-scope findings (recorded, not changed):** AUTH-REFRESH-001 (a reload signs the user out: the web
+  posts `/v1/auth/refresh` without a body and Express 5 leaves `req.body` undefined); SHELL-TENANT-001 (static
+  "Telvyn Platform" label in the shell for every tenant).
+- **Evidence:** `D:\Claude Dev\portal.telvyn-evidence\13-3e\screenshots\` (19 screenshots).
+
+### Security review (independent, read-only subagent over the diff vs `34660f1`)
+
+- **Result:** 0 critical, 0 high, 2 medium, 4 low, 2 informational.
+- **Fixed in this workstream:**
+  - M2 evidence-producer segregation of duties (migration 44; E2E C8);
+  - L3 history `details` allow-list;
+  - L4 (part) 23505 on the one-open-exception index → 503 `busy`;
+  - L6 import connection wait 2 s (budget 14 s < 15 s finance call);
+  - I7 CSV `Object.hasOwn` and invisible-character refusal.
+- **Recorded for the owner (13-3F):** M1 + L4 (part) RECON-LOCK-001 (import holds the platform governance lock;
+  unlocked existing rows); L5 RECON-RATE-001; I8 RECON-OWNER-001. Nothing is deployed.
+- **Verified clean:** no ledger / funding / balance write path; authorization in TypeScript and the database;
+  step-up binding, consumption and replay; strict input; no web XSS sink; one live match per side.
+
+### Regression (EXECUTED on the final code unless stated)
+
+- **Clean replay:** `telvyn_trust_scratch_20` (40–42 from empty; 43–45 dry-run, rolled back);
+  `telvyn_trust_scratch_21` (45 migrations; 46–47 dry-run, rolled back); `telvyn_trust_scratch_22`: final — 47
+  migrations + seed from empty, drift 18 / 18 (`BANK_RECON_DRIFT_OK`), privilege 5 / 5.
+- **`verify-clean`:** rebuilt with owner approval at the start of the phase; migrations 40–47 applied additively
+  (47 rows); checksums 47 / 47 equal the LF files; drift 18 / 18 and privilege OK, re-run after the last E2E.
+- **Full guarded E2E on `verify-clean`:**
+  - **final (migrations 40–47, all fixes): 47 files (44 passed, 3 skipped), 635 tests (632 passed, 3 skipped),
+    429 s, exit 0**, nothing else running.
+  - run 2: aborted by QA-LEASE-001 (heartbeat stalled) after 11 files, all passing; concurrent work of mine was
+    running at the time; log kept. Rerun unchanged, guard not weakened.
+  - run 3: 47 files (43 passed, 1 failed, 3 skipped), 634 tests (630 passed, 1 failed, 3 skipped), 574 s — G1
+    5,000-row import exceeded its 12 s budget under load (500) → migration 46 and the `P2028` → 503 mapping.
+  - run 1 (before the security-review fixes, migrations 40–43): **47 files (44 passed, 3 skipped), 633 tests
+    (630 passed, 3 skipped)**, 819 s, exit 0.
+  - focused runs: one failed 2 tests on summary-read timeouts (→ migration 45); one aborted by QA-LEASE-001 in
+    `beforeAll` (rerun); one failed H1 (the fixture identity may not `SET ROLE telvyn_ledger_fn`; test corrected)
+    and saw E3 time out once at 30 s with no database or application error (not reproduced in three later
+    runs); one failed A1 (by-id account 404, → migration 47); final focused `bank-reconciliation` 26 / 26 +
+    `financial-trust-boundary` 28 / 28.
+  - Skips (unchanged): `e2e-lease-drill`, `telecom-engine-live`, `telecom-engine-apply-live` (opt-in).
+- **API unit:** 69 files / 976 tests passed. **Web:** 42 files / 284 tests passed.
+- **Other checks:** typecheck and lint clean for api and web; `prisma validate` OK; API and web production builds
+  OK; gitleaks 8.30.1 (`--redact`) on the 64 changed / new files: no leaks. `prisma validate` run with an unreachable placeholder URL.
+- **CI for this branch:** see the PR (recorded on merge).
+
+**13-3E verdict:** bank reconciliation and financial exception management are IMPLEMENTED and VERIFIED through
+real services and restricted roles, with no ledger effect. Browser checks OBSERVED; axe and screen-reader
+testing NOT RUN. **NOT deployed, NOT commercially active; Commercial Beta NOT READY.**
 
 ## 5. Security and production-activation register
 

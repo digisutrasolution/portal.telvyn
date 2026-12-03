@@ -21,6 +21,16 @@ import {
   FundingRejectInternal,
   INTERNAL_ROUTE_PREFIX,
   ProvisionInternalRequest,
+  ReconAccountDecideInternal,
+  ReconAccountProposeInternal,
+  ReconExceptionDecideInternal,
+  ReconExceptionOpenInternal,
+  ReconExceptionProposeInternal,
+  ReconImportInternal,
+  ReconMatchDecideInternal,
+  ReconMatchProposeInternal,
+  ReconReopenDecideInternal,
+  ReconReopenProposeInternal,
   TransitionInternalRequest,
   type AssertedActor,
   type FinanceResult,
@@ -33,6 +43,7 @@ import {
   type GovernanceOutcome,
 } from "@/billing/financial-permission-governance.service";
 import { PrepaidFundingService } from "@/billing/prepaid-funding.service";
+import { BankReconciliationService } from "@/billing/bank-reconciliation.service";
 import { FinanceActorResolver } from "./finance-actor";
 
 /** The financial audit never stores request network data (O6); this process has none to give. */
@@ -41,7 +52,8 @@ const NO_REQUEST_CONTEXT: RequestContext = { ipAddress: null, userAgent: null };
 /**
  * The financial service's ONLY operations (ADR-0025 I7): the seven step-up
  * protected writes, the four prepaid-funding writes and two funding reads
- * (Phase 13-3C, ADR-0026 F11), plus the three governance READS (deviation, documented in
+ * (Phase 13-3C, ADR-0026 F11), the eleven bank-reconciliation writes (Phase 13-3E,
+ * ADR-0028; the statement preview is an import rolled back), plus the three governance READS (deviation, documented in
  * ADR-0025 §Implementation notes: the governance tables are readable only by
  * telvyn_finance and there is no telvyn_app definer read function for them).
  *
@@ -61,6 +73,7 @@ export class FinanceInternalController {
     private readonly lifecycle: BillingAccountLifecycleService,
     private readonly governance: FinancialPermissionGovernanceService,
     private readonly funding: PrepaidFundingService,
+    private readonly recon: BankReconciliationService,
   ) {}
 
   @Post("billing_account.provision")
@@ -215,6 +228,85 @@ export class FinanceInternalController {
   @InternalOperation("prepaid_funding.get")
   async fundingGet(@Body(new ZodPipe(FundingGetInternal)) body: z.infer<typeof FundingGetInternal>) {
     return finance(200, await this.funding.getRequest(await this.caller(body.actor, null), body.requestId));
+  }
+
+  // ---- bank reconciliation (Phase 13-3E, ADR-0028) -----------------------------------
+
+  @Post("bank_recon.account_propose")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.account_propose")
+  async reconAccountPropose(@Body(new ZodPipe(ReconAccountProposeInternal)) body: z.infer<typeof ReconAccountProposeInternal>) {
+    return finance(201, await this.recon.proposeAccount(await this.caller(body.actor, body.correlationId), body.request));
+  }
+
+  @Post("bank_recon.account_decide")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.account_decide")
+  async reconAccountDecide(@Body(new ZodPipe(ReconAccountDecideInternal)) body: z.infer<typeof ReconAccountDecideInternal>) {
+    return finance(200, await this.recon.decideAccount(await this.caller(body.actor, body.correlationId), body.receivingAccountId, body.request));
+  }
+
+  @Post("bank_recon.import_preview")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.import_preview")
+  async reconImportPreview(@Body(new ZodPipe(ReconImportInternal)) body: z.infer<typeof ReconImportInternal>) {
+    return finance(200, await this.recon.importStatement(await this.caller(body.actor, body.correlationId), body.request, true));
+  }
+
+  @Post("bank_recon.import")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.import")
+  async reconImport(@Body(new ZodPipe(ReconImportInternal)) body: z.infer<typeof ReconImportInternal>) {
+    return finance(201, await this.recon.importStatement(await this.caller(body.actor, body.correlationId), body.request, false));
+  }
+
+  @Post("bank_recon.match_propose")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.match_propose")
+  async reconMatchPropose(@Body(new ZodPipe(ReconMatchProposeInternal)) body: z.infer<typeof ReconMatchProposeInternal>) {
+    return finance(201, await this.recon.proposeMatch(await this.caller(body.actor, body.correlationId), body.request));
+  }
+
+  @Post("bank_recon.match_decide")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.match_decide")
+  async reconMatchDecide(@Body(new ZodPipe(ReconMatchDecideInternal)) body: z.infer<typeof ReconMatchDecideInternal>) {
+    return finance(200, await this.recon.decideMatch(await this.caller(body.actor, body.correlationId), body.matchId, body.request));
+  }
+
+  @Post("bank_recon.reopen_propose")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.reopen_propose")
+  async reconReopenPropose(@Body(new ZodPipe(ReconReopenProposeInternal)) body: z.infer<typeof ReconReopenProposeInternal>) {
+    return finance(200, await this.recon.proposeReopen(await this.caller(body.actor, body.correlationId), body.matchId, body.request));
+  }
+
+  @Post("bank_recon.reopen_decide")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.reopen_decide")
+  async reconReopenDecide(@Body(new ZodPipe(ReconReopenDecideInternal)) body: z.infer<typeof ReconReopenDecideInternal>) {
+    return finance(200, await this.recon.decideReopen(await this.caller(body.actor, body.correlationId), body.matchId, body.request));
+  }
+
+  @Post("bank_recon.exception_open")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.exception_open")
+  async reconExceptionOpen(@Body(new ZodPipe(ReconExceptionOpenInternal)) body: z.infer<typeof ReconExceptionOpenInternal>) {
+    return finance(201, await this.recon.openException(await this.caller(body.actor, body.correlationId), body.request));
+  }
+
+  @Post("bank_recon.exception_propose")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.exception_propose")
+  async reconExceptionPropose(@Body(new ZodPipe(ReconExceptionProposeInternal)) body: z.infer<typeof ReconExceptionProposeInternal>) {
+    return finance(200, await this.recon.proposeResolution(await this.caller(body.actor, body.correlationId), body.exceptionId, body.request));
+  }
+
+  @Post("bank_recon.exception_decide")
+  @HttpCode(200)
+  @InternalOperation("bank_recon.exception_decide")
+  async reconExceptionDecide(@Body(new ZodPipe(ReconExceptionDecideInternal)) body: z.infer<typeof ReconExceptionDecideInternal>) {
+    return finance(200, await this.recon.decideResolution(await this.caller(body.actor, body.correlationId), body.exceptionId, body.request));
   }
 
   private async actor(actor: AssertedActor): Promise<TenantContext> {

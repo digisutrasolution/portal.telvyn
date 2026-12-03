@@ -856,3 +856,38 @@ Route `/billing` (nav gated on `billing.balance.read`). Components in `apps/web/
 - Built on the existing design-system tokens (teal brand, light / dark via `data-theme`), labelled form
   controls and accessible dialog / tabs primitives. Evidence: unit / component tests (EXECUTED); in-browser
   responsive, both-theme and axe checks NOT RUN (UX-006 harness still open).
+- **In-browser check (2026-12-03, during 13-3E; OBSERVED):** platform view in dark at 1440 × 900 and light at
+  390 × 844, the CUSTOMER tenant view at 1440 × 900, account activity and the statement panel, all against
+  the real API on the local verify database. Tables scroll inside their own containers on mobile. No
+  defect found in these screens. Automated axe was not run (UX-006).
+
+## Bank reconciliation — EXISTING (Phase 13-3E, 2026-12-03, ADR-0028; not deployed)
+
+Route `/reconciliation` (nav `billing.recon.read`, PLATFORM only; other tenants see neither the nav item nor
+the screen). Components in `apps/web/src/components/reconciliation/`:
+
+- `reconciliation-view.tsx`: WAI-ARIA tabs (Overview, Import, Matching, Exceptions, History) with roving
+  tabindex and ArrowLeft / ArrowRight / Home / End; one shared `StepUpDialog` (TOTP) that shows exactly the
+  details being approved (references, class, reviewed details hash, reason) before any decision.
+- `overview-panel.tsx`: one card per currency (never summed across currencies; `cash_clearing` labelled
+  as the ledger value); receiving accounts table; register form (maker) and approve / reject (checker).
+- `import-panel.tsx`: ACTIVE account, CSV file (≤ 1 MiB), optional bank-declared balances, Preview (stores
+  nothing) before Import; imports table.
+- `matching-panel.tsx`: bank transactions with currency / state filters; candidates with class, ledger
+  verification and "Not matchable" for non-proposable classes; matches with status filter and
+  confirm / reject / reopen actions.
+- `exceptions-panel.tsx` and `history-panel.tsx`: open / resolve exceptions; audit history for an entity id.
+- A proposer sees "Awaiting another approver" instead of decision buttons. Controls appear only for the
+  keys the user holds; the API re-checks every request.
+- Per-row buttons carry row-specific accessible names (for example "Confirm match WIRE-123456",
+  "Propose resolution for IDENTITY CONFLICT …").
+- **In-browser check (2026-12-03; OBSERVED):** real API on the local verify database; maker and checker
+  signed in with password + TOTP. Proposal and confirmation of a USD 2,500.00 match through the step-up
+  dialog, account approval, wrong-code error state, Escape to close, History. Light and dark, 1440 × 900 and
+  375 / 390 px wide, keyboard tab navigation. Defects found and fixed: the tab strip scrolled vertically;
+  currency-card labels collided with values on narrow screens; identical "Confirm" / "Reject" names on
+  every row. Automated axe was NOT RUN (UX-006); no manual screen-reader test was performed.
+- **Observed outside 13-3E (not changed):** a page reload signs the user out, because `POST
+  /v1/auth/refresh` without a body fails validation since the Express 5 upgrade (AUTH-REFRESH-001); the
+  workspace switcher shows a static "Telvyn Platform" label from `lib/shell-config.ts` for every tenant
+  (SHELL-TENANT-001).

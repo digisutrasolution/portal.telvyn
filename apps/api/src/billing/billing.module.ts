@@ -11,6 +11,8 @@ import { PlatformFinancialReadController, TenantFinancialReadController } from "
 import { FinancialPermissionGovernanceController } from "./financial-permission-governance.controller";
 import { PrepaidFundingController } from "./prepaid-funding.controller";
 import { FinanceClient } from "./finance.client";
+import { BankReconciliationController } from "./bank-reconciliation.controller";
+import { BankReconciliationReadService } from "./bank-reconciliation-read.service";
 
 /**
  * Billing module of the GENERAL API process (ADR-0025, TB-RR-1).
@@ -25,7 +27,10 @@ import { FinanceClient } from "./finance.client";
  *   telvyn_app (ADR-0022 BA-12, Amendment 7);
  * - `FinancialBalanceService` + the tenant / platform balance controllers (13-3D,
  *   ADR-0027): ledger-derived balances, history and on-demand statements through
- *   the same kind of read functions (governed key `billing.balance.read`).
+ *   the same kind of read functions (governed key `billing.balance.read`);
+ * - `BankReconciliationReadService` + `BankReconciliationController` (13-3E, ADR-0028):
+ *   PLATFORM-only reconciliation reads through billing.bank_recon_*_read
+ *   (`billing.recon.read`); reconciliation writes forward to the financial service.
  *
  * `LedgerPostingService`, the financial audit writers, the provisioning /
  * lifecycle / governance services and `FinancialAuthorizationService` run only
@@ -42,7 +47,8 @@ import { FinanceClient } from "./finance.client";
     PlatformFinancialBalanceController,
     FinancialPermissionGovernanceController,
     PrepaidFundingController,
+    BankReconciliationController,
   ],
-  providers: [PrismaService, FinancialReadService, FinancialBalanceService, FinanceClient],
+  providers: [PrismaService, FinancialReadService, FinancialBalanceService, BankReconciliationReadService, FinanceClient],
 })
 export class BillingModule {}

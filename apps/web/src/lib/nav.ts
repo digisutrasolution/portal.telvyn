@@ -10,6 +10,7 @@ import {
   ListOrdered,
   Settings,
   Server,
+  Landmark,
   type LucideIcon,
 } from "lucide-react";
 
@@ -54,6 +55,8 @@ export const NAV_ITEMS: NavItem[] = [
   // LCR — least-cost-routing policies (part of the routing domain; routing.read).
   { label: "LCR", href: "/lcr", icon: TrendingDown, phase: 12, permission: "routing.read" },
   { label: "Billing", href: "/billing", icon: Wallet, phase: 13, permission: "billing.balance.read" },
+  // Bank reconciliation — platform finance only; governed key, never wildcard-granted (ADR-0028).
+  { label: "Reconciliation", href: "/reconciliation", icon: Landmark, phase: 13, permission: "billing.recon.read", platform: true },
   // CDRs / usage gate on their own catalog key (billing-adjacent). Granted to the
   // billing-visible roles (owner, operator, auditor); routes land in Phase 14.
   { label: "CDRs", href: "/cdrs", icon: ListOrdered, phase: 14, permission: "cdr.read" },
