@@ -1,0 +1,354 @@
+openapi: 3.1.0
+info:
+  title: Telvyn fraud call authorization (PROPOSAL — resolves F-BC-01, F-BC-02, F-BC-03)
+  version: 0.1.0-proposal
+  description: >
+    PROPOSAL ONLY (WS-B/WS-C, ADR-0032 / ADR-0033, both Proposed). Not implemented, not in
+    `packages/contracts/openapi/telvyn.v1.yaml`, not in the generated client.
+
+
+    **Part A — AS-BUILT (F-BC-01).** `POST /v1/fraud/authorize`, `/complete` and `/abandon` are
+    implemented (Phase 12R-8, `apps/api/src/fraud/authorization/authorization.controller.ts`) but
+    absent from `telvyn.v1.yaml`; only `/preview` is documented. The `AsBuilt*` schemas below describe
+    today's behaviour exactly (SOURCE-INSPECTED), so the drift can be closed without a behaviour
+    change. They are documented, not endorsed: they carry F-BC-02/03.
+
+
+    **Part B — TARGET (F-BC-02, F-BC-03).** The money-safe revision of the same three operations
+    (paths unchanged). Money crosses the boundary as a `Money` object: integer micros as a canonical
+    decimal string plus an explicit currency — the encoding of Accepted ADR-0022 (R5, BA-04, X-4),
+    never a JS number. The migration strategy from A to B is OD-C15. No monetary policy (rounding,
+    reservation sizing, accounting) is introduced here; amounts are supplied by the caller and only
+    compared against tenant-authored limits.
+
+
+    Who calls these routes: a tenant's own trusted call-origination identity holding
+    `fraud.call.authorize` (user JWT + tenant, as built). The Telvyn SIP edge does NOT call them over
+    HTTP: the edge-gateway invokes `CallAuthorizationService` in-process with a server-derived tenant
+    after node authentication (EDGE_SERVICE_PRINCIPAL_PROPOSAL.md, F-BC-04). Both entry points share
+    this contract's semantics.
+  x-telvyn-status: PROPOSAL
+tags:
+  - name: fraud
+servers:
+  - url: https://portal.telvyn.co
+security:
+  - bearerAuth: []
+paths:
+  /v1/fraud/authorize:
+    post:
+      tags: [fraud]
+      operationId: authorizeCall
+      summary: Authorize a live call attempt (enforcing; idempotent on callKey)
+      description: >
+        Runs the toll-fraud decision (kill-switch GLOBAL→TENANT, destination, per-call and period spend,
+        velocity, concurrency) and on ALLOW commits a spend reservation, the concurrent-call gauge and
+        the rate windows. DENY commits nothing and raises the 12R-7 alert. Fail-closed: if the counter
+        store is unavailable the request fails 503 after compensating any partial commit.
+        Requires `fraud.call.authorize`; tenant is server-derived, never read from the body.
+
+
+        Idempotency (TARGET): the server stores a request fingerprint = SHA-256 of the canonical JSON
+        `{destinationE164, estimatedCost.currency, estimatedCost.amountMicros}` with the hold. A
+        repeat with the same `callKey` and the same fingerprint returns the original authorization
+        with `replayed: true` and takes nothing twice. The same `callKey` with a different fingerprint
+        is 409 `CALL_KEY_REUSED` (as built it returns ALLOW for the original hold — F-BC-07). A
+        `callKey` whose hold is already finalized is DENY `DUPLICATE_CALL_KEY` (unchanged).
+      x-telvyn-as-built:
+        request: AsBuiltAuthorizeCallRequest
+        response: AsBuiltCallAuthorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AuthorizeCallRequest" }
+      responses:
+        "200":
+          description: Decision (ALLOW or DENY). A DENY is a normal 200, not an error.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallAuthorization" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409":
+          description: "`CALL_KEY_REUSED` — same callKey, different request fingerprint."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: Counter/reservation store unavailable — fail-closed; caller must treat as DENY.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+  /v1/fraud/authorize/complete:
+    post:
+      tags: [fraud]
+      operationId: completeCall
+      summary: Report a call's completion (settle the hold to the provisional actual cost)
+      description: >
+        Settles the ACTIVE hold for `callKey` to `actualCost` and returns the concurrent-call gauge.
+        This is the fraud plane's provisional cost only; billing settlement is driven by the rated
+        CDR (ADR-0033 §7) and never by this value.
+
+
+        TARGET semantics (F-BC-05, F-BC-06): the gauge and spend holds are returned **only by the
+        request that transitions the hold out of ACTIVE**, using a status-guarded update
+        (`WHERE status = 'ACTIVE'`), so retries, a concurrent abandon, or a prior TTL expiry never
+        release a second time. The response says which case occurred. `actualCost.currency` must
+        equal the hold's currency (else 422 `CURRENCY_MISMATCH`). A repeat after SETTLED with a
+        different `actualCost` is 409 `CALL_KEY_REUSED`.
+      x-telvyn-as-built:
+        request: AsBuiltCompleteCallRequest
+        response: "204 No Content"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CompleteCallRequest" }
+      responses:
+        "200":
+          description: Finalization outcome
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinalizationResult" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /v1/fraud/authorize/abandon:
+    post:
+      tags: [fraud]
+      operationId: abandonCall
+      summary: Report a call that was never placed or failed (release the hold)
+      description: >
+        Releases the ACTIVE hold for `callKey` and returns the concurrent-call gauge, under the same
+        single-transition rule as `complete`. Safe to send for a `callKey` that never obtained a hold
+        (e.g. after an admission timeout): the outcome is `NO_HOLD`, nothing is released.
+      x-telvyn-as-built:
+        request: AsBuiltAbandonCallRequest
+        response: "204 No Content"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AbandonCallRequest" }
+      responses:
+        "200":
+          description: Finalization outcome
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinalizationResult" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+  /v1/fraud/authorize/preview:
+    post:
+      tags: [fraud]
+      operationId: previewFraudAuthorization
+      summary: Dry-run decision (documented today; TARGET changes only the money field)
+      description: >
+        Already in `telvyn.v1.yaml`. TARGET replaces `estimatedCostMicros` (integer) with
+        `estimatedCost` (`Money`), matching `authorize`. Read-only, `fraud.policy.read`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PreviewAuthorizationRequest" }
+      responses:
+        "200":
+          description: Decision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FraudDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    Problem:
+      description: RFC 7807 problem
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        code: { type: string, description: "e.g. CALL_KEY_REUSED, CURRENCY_MISMATCH, AMOUNT_OUT_OF_RANGE" }
+    # ---------------------------------------------------------------- shared
+    Currency:
+      type: string
+      enum: [USD, EUR, GBP, INR, AUD, CAD, JPY]
+      description: >
+        The existing `Currency` enum. No currency is selected for any market here. No FX: an amount
+        is only ever compared with limits/holds of the same currency (OD-C10).
+    MicrosAmount:
+      type: string
+      pattern: "^(0|[1-9][0-9]{0,15})$"
+      description: >
+        Non-negative integer micros (10^-6 of one currency unit) as a canonical decimal string — no
+        sign, no leading zeros, no exponent, no fraction. The server additionally rejects values
+        above 1000000000000000 (1e15 micros = 1e9 units, ADR-0022 R5) with 400 `AMOUNT_OUT_OF_RANGE`.
+        Parsed with BigInt; never converted through a JS number on the request path. Micros (not
+        ISO-4217 minor units) because per-second usage prices need sub-minor-unit precision; the
+        conversion to minor units happens at the funding/provider boundary (ADR-0022, Phase 15).
+    Money:
+      type: object
+      additionalProperties: false
+      required: [currency, amountMicros]
+      properties:
+        currency: { $ref: "#/components/schemas/Currency" }
+        amountMicros: { $ref: "#/components/schemas/MicrosAmount" }
+    CallKey:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: "^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$"
+      description: >
+        Caller's idempotency key for one call attempt. TARGET restricts the charset (as built: any
+        1–128 chars). The SIP edge uses `cs:{callSessionId}` (ADR-0033 §1); tenant-originated callers
+        must not use the `cs:` prefix (400 `RESERVED_CALL_KEY_PREFIX`).
+    Destination:
+      type: string
+      minLength: 1
+      maxLength: 32
+      description: Raw dialled number; normalized to E.164 server-side.
+    FraudDecisionReason:
+      type: object
+      required: [control, code, message]
+      properties:
+        control: { type: string, enum: [kill-switch, destination, spend, velocity, idempotency, currency] }
+        code: { type: string }
+        message: { type: string, description: "Safe text; never reveals limit values." }
+    FraudDecision:
+      type: object
+      required: [decision, reasons, destinationE164, destinationCountry]
+      properties:
+        decision: { type: string, enum: [ALLOW, DENY] }
+        reasons: { type: array, items: { $ref: "#/components/schemas/FraudDecisionReason" } }
+        destinationE164: { type: [string, "null"] }
+        destinationCountry: { type: [string, "null"] }
+    # ---------------------------------------------------------------- Part B: TARGET
+    AuthorizeCallRequest:
+      type: object
+      additionalProperties: false
+      required: [callKey, destination, estimatedCost]
+      properties:
+        callKey: { $ref: "#/components/schemas/CallKey" }
+        destination: { $ref: "#/components/schemas/Destination" }
+        estimatedCost:
+          $ref: "#/components/schemas/Money"
+          description: >
+            Required in TARGET (as built it is optional and a missing value holds 0, which makes the
+            per-call and period spend caps ineffective for that call). The currency must equal the
+            currency of every enabled spend limit of the tenant; otherwise the decision is DENY
+            `currency/CURRENCY_MISMATCH` (alerted, fail-closed) — no conversion. How the caller sizes
+            the estimate is a reservation-sizing policy (OD-C05), not defined here.
+    PreviewAuthorizationRequest:
+      type: object
+      additionalProperties: false
+      required: [destination]
+      properties:
+        destination: { $ref: "#/components/schemas/Destination" }
+        estimatedCost: { $ref: "#/components/schemas/Money" }
+    CallAuthorization:
+      allOf:
+        - { $ref: "#/components/schemas/FraudDecision" }
+        - type: object
+          required: [callKey, reservationId, replayed]
+          properties:
+            callKey: { type: [string, "null"], description: "Set on ALLOW, null on DENY." }
+            reservationId: { type: [string, "null"], format: uuid }
+            heldAmount:
+              description: The amount and currency actually held (ALLOW only).
+              oneOf:
+                - { $ref: "#/components/schemas/Money" }
+                - { type: "null" }
+            holdExpiresAt: { type: [string, "null"], format: date-time, description: "Reservation TTL; value is OD-C06 (as built a fixed 6 h)." }
+            replayed: { type: boolean, description: "true when this is the stored result of an earlier identical request." }
+    CompleteCallRequest:
+      type: object
+      additionalProperties: false
+      required: [callKey, actualCost]
+      properties:
+        callKey: { $ref: "#/components/schemas/CallKey" }
+        actualCost:
+          $ref: "#/components/schemas/Money"
+          description: Provisional, unrated cost reported by the caller. Not a billing amount.
+    AbandonCallRequest:
+      type: object
+      additionalProperties: false
+      required: [callKey]
+      properties:
+        callKey: { $ref: "#/components/schemas/CallKey" }
+    FinalizationResult:
+      type: object
+      required: [callKey, outcome]
+      properties:
+        callKey: { type: string }
+        outcome:
+          type: string
+          enum: [SETTLED, RELEASED, ALREADY_SETTLED, ALREADY_RELEASED, ALREADY_EXPIRED, NO_HOLD]
+          description: >
+            SETTLED / RELEASED = this request performed the transition and returned the gauge + spend
+            hold. ALREADY_* = a previous request (or the TTL sweeper) did; nothing released again.
+            NO_HOLD = the key never obtained a hold; nothing to release.
+        reservationId: { type: [string, "null"], format: uuid }
+        settledAmount:
+          oneOf:
+            - { $ref: "#/components/schemas/Money" }
+            - { type: "null" }
+    # ---------------------------------------------------------------- Part A: AS-BUILT (documentation only)
+    AsBuiltAuthorizeCallRequest:
+      type: object
+      additionalProperties: false
+      required: [callKey, destination]
+      description: "AS BUILT (authorization.dto.ts AuthorizeCallDto). F-BC-02/03 apply."
+      properties:
+        callKey: { type: string, minLength: 1, maxLength: 128 }
+        destination: { type: string, minLength: 1, maxLength: 32 }
+        estimatedCostMicros:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000000000000
+          description: >
+            JSON number, validated as a JS number (z.number().int()). Values above 2^53-1 cannot be
+            represented exactly (F-BC-02). No currency; the hold is stored as USD regardless of the
+            tenant's limit currency (F-BC-03). Optional; missing = 0.
+    AsBuiltCompleteCallRequest:
+      type: object
+      additionalProperties: false
+      required: [callKey, actualCostMicros]
+      description: "AS BUILT (CompleteCallDto). 204 on success, including retries. F-BC-02/03/05/06 apply."
+      properties:
+        callKey: { type: string, minLength: 1, maxLength: 128 }
+        actualCostMicros: { type: integer, format: int64, minimum: 0, maximum: 1000000000000000000 }
+    AsBuiltAbandonCallRequest:
+      type: object
+      additionalProperties: false
+      required: [callKey]
+      description: "AS BUILT (AbandonCallDto). 204 on success, including retries. F-BC-05/06 apply."
+      properties:
+        callKey: { type: string, minLength: 1, maxLength: 128 }
+    AsBuiltCallAuthorization:
+      allOf:
+        - { $ref: "#/components/schemas/FraudDecision" }
+        - type: object
+          required: [callKey, reservationId]
+          description: "AS BUILT (CallAuthorization in call-authorization.service.ts)."
+          properties:
+            callKey: { type: [string, "null"] }
+            reservationId: { type: [string, "null"], format: uuid }
