@@ -35,6 +35,7 @@ vi.mock("@/lib/billing/reconciliation-actions", async (orig) => {
 import * as A from "@/lib/billing/reconciliation-actions";
 import { SessionProvider, type SessionLoader } from "@/lib/session/session-context";
 import { ReconciliationView } from "./reconciliation-view";
+import { expectAccessible } from "@/test/a11y";
 
 const ME = "01960000-0000-7000-8000-0000000000a1";
 const OTHER = "01960000-0000-7000-8000-0000000000b2";
@@ -339,5 +340,28 @@ describe("reconciliation helpers", () => {
     expect(A.safeFileName("../evil<>.csv")).toBe("evil__.csv");
     expect(A.safeFileName("***")).toBe("statement.csv");
     expect(A.normalizeAccountIdentifier("de89 3704-0044")).toBe("DE8937040044");
+  });
+});
+
+describe("ReconciliationView accessibility (automated structural checks; axe NOT used)", () => {
+  it("every tab passes the structural a11y checks", async () => {
+    vi.mocked(A.listHistory).mockResolvedValue({ items: [], nextCursor: null } as never);
+    renderView();
+    await screen.findByRole("article", { name: "USD reconciliation" });
+    expectAccessible();
+    for (const name of ["Import", "Matching", "Exceptions", "History"]) {
+      fireEvent.click(screen.getByRole("tab", { name }));
+      await waitFor(() => expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true"));
+      await waitFor(() => expect(screen.queryByText(/^Loading/)).toBeNull());
+      expectAccessible();
+    }
+  });
+
+  it("the step-up dialog passes the structural a11y checks", async () => {
+    vi.mocked(A.listAccounts).mockResolvedValue({ items: [acct({ status: "PENDING" })] } as never);
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve/ }));
+    await screen.findByRole("dialog");
+    expectAccessible();
   });
 });

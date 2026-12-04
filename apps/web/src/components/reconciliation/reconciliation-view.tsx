@@ -74,7 +74,8 @@ export function ReconciliationView() {
             role="tab"
             id={`recon-tab-${t.id}`}
             aria-selected={tab === t.id}
-            aria-controls={`recon-panel-${t.id}`}
+            // Only the selected tab's panel is rendered, so only it is referenced.
+            aria-controls={tab === t.id ? `recon-panel-${t.id}` : undefined}
             tabIndex={tab === t.id ? 0 : -1}
             onClick={() => setTab(t.id)}
             className={`whitespace-nowrap border-b-2 px-3 py-1.5 text-[13px] font-medium ${tab === t.id ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink-2"}`}

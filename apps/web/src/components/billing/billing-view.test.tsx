@@ -19,6 +19,7 @@ vi.mock("@/lib/billing/balances-actions", async (orig) => {
 import { getLedgerEntry, getPlatformLedgerBalances, getStatement, listBalances, listLedgerEntries } from "@/lib/billing/balances-actions";
 import { SessionProvider, type SessionLoader } from "@/lib/session/session-context";
 import { BillingView } from "./billing-view";
+import { expectAccessible } from "@/test/a11y";
 
 const tenantLoader: SessionLoader = async () => ({ userId: "u", tenantId: "t", tenantType: "CUSTOMER", roles: [], permissions: ["billing.balance.read"] });
 const platformLoader: SessionLoader = async () => ({ userId: "u", tenantId: "p", tenantType: "PLATFORM", roles: [], permissions: ["billing.balance.read"] });
@@ -132,6 +133,7 @@ describe("BillingView (13-3D)", () => {
     expect(screen.getByText("2 · 1,000.00 USD")).toBeInTheDocument();
     expect(listBalances).toHaveBeenCalledWith("platform", expect.anything(), expect.anything());
     expect(screen.getByLabelText("Filter by tenant id")).toBeInTheDocument();
+    expectAccessible(); // automated structural a11y checks (platform view)
   });
 
   it("history: lists entries with running balance and opens the detail dialog", async () => {
@@ -152,6 +154,7 @@ describe("BillingView (13-3D)", () => {
     expect(await within(dialog).findByText("customer_funds:BA-0001")).toBeInTheDocument();
     expect(within(dialog).getByText("-2,500,000,000")).toBeInTheDocument();
     expect(within(dialog).queryByText("Funding request")).toBeNull(); // tenant path: no funding request id
+    expectAccessible(); // history table + transaction detail dialog
   });
 
   it("history: an invalid period is refused client-side", async () => {
@@ -164,6 +167,7 @@ describe("BillingView (13-3D)", () => {
     fireEvent.change(screen.getByLabelText("To (UTC, inclusive)"), { target: { value: "2026-11-01" } });
     expect(screen.getByText("The end date must not be before the start date.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Apply period" })).toBeDisabled();
+    expectAccessible(); // invalid period: fields reference their error
   });
 
   it("statement: on-demand view with opening, funds in/out and closing", async () => {
@@ -194,5 +198,6 @@ describe("BillingView (13-3D)", () => {
     expect(await screen.findByText(/not an issued accounting document/)).toBeInTheDocument();
     expect(screen.getByText("Closing balance")).toBeInTheDocument();
     await waitFor(() => expect(screen.getAllByText("2,500.00 USD").length).toBeGreaterThanOrEqual(3));
+    expectAccessible(); // statement tab
   });
 });

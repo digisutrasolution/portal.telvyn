@@ -84,7 +84,7 @@ export function AccountActivity({ scope, account, onClose }: { scope: BalanceSco
             role="tab"
             id={`tab-${t.id}`}
             aria-selected={tab === t.id}
-            aria-controls={`panel-${t.id}`}
+            aria-controls={tab === t.id ? `panel-${t.id}` : undefined}
             onClick={() => setTab(t.id)}
             className={`-mb-px border-b-2 px-3 py-1.5 text-[13px] font-medium ${tab === t.id ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink-2"}`}
           >
