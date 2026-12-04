@@ -31,7 +31,6 @@
 | 20261204T131533Z | 1,627 | STOPPED_MEMORY at 575 MB while exporting an intermediate stage; `deps` cached |
 | refused ~13:35Z | 710 | REFUSED_MEMORY; heavy-slot request `6ce32ee665` queued |
 | 20261204T140305Z | 1,727 | **build ran; FAILED by the WS-F guard** (`DEV_DEPENDENCY_IN_RUNTIME_TREE`: `prisma@6.19.3`, `typescript@5.9.3`). Cause: the frozen lockfile resolves both as optional peers of `@prisma/client` (`autoInstallPeers`), so `--prod` installs them. `--no-optional` rejected (it would also drop `@nestjs/platform-express`, an optional peer of `@nestjs/core` loaded at run time). Fix: `scripts/deploy/prune-runtime.cjs` — reachability prune that skips only those two links. `COMPILE_API_OK files=185` inside the build (EXECUTED); Prisma client generated into the production tree (EXECUTED). |
-
 | 20261204T140928Z | 1,697 | **API build SUCCEEDED** (all three targets): `COMPILE_API_OK files=185`, `PRUNE_OK kept=146 removed=34 dangling_links_removed=36`, all fail-closed guards passed. Tagging defect in my own heavy-job command (PowerShell read `$t:ws` as a scoped variable → all three tagged `telvyn--f-local`); corrected by a cached rebuild `20261204T141213Z` |
 | 20261204T141436Z | 1,349 | rebuild with runtime-stage `apt-get upgrade` (OS security fixes) — SUCCEEDED; digests below |
 
@@ -56,7 +55,7 @@ The three targets share every layer except their config (CMD / EXPOSE / HEALTHCH
 
 ## Smoke (EXECUTED, `scripts/deploy/image-smoke.ps1`, run `c8b5bb` on the final images)
 
-**31 PASS / 0 FAIL** (`evidence\ws-f61204-image-smoke-v2.txt`; first run on the pre-upgrade
+**31 PASS / 0 FAIL** (`evidence\ws-f\20261204-image-smoke-v2.txt`; first run on the pre-upgrade
 images `bc7cf2`: 31 / 0):
 - uid:gid `1000:1000` for all three; running processes uid 1000; `/app` not writable;
 - empty environment → exit 1 naming only variables: api `APP_ENCRYPTION_KEY, DATABASE_URL,
@@ -90,4 +89,21 @@ family) have no Debian fix; tracked by the monthly rebuild rule.
 
 Per API image: 241 components = 1 operating system + 91 Debian packages + 149 npm packages
 (transitive, production closure). Source: 319 runtime / 731 with dev. Files and SHA256SUMS:
-`evidence\ws-f61204-sbom-images\`.
+`evidence\ws-f\20261204-sbom-images\`.
+
+## Cross-check: fixable findings vs WS-E remediation (EXECUTED 2026-12-04 15:07Z)
+
+Source: `git show 659478d:pnpm-lock.yaml` (`feat/ws-e-security-baseline`, not yet merged) compared with
+`origin/main` (`f32a378`), which these images were built from.
+
+| Package | In images (main) | WS-E `659478d` | Findings covered |
+|---|---|---|---|
+| `proxy-addr` | 2.0.7 | 2.0.8 | CVE-2026-90711 (CRITICAL) |
+| `body-parser` | 2.3.0 | 2.4.0 | CVE-2026-111181 (HIGH) |
+| `multer` | 2.2.0 | 2.5.0 | CVE-2026-77037, CVE-2026-77078, CVE-2026-82333, CVE-2026-113872 (HIGH) |
+
+All **6 of 6** fixable HIGH/CRITICAL findings are fixed by WS-E's lockfile; **none is uncovered**, so no
+new finding was queued. (WS-E also moves `qs` 6.15.3 → 6.17.1 and `next` 15.5.24 → 15.5.29; `next` is
+in the web image only.) This is a lockfile comparison, not a scan: R2 stays **failed** and the images
+stay **not accepted** until WS-E merges, main is merged into this branch (no rebase / force-push), all
+four images are rebuilt through heavy-job, and smoke, Trivy and SBOM are re-run on them.
