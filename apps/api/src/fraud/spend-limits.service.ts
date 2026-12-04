@@ -80,19 +80,19 @@ export class SpendLimitsService {
     if (input.enabled !== undefined) data.enabled = input.enabled;
 
     if (input.expectedVersion !== undefined) {
-      const res = await this.prisma.spendLimit.updateMany({
+      const res = await this.prisma.rls.spendLimit.updateMany({
         where: { id, version: input.expectedVersion },
         data: { ...data, version: { increment: 1 } },
       });
       if (res.count !== 1) throw new ConflictException("Spend limit was modified concurrently (version mismatch)");
     } else {
-      await this.prisma.spendLimit.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+      await this.prisma.rls.spendLimit.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
     }
     return this.get(ctx, id);
   }
 
   async remove(ctx: TenantContext, id: string) {
     await this.load(id); // scoped ownership check → 404 for a foreign tenant
-    await this.prisma.spendLimit.update({ where: { id }, data: { deletedAt: new Date() } });
+    await this.prisma.rls.spendLimit.update({ where: { id }, data: { deletedAt: new Date() } });
   }
 }

@@ -124,7 +124,7 @@ export class RoutingProfilesService {
     if ("status" in input) data.status = input.status;
 
     try {
-      await this.prisma.$transaction(async (tx) => {
+      await this.prisma.withRls(ctx, async (tx) => {
         if (input.expectedVersion !== undefined) {
           // Atomic optimistic lock: only update if the version still matches.
           const res = await tx.routingProfile.updateMany({ where: { id, version: input.expectedVersion }, data: { ...data, version: { increment: 1 } } });
@@ -148,7 +148,7 @@ export class RoutingProfilesService {
 
   async remove(ctx: TenantContext, id: string) {
     await this.load(id); // scoped ownership check → 404 for foreign tenant
-    await this.prisma.routingProfile.update({ where: { id }, data: { deletedAt: new Date() } });
+    await this.prisma.rls.routingProfile.update({ where: { id }, data: { deletedAt: new Date() } });
   }
 
   /** Validate + normalize each rule (relationships, timezone, canonical E.164, self-loop). */

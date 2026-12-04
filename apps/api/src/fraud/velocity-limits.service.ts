@@ -75,19 +75,19 @@ export class VelocityLimitsService {
     if (input.enabled !== undefined) data.enabled = input.enabled;
 
     if (input.expectedVersion !== undefined) {
-      const res = await this.prisma.velocityLimit.updateMany({
+      const res = await this.prisma.rls.velocityLimit.updateMany({
         where: { id, version: input.expectedVersion },
         data: { ...data, version: { increment: 1 } },
       });
       if (res.count !== 1) throw new ConflictException("Velocity limit was modified concurrently (version mismatch)");
     } else {
-      await this.prisma.velocityLimit.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+      await this.prisma.rls.velocityLimit.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
     }
     return this.get(ctx, id);
   }
 
   async remove(ctx: TenantContext, id: string) {
     await this.load(id); // scoped ownership check → 404 for a foreign tenant
-    await this.prisma.velocityLimit.update({ where: { id }, data: { deletedAt: new Date() } });
+    await this.prisma.rls.velocityLimit.update({ where: { id }, data: { deletedAt: new Date() } });
   }
 }

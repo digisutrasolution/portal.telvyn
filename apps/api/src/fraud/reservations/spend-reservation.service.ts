@@ -1,6 +1,8 @@
 import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma, type Currency, type SpendLimitPeriod, type SpendReservation } from "@prisma/client";
 import { PrismaService } from "@/infra/prisma.service";
+import { getTenantContext } from "@/authz/tenant-context";
+import { TenantScopeError } from "@/authz/tenant-scope";
 import { RedisService } from "@/infra/redis.service";
 import type { TenantContext } from "@/authz/tenant-context";
 
@@ -131,7 +133,7 @@ export class SpendReservationService {
       await this.redis.client.eval(INCR_LUA, 1, this.key(ctx.tenantId, "MONTHLY"), String(input.amountMicros), String(secondsUntilEndOfUtcMonth(now)));
     } catch {
       // Gauge unreachable — undo the durable hold so it is not counted twice on retry.
-      await this.prisma.spendReservation.update({ where: { id: row.id }, data: { status: "RELEASED", releasedAt: new Date() } }).catch(() => undefined);
+      await this.prisma.rls.spendReservation.update({ where: { id: row.id }, data: { status: "RELEASED", releasedAt: new Date() } }).catch(() => undefined);
       throw new ServiceUnavailableException("spend reservation ledger unavailable");
     }
     return this.view(row);
@@ -141,7 +143,7 @@ export class SpendReservationService {
   async settle(_ctx: TenantContext, idempotencyKey: string, settledMicros: number): Promise<void> {
     const row = await this.prisma.scoped.spendReservation.findFirst({ where: { idempotencyKey } });
     if (!row || row.status !== "ACTIVE") return;
-    await this.prisma.spendReservation.update({
+    await this.prisma.rls.spendReservation.update({
       where: { id: row.id },
       data: { status: "SETTLED", settledMicros: BigInt(settledMicros), settledAt: new Date() },
     });
@@ -152,29 +154,36 @@ export class SpendReservationService {
   async release(_ctx: TenantContext, idempotencyKey: string): Promise<void> {
     const row = await this.prisma.scoped.spendReservation.findFirst({ where: { idempotencyKey } });
     if (!row || row.status !== "ACTIVE") return;
-    await this.prisma.spendReservation.update({ where: { id: row.id }, data: { status: "RELEASED", releasedAt: new Date() } });
+    await this.prisma.rls.spendReservation.update({ where: { id: row.id }, data: { status: "RELEASED", releasedAt: new Date() } });
     await this.releaseGauge(row.tenantId, row.amountMicros);
   }
 
   /**
    * TTL sweeper — a SYSTEM (cross-tenant) job: mark ACTIVE holds past their TTL
-   * as EXPIRED and return each one's SPEND gauge hold. Uses the base (unscoped)
-   * client because it spans tenants. Returns the tenantId of every reservation it
+   * as EXPIRED and return each one's SPEND gauge hold. Spans tenants only through
+   * the narrow definer reader below (ADR-0030 prototype). Returns the tenantId of every reservation it
    * expired (one entry per hold — a tenant with several overdue holds appears
    * several times), so the caller can also return the matching concurrent-call
    * gauge hold (the FraudSweeperService does, 12R-9).
    */
   async expireDue(now: Date = new Date(), batch = 500): Promise<string[]> {
-    const due = await this.prisma.spendReservation.findMany({
-      where: { status: "ACTIVE", expiresAt: { lte: now } },
-      take: batch,
-    });
+    // ADR-0030 section 5: no worker bypass. The platform request that triggers the sweep reads the
+    // due list through an in-DB-checked definer reader, then each expiry is written under THAT
+    // tenant's own RLS context (per-tenant iteration).
+    const actor = getTenantContext();
+    if (!actor) throw new TenantScopeError("SpendReservation", "expireDue");
+    const due = await this.prisma.withRls(actor, (tx) =>
+      tx.$queryRaw<{ id: string; tenantId: string; amountMicros: bigint }[]>`SELECT "id", "tenantId", "amountMicros"
+        FROM telvyn_rls.spend_reservations_due(${now}::timestamp, ${batch}::integer)`,
+    );
     const expiredTenantIds: string[] = [];
     for (const row of due) {
-      const res = await this.prisma.spendReservation.updateMany({
-        where: { id: row.id, status: "ACTIVE" }, // guard against a concurrent settle/release
-        data: { status: "EXPIRED" },
-      });
+      const res = await this.prisma.withRls({ tenantId: row.tenantId, userId: actor.userId }, (tx) =>
+        tx.spendReservation.updateMany({
+          where: { id: row.id, status: "ACTIVE" }, // guard against a concurrent settle/release
+          data: { status: "EXPIRED" },
+        }),
+      );
       if (res.count === 1) {
         expiredTenantIds.push(row.tenantId);
         await this.releaseGauge(row.tenantId, row.amountMicros);

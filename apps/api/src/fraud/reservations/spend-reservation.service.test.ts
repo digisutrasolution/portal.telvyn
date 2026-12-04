@@ -4,7 +4,7 @@ import { Prisma, type SpendReservation } from "@prisma/client";
 import { SpendReservationService, secondsUntilEndOfUtcDay, secondsUntilEndOfUtcMonth } from "./spend-reservation.service";
 import type { PrismaService } from "@/infra/prisma.service";
 import type { RedisService } from "@/infra/redis.service";
-import type { TenantContext } from "@/authz/tenant-context";
+import { runWithTenantContext, type TenantContext } from "@/authz/tenant-context";
 
 const ctx = { tenantId: "t1" } as TenantContext;
 
@@ -36,14 +36,25 @@ interface Fakes {
   mget?: ReturnType<typeof vi.fn>;
   evalFn?: ReturnType<typeof vi.fn>;
 }
+// The actor each withRls() unit ran under (ADR-0030 prototype: per-tenant writes in the sweep).
+let rlsActors: { tenantId: string; userId?: string | null }[] = [];
 function makeService(f: Fakes = {}) {
+  const base = { update: f.baseUpdate ?? vi.fn(), updateMany: f.updateMany ?? vi.fn() };
+  const tx = { $queryRaw: f.findMany ?? vi.fn(), spendReservation: base };
+  rlsActors = [];
   const prisma = {
     scoped: { spendReservation: { findFirst: f.scopedFindFirst ?? vi.fn(), create: f.scopedCreate ?? vi.fn() } },
-    spendReservation: { update: f.baseUpdate ?? vi.fn(), findMany: f.findMany ?? vi.fn(), updateMany: f.updateMany ?? vi.fn() },
+    rls: { spendReservation: base },
+    withRls: vi.fn(async (actor: { tenantId: string; userId?: string | null }, fn: (t: typeof tx) => Promise<unknown>) => {
+      rlsActors.push(actor);
+      return fn(tx);
+    }),
   } as unknown as PrismaService;
   const redis = { client: { mget: f.mget ?? vi.fn(), eval: f.evalFn ?? vi.fn() } } as unknown as RedisService;
   return new SpendReservationService(prisma, redis);
 }
+
+const PLATFORM = { userId: "p-user", tenantId: "p-tenant" } as TenantContext;
 
 describe("SpendReservationService.readReserved", () => {
   it("returns reserved micros per period, defaulting missing keys to 0", async () => {
@@ -154,15 +165,26 @@ describe("SpendReservationService.expireDue", () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const evalFn = vi.fn().mockResolvedValue(0);
     const svc = makeService({ findMany, updateMany, evalFn });
-    expect(await svc.expireDue(new Date())).toEqual(["t1", "t2"]); // one tenantId per expired hold
+    expect(await runWithTenantContext(PLATFORM, () => svc.expireDue(new Date()))).toEqual(["t1", "t2"]); // one tenantId per expired hold
     expect(evalFn).toHaveBeenCalledTimes(4); // 2 rows × 2 periods
+    // due list read under the platform actor; each expiry written under ITS OWN tenant's context
+    expect(rlsActors).toEqual([
+      { tenantId: "p-tenant", userId: "p-user" },
+      { tenantId: "t1", userId: "p-user" },
+      { tenantId: "t2", userId: "p-user" },
+    ]);
+  });
+
+  it("refuses to run without a request context (no unscoped worker path)", async () => {
+    const svc = makeService({ findMany: vi.fn() });
+    await expect(svc.expireDue(new Date())).rejects.toThrow(/no tenant context/);
   });
 
   it("does not count (or refund) a hold a concurrent settle already claimed", async () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 0 });
     const evalFn = vi.fn();
     const svc = makeService({ findMany: vi.fn().mockResolvedValue([row()]), updateMany, evalFn });
-    expect(await svc.expireDue(new Date())).toEqual([]);
+    expect(await runWithTenantContext(PLATFORM, () => svc.expireDue(new Date()))).toEqual([]);
     expect(evalFn).not.toHaveBeenCalled();
   });
 });

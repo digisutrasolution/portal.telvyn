@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { EngineResourceKind, Prisma, type TelecomEngineType } from "@prisma/client";
 import { PrismaService } from "@/infra/prisma.service";
+import { getTenantContext } from "@/authz/tenant-context";
+import { TenantScopeError } from "@/authz/tenant-scope";
 import type { EngineConfigurationSource } from "./engine.service";
 import type { AssignEngineResourceInput } from "../infra.dto";
 
@@ -15,6 +17,19 @@ export interface AssignmentView {
   createdAt: Date;
   updatedAt: Date;
 }
+
+/** Secret-free trunk / profile refs returned by the in-DB-checked platform readers (ADR-0030 section 5). */
+type PlatformTrunkRef = {
+  id: string;
+  tenantId: string;
+  name: string;
+  host: string | null;
+  transport: string;
+  credentialId: string | null;
+  carrierId: string;
+  deletedAt: Date | null;
+};
+type PlatformProfileRef = { id: string; tenantId: string; name: string; deletedAt: Date | null };
 
 type ResourceRef = {
   tenantId: string | null;
@@ -78,13 +93,22 @@ export class EngineAssignmentsService {
     const rows = await this.prisma.engineResourceAssignment.findMany({
       where: { engineId, deletedAt: null },
       orderBy: { createdAt: "asc" },
-      include: {
-        sipTrunk: { select: { id: true, name: true } },
-        did: { select: { id: true, e164: true } },
-        routingProfile: { select: { id: true, name: true } },
-      },
+      include: { did: { select: { id: true, e164: true } } },
     });
-    return rows.map((r) => this.view(r, this.labelFrom(r)));
+    // Tenant-owned trunks / profiles are RLS-protected: read them through the platform readers.
+    const trunks = await this.platformTrunks(rows.flatMap((r) => (r.sipTrunkId ? [r.sipTrunkId] : [])));
+    const profiles = await this.platformProfiles(rows.flatMap((r) => (r.routingProfileId ? [r.routingProfileId] : [])));
+    return rows.map((r) =>
+      this.view(
+        r,
+        this.labelFrom({
+          kind: r.kind,
+          did: r.did,
+          sipTrunk: r.sipTrunkId ? (trunks.get(r.sipTrunkId) ?? null) : null,
+          routingProfile: r.routingProfileId ? (profiles.get(r.routingProfileId) ?? null) : null,
+        }),
+      ),
+    );
   }
 
   async setEnabled(engineId: string, assignmentId: string, enabled: boolean): Promise<AssignmentView> {
@@ -107,12 +131,17 @@ export class EngineAssignmentsService {
   async buildConfigurationSource(engineId: string, engineType: TelecomEngineType): Promise<EngineConfigurationSource> {
     const rows = await this.prisma.engineResourceAssignment.findMany({
       where: { engineId, deletedAt: null, enabled: true },
-      include: {
-        sipTrunk: { select: { id: true, name: true, host: true, transport: true, credentialId: true, carrierId: true, deletedAt: true } },
-        did: { select: { id: true, e164: true, carrierId: true, sipTrunkId: true, deletedAt: true } },
-        routingProfile: { select: { id: true, deletedAt: true, rules: { select: { id: true, destinationType: true, priority: true } } } },
-      },
+      include: { did: { select: { id: true, e164: true, carrierId: true, sipTrunkId: true, deletedAt: true } } },
     });
+    const trunkById = await this.platformTrunks(rows.flatMap((r) => (r.sipTrunkId ? [r.sipTrunkId] : [])));
+    const profileById = await this.platformProfiles(rows.flatMap((r) => (r.routingProfileId ? [r.routingProfileId] : [])));
+    const liveProfileIds = [...profileById.values()].filter((p) => p.deletedAt === null).map((p) => p.id);
+    const rules = liveProfileIds.length
+      ? await this.prisma.routingRule.findMany({
+          where: { routingProfileId: { in: liveProfileIds } },
+          select: { id: true, destinationType: true, priority: true, routingProfileId: true },
+        })
+      : [];
 
     const trunks: EngineConfigurationSource["trunks"] = [];
     const dids: EngineConfigurationSource["dids"] = [];
@@ -120,16 +149,18 @@ export class EngineAssignmentsService {
     const carrierIds = new Set<string>();
 
     for (const r of rows) {
-      if (r.kind === EngineResourceKind.SIP_TRUNK && r.sipTrunk && r.sipTrunk.deletedAt === null) {
-        const t = r.sipTrunk;
+      const trunk = r.sipTrunkId ? trunkById.get(r.sipTrunkId) : undefined;
+      const profile = r.routingProfileId ? profileById.get(r.routingProfileId) : undefined;
+      if (r.kind === EngineResourceKind.SIP_TRUNK && trunk && trunk.deletedAt === null) {
+        const t = trunk;
         trunks.push({ id: t.id, name: t.name, host: t.host, transport: String(t.transport), credentialId: t.credentialId });
         if (t.carrierId) carrierIds.add(t.carrierId);
       } else if (r.kind === EngineResourceKind.DID && r.did && r.did.deletedAt === null) {
         const d = r.did;
         dids.push({ id: d.id, e164: d.e164, carrierId: d.carrierId, sipTrunkId: d.sipTrunkId });
         if (d.carrierId) carrierIds.add(d.carrierId);
-      } else if (r.kind === EngineResourceKind.ROUTING_PROFILE && r.routingProfile && r.routingProfile.deletedAt === null) {
-        for (const rule of r.routingProfile.rules) {
+      } else if (r.kind === EngineResourceKind.ROUTING_PROFILE && profile && profile.deletedAt === null) {
+        for (const rule of rules.filter((x) => x.routingProfileId === profile.id)) {
           routes.push({ id: rule.id, destinationType: String(rule.destinationType), priority: rule.priority });
         }
       }
@@ -153,6 +184,34 @@ export class EngineAssignmentsService {
 
   // --- helpers --------------------------------------------------------------
 
+  /**
+   * ADR-0030 section 5: engine administration is a PLATFORM request; tenant-owned trunks and routing
+   * profiles are read only through SECURITY DEFINER readers that re-verify in the database that the
+   * request context is an ACTIVE member of an ACTIVE PLATFORM tenant. No role-wide bypass.
+   */
+  private platformActor() {
+    const ctx = getTenantContext();
+    if (!ctx) throw new TenantScopeError("SipTrunk", "platform-read");
+    return ctx;
+  }
+
+  private async platformTrunks(ids: readonly string[]): Promise<Map<string, PlatformTrunkRef>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.prisma.withRls(this.platformActor(), (tx) =>
+      tx.$queryRaw<PlatformTrunkRef[]>`SELECT "id", "tenantId", "name", "host", "transport", "credentialId", "carrierId", "deletedAt"
+        FROM telvyn_rls.platform_sip_trunks(${[...new Set(ids)]}::uuid[])`,
+    );
+    return new Map(rows.map((r) => [r.id, r]));
+  }
+
+  private async platformProfiles(ids: readonly string[]): Promise<Map<string, PlatformProfileRef>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.prisma.withRls(this.platformActor(), (tx) =>
+      tx.$queryRaw<PlatformProfileRef[]>`SELECT "id", "tenantId", "name", "deletedAt" FROM telvyn_rls.platform_routing_profiles(${[...new Set(ids)]}::uuid[])`,
+    );
+    return new Map(rows.map((r) => [r.id, r]));
+  }
+
   private async assertEngine(engineId: string): Promise<void> {
     const e = await this.prisma.telecomEngine.findFirst({ where: { id: engineId, deletedAt: null }, select: { id: true } });
     if (!e) throw new NotFoundException("Engine not found");
@@ -174,8 +233,8 @@ export class EngineAssignmentsService {
   /** Validate the resource exists + matches kind; return its FK + owner tenant. */
   private async resolveResource(kind: EngineResourceKind, resourceId: string): Promise<ResourceRef> {
     if (kind === EngineResourceKind.SIP_TRUNK) {
-      const t = await this.prisma.sipTrunk.findFirst({ where: { id: resourceId, deletedAt: null }, select: { id: true, name: true, tenantId: true } });
-      if (!t) throw new NotFoundException("SIP trunk not found");
+      const t = (await this.platformTrunks([resourceId])).get(resourceId);
+      if (!t || t.deletedAt !== null) throw new NotFoundException("SIP trunk not found");
       return { tenantId: t.tenantId, sipTrunkId: t.id, label: t.name };
     }
     if (kind === EngineResourceKind.DID) {
@@ -184,8 +243,8 @@ export class EngineAssignmentsService {
       return { tenantId: d.tenantId, didId: d.id, label: d.e164 };
     }
     if (kind === EngineResourceKind.ROUTING_PROFILE) {
-      const p = await this.prisma.routingProfile.findFirst({ where: { id: resourceId, deletedAt: null }, select: { id: true, name: true, tenantId: true } });
-      if (!p) throw new NotFoundException("Routing profile not found");
+      const p = (await this.platformProfiles([resourceId])).get(resourceId);
+      if (!p || p.deletedAt !== null) throw new NotFoundException("Routing profile not found");
       return { tenantId: p.tenantId, routingProfileId: p.id, label: p.name };
     }
     throw new BadRequestException("Unsupported resource kind");
@@ -198,9 +257,9 @@ export class EngineAssignmentsService {
   }
 
   private async labelById(row: { kind: EngineResourceKind; sipTrunkId: string | null; didId: string | null; routingProfileId: string | null }): Promise<string> {
-    if (row.kind === EngineResourceKind.SIP_TRUNK && row.sipTrunkId) return (await this.prisma.sipTrunk.findUnique({ where: { id: row.sipTrunkId }, select: { name: true } }))?.name ?? "";
+    if (row.kind === EngineResourceKind.SIP_TRUNK && row.sipTrunkId) return (await this.platformTrunks([row.sipTrunkId])).get(row.sipTrunkId)?.name ?? "";
     if (row.kind === EngineResourceKind.DID && row.didId) return (await this.prisma.did.findUnique({ where: { id: row.didId }, select: { e164: true } }))?.e164 ?? "";
-    if (row.kind === EngineResourceKind.ROUTING_PROFILE && row.routingProfileId) return (await this.prisma.routingProfile.findUnique({ where: { id: row.routingProfileId }, select: { name: true } }))?.name ?? "";
+    if (row.kind === EngineResourceKind.ROUTING_PROFILE && row.routingProfileId) return (await this.platformProfiles([row.routingProfileId])).get(row.routingProfileId)?.name ?? "";
     return "";
   }
 

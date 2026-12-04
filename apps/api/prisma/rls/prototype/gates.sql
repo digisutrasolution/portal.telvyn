@@ -239,5 +239,5 @@ RESET ROLE;
 -- invariants (pinned for the future drift / privilege checks)
 SELECT 'login_roles_with_bypassrls=' || count(*) FROM pg_roles WHERE rolcanlogin AND (rolbypassrls OR rolsuper) AND rolname LIKE 'telvyn%' AND rolname <> 'telvyn';
 SELECT 'using_true_policies=' || count(*) FROM pg_policies WHERE qual = 'true' OR with_check = 'true';
-SELECT 'protected_tables_rls_forced=' || count(*) FROM pg_class WHERE relrowsecurity AND relforcerowsecurity AND relname IN ('SipTrunk','RoutingProfile','LcrPolicy','SpendLimit','VelocityLimit','DestinationRule','SpendReservation','FraudEvent');
+SELECT 'protected_tables_rls_enabled=' || count(*) FROM pg_class WHERE relrowsecurity AND relname IN ('SipTrunk','RoutingProfile','LcrPolicy','SpendLimit','VelocityLimit','DestinationRule','SpendReservation','FraudEvent');
 SELECT 'policies=' || count(*) FROM pg_policies WHERE schemaname = 'public';

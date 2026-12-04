@@ -158,7 +158,7 @@ export class DidsService {
   }
 
   private async assertRoutingProfileOwned(ctx: TenantContext, id: string): Promise<void> {
-    const p = await this.prisma.routingProfile.findFirst({ where: { id, tenantId: ctx.tenantId, deletedAt: null }, select: { id: true } });
+    const p = await this.prisma.scoped.routingProfile.findFirst({ where: { id, tenantId: ctx.tenantId, deletedAt: null }, select: { id: true } });
     if (!p) throw new BadRequestException("Routing profile not found or not owned by this tenant");
   }
 

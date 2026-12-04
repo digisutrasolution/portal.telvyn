@@ -127,13 +127,13 @@ export class SipTrunksService {
     // tenantId is never in the DTO → ownership/scope is immutable. Ownership was
     // verified by the scoped get() above, so the raw update-by-id is safe.
 
-    const t = await this.prisma.sipTrunk.update({ where: { id }, data, include: TRUNK_INCLUDE });
+    const t = await this.prisma.rls.sipTrunk.update({ where: { id }, data, include: TRUNK_INCLUDE });
     return this.view(t);
   }
 
   async remove(ctx: TenantContext, id: string) {
     await this.get(ctx, id); // scoped ownership check → 404 for foreign tenant
-    await this.prisma.sipTrunk.update({ where: { id }, data: { deletedAt: new Date() } });
+    await this.prisma.rls.sipTrunk.update({ where: { id }, data: { deletedAt: new Date() } });
   }
 
   /** Carrier must exist, not be deleted, and be accessible in the caller's scope (own or system). */

@@ -89,19 +89,19 @@ export class DestinationRulesService {
     if (input.enabled !== undefined) data.enabled = input.enabled;
 
     if (input.expectedVersion !== undefined) {
-      const res = await this.prisma.destinationRule.updateMany({
+      const res = await this.prisma.rls.destinationRule.updateMany({
         where: { id, version: input.expectedVersion },
         data: { ...data, version: { increment: 1 } },
       });
       if (res.count !== 1) throw new ConflictException("Destination rule was modified concurrently (version mismatch)");
     } else {
-      await this.prisma.destinationRule.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+      await this.prisma.rls.destinationRule.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
     }
     return this.get(ctx, id);
   }
 
   async remove(ctx: TenantContext, id: string) {
     await this.load(id); // scoped ownership check → 404 for a foreign tenant
-    await this.prisma.destinationRule.update({ where: { id }, data: { deletedAt: new Date() } });
+    await this.prisma.rls.destinationRule.update({ where: { id }, data: { deletedAt: new Date() } });
   }
 }

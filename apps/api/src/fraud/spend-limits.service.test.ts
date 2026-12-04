@@ -26,7 +26,8 @@ function row(over: Record<string, unknown> = {}) {
 function makeService() {
   const scoped = { spendLimit: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() } };
   const raw = { updateMany: vi.fn(), update: vi.fn() };
-  const prisma = { scoped, spendLimit: raw } as unknown as PrismaService;
+  // ADR-0030 prototype: post-ownership writes go through prisma.rls (base semantics + RLS context)
+  const prisma = { scoped, spendLimit: raw, rls: { spendLimit: raw } } as unknown as PrismaService;
   return { svc: new SpendLimitsService(prisma), scoped, raw };
 }
 

@@ -142,7 +142,7 @@ export class LcrService {
     if ("selectionStrategy" in input) data.selectionStrategy = input.selectionStrategy;
     if ("enabled" in input) data.enabled = input.enabled;
     try {
-      await this.prisma.$transaction(async (tx) => {
+      await this.prisma.withRls(ctx, async (tx) => {
         if (input.expectedVersion !== undefined) {
           const res = await tx.lcrPolicy.updateMany({ where: { id, version: input.expectedVersion }, data: { ...data, version: { increment: 1 } } });
           if (res.count !== 1) throw new ConflictException("LCR policy was modified concurrently (version mismatch)");
@@ -165,7 +165,7 @@ export class LcrService {
 
   async remove(ctx: TenantContext, id: string) {
     await this.load(id); // scoped ownership check → 404 for foreign tenant
-    await this.prisma.lcrPolicy.update({ where: { id }, data: { deletedAt: new Date() } });
+    await this.prisma.rls.lcrPolicy.update({ where: { id }, data: { deletedAt: new Date() } });
   }
 
   /** Validate each route candidate (carrier accessible, trunk owned) → create data. */
