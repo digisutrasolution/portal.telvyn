@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { RLS_MODELS, RlsContextError, rlsContextSql } from "./rls-context";
 import { withRlsContext, withTenantScope } from "./scoped-prisma";
+import { PrismaService } from "./prisma.service";
 import { runWithTenantContext, type TenantContext } from "@/authz/tenant-context";
 import { TenantScopeError } from "@/authz/tenant-scope";
 
@@ -96,5 +97,37 @@ describe("prisma.rls (withRlsContext)", () => {
     const query = vi.fn(async () => "ok");
     expect(await f.run({ model: "Carrier", operation: "findMany", args: {}, query })).toBe("ok");
     expect(f.batches).toHaveLength(0);
+  });
+});
+
+describe("PrismaService.withRls (interactive unit of work)", () => {
+  function fake() {
+    const calls: string[] = [];
+    const tx = { $executeRaw: vi.fn(async (sql: { values: unknown[] }) => { calls.push(`set_config:${sql.values.join(",")}`); return 1; }) };
+    const self = { $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => { calls.push("begin"); const r = await fn(tx); calls.push("commit"); return r; }) };
+    return { self, tx, calls };
+  }
+  it("sets the context as the FIRST statement of the same transaction, then runs the unit", async () => {
+    const f = fake();
+    const out = await PrismaService.prototype.withRls.call(f.self as never, { tenantId: T, userId: U }, async () => {
+      f.calls.push("work");
+      return 42;
+    });
+    expect(out).toBe(42);
+    expect(f.calls).toEqual(["begin", `set_config:${T},${U}`, "work", "commit"]);
+  });
+  it("refuses an invalid actor before any transaction is opened (fail closed)", () => {
+    const f = fake();
+    expect(() => PrismaService.prototype.withRls.call(f.self as never, { tenantId: "nope" }, async () => 1)).toThrow(RlsContextError);
+    expect(f.self.$transaction).not.toHaveBeenCalled();
+  });
+  it("an error inside the unit propagates (the transaction, and with it the context, is rolled back)", async () => {
+    const f = fake();
+    await expect(
+      PrismaService.prototype.withRls.call(f.self as never, { tenantId: T }, async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    expect(f.calls).toEqual(["begin", `set_config:${T},`]);
   });
 });
