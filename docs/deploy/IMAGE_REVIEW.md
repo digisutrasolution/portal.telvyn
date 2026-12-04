@@ -33,6 +33,12 @@
 | 20261204T140305Z | 1,727 | **build ran; FAILED by the WS-F guard** (`DEV_DEPENDENCY_IN_RUNTIME_TREE`: `prisma@6.19.3`, `typescript@5.9.3`). Cause: the frozen lockfile resolves both as optional peers of `@prisma/client` (`autoInstallPeers`), so `--prod` installs them. `--no-optional` rejected (it would also drop `@nestjs/platform-express`, an optional peer of `@nestjs/core` loaded at run time). Fix: `scripts/deploy/prune-runtime.cjs` — reachability prune that skips only those two links. `COMPILE_API_OK files=185` inside the build (EXECUTED); Prisma client generated into the production tree (EXECUTED). |
 | 20261204T140928Z | 1,697 | **API build SUCCEEDED** (all three targets): `COMPILE_API_OK files=185`, `PRUNE_OK kept=146 removed=34 dangling_links_removed=36`, all fail-closed guards passed. Tagging defect in my own heavy-job command (PowerShell read `$t:ws` as a scoped variable → all three tagged `telvyn--f-local`); corrected by a cached rebuild `20261204T141213Z` |
 | 20261204T141436Z | 1,349 | rebuild with runtime-stage `apt-get upgrade` (OS security fixes) — SUCCEEDED; digests below |
+| 20261204T144732Z (web) | 2,654 | **web: STOPPED_MEMORY** (exit 77) at 14:48:28Z during the deps `pnpm install`; free 857 → 465 MB |
+| 20261204T153931Z (web) | 2,589 | **web: STOPPED_MEMORY** (exit 77) at 15:40:28Z inside `next build` ("Creating an optimized production build"); free fell to 483 MB |
+
+Web image: **NOT COMPLETED** (loop window ~14:45Z–15:41Z, floor 2,600 MB, estimate 2,500 MB not
+lowered, max free seen 2,669 MB). No other process was stopped. Further attempts: at most one per
+controller-scheduled window.
 
 ## Built images (EXECUTED 2026-12-04, local only, not pushed)
 

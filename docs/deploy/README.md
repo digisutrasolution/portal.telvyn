@@ -45,7 +45,9 @@ Full detail: [`IMAGE_REVIEW.md`](IMAGE_REVIEW.md).
 | Image smoke (`image-smoke.ps1`) | 31 PASS / 0 FAIL (UID 1000, contents, fail-fast, healthy + `/readyz` 200 on read-only FS) | EXECUTED |
 | Trivy image scan | final: 2 C / 37 H; fixable 1 C / 5 H — all npm (`proxy-addr`, `body-parser`, `multer`) pending WS-E lockfile lease; 0 secrets | EXECUTED |
 | Image SBOMs | 241 components each (91 deb + 149 npm + OS) | EXECUTED |
-| Web image | see the line added below when the memory-gated build completes | — |
+| Web image (`apps/web/Dockerfile`, `next build` standalone) | **NOT COMPLETED** — two heavy-job attempts, both STOPPED_MEMORY (exit 77): `20261204T144732Z` (stopped 14:48:28Z during the deps install, free fell to 465 MB) and `20261204T153931Z` (stopped 15:40:28Z in `next build`, free fell to 483 MB). Memory-gated loop window ~14:45Z–15:41Z, floor 2,600 MB, estimate 2,500 MB (not lowered); max free seen 2,669 MB. No web smoke / scan / SBOM. Next: one attempt per controller-scheduled window | EXECUTED (incomplete) / NOT RUN |
+
+**Status (owner, Step 6):** the API smoke (31/0) and the 241-component SBOMs are **PRELIMINARY** evidence; production image acceptance waits for the post-WS-E-merge rebuild of all four images with fresh smoke, Trivy (per-advisory diff, CVE-2026-90711 gone), SBOM and secret scan.
 
 ## Evidence (2026-12-04, first pass)
 
