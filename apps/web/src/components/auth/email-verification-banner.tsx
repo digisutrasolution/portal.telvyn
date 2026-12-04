@@ -38,7 +38,7 @@ export function EmailVerificationBanner() {
   return (
     <div role="status" className="flex items-center gap-3 border-b border-warn bg-warn-soft px-4 py-2 text-[12px] text-warn md:px-6">
       <MailWarning aria-hidden className="size-4 shrink-0" strokeWidth={1.8} />
-      <p className="min-w-0 flex-1">
+      <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         {sent ? (
           <>Verification email sent to <span className="font-medium">{data.email}</span>. Check your inbox.</>
         ) : error ? (

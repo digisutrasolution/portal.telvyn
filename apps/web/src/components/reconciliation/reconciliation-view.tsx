@@ -65,7 +65,7 @@ export function ReconciliationView() {
       {/* The border lives outside the scrolling tab strip: an underline pulled over it (-mb-px)
           inside an overflow-x container would make the strip scroll vertically. */}
       <div className="border-b border-line">
-      <div role="tablist" aria-label="Reconciliation" className="flex gap-1 overflow-x-auto overflow-y-hidden" onKeyDown={onKey}>
+      <div role="tablist" aria-label="Reconciliation" className="relative flex gap-1 overflow-x-auto overflow-y-hidden" onKeyDown={onKey}>
         {TABS.map((t) => (
           <button
             key={t.id}
