@@ -46,6 +46,21 @@ export function AccountActivity({ scope, account, onClose }: { scope: BalanceSco
     { id: "history", label: "Transactions" },
     { id: "statement", label: "Statement" },
   ];
+  const tabRefs = React.useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
+
+  // WAI-ARIA tabs: one tab stop (roving tabindex); arrows / Home / End move selection and focus.
+  function onTabKey(e: React.KeyboardEvent) {
+    const i = tabs.findIndex((t) => t.id === tab);
+    let next = -1;
+    if (e.key === "ArrowRight") next = (i + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabs.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    setTab(tabs[next].id);
+    tabRefs.current[tabs[next].id]?.focus();
+  }
 
   return (
     <section aria-labelledby="activity-heading" className="rounded-lg border border-line bg-surface p-4 shadow-elev-1">
@@ -76,15 +91,17 @@ export function AccountActivity({ scope, account, onClose }: { scope: BalanceSco
         {invalid && <p id="period-error" role="alert" className="text-[12px] text-danger">{invalid}</p>}
       </form>
 
-      <div role="tablist" aria-label="Account activity" className="mb-3 flex gap-1 border-b border-line">
+      <div role="tablist" aria-label="Account activity" className="mb-3 flex gap-1 border-b border-line" onKeyDown={onTabKey}>
         {tabs.map((t) => (
           <button
             key={t.id}
+            ref={(el) => { tabRefs.current[t.id] = el; }}
             type="button"
             role="tab"
             id={`tab-${t.id}`}
             aria-selected={tab === t.id}
             aria-controls={tab === t.id ? `panel-${t.id}` : undefined}
+            tabIndex={tab === t.id ? 0 : -1}
             onClick={() => setTab(t.id)}
             className={`-mb-px border-b-2 px-3 py-1.5 text-[13px] font-medium ${tab === t.id ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink-2"}`}
           >

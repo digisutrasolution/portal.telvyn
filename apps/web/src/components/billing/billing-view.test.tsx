@@ -170,6 +170,29 @@ describe("BillingView (13-3D)", () => {
     expectAccessible(); // invalid period: fields reference their error
   });
 
+  it("activity tabs follow the WAI-ARIA tabs keyboard pattern (one tab stop, arrows, Home/End)", async () => {
+    vi.mocked(listBalances).mockResolvedValue({ items: [account()], nextCursor: null });
+    vi.mocked(listLedgerEntries).mockResolvedValue({ items: [], nextCursor: null });
+    vi.mocked(getStatement).mockReturnValue(new Promise(() => {}));
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: "Open activity of Main prepaid" }));
+    const history = await screen.findByRole("tab", { name: "Transactions" });
+    const statement = screen.getByRole("tab", { name: "Statement" });
+    expect(history).toHaveAttribute("tabindex", "0");
+    expect(statement).toHaveAttribute("tabindex", "-1");
+    history.focus();
+    fireEvent.keyDown(history, { key: "ArrowRight" });
+    expect(statement).toHaveAttribute("aria-selected", "true");
+    expect(statement).toHaveFocus();
+    expect(statement).toHaveAttribute("tabindex", "0");
+    fireEvent.keyDown(statement, { key: "ArrowRight" }); // wraps
+    expect(history).toHaveFocus();
+    fireEvent.keyDown(history, { key: "End" });
+    expect(statement).toHaveFocus();
+    fireEvent.keyDown(statement, { key: "Home" });
+    expect(history).toHaveAttribute("aria-selected", "true");
+  });
+
   it("statement: on-demand view with opening, funds in/out and closing", async () => {
     vi.mocked(listBalances).mockResolvedValue({ items: [account()], nextCursor: null });
     vi.mocked(listLedgerEntries).mockResolvedValue({ items: [entry], nextCursor: null });
