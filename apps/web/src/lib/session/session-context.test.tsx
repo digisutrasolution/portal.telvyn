@@ -18,6 +18,7 @@ import {
   SessionProvider,
   UnauthenticatedError,
   defaultSessionLoader,
+  REFRESH_LOCK_NAME,
   useSession,
   type SessionLoader,
 } from "./session-context";
@@ -255,6 +256,30 @@ describe("defaultSessionLoader", () => {
     await defaultSessionLoader(new AbortController().signal);
     await defaultSessionLoader(new AbortController().signal);
     expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs the exchange under the cross-tab Web Lock when available (two tabs never present one token)", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(null);
+    vi.mocked(api.get).mockResolvedValue(ctx());
+    const order: string[] = [];
+    vi.mocked(refresh).mockImplementation(async () => {
+      order.push("refresh");
+      return { accessToken: "locked", expiresIn: 900 };
+    });
+    const request = vi.fn(async (name: string, options: LockOptions, cb: () => Promise<unknown>) => {
+      order.push(`lock:${name}:${options.mode}`);
+      const r = await cb();
+      order.push("unlock");
+      return r;
+    });
+    Object.defineProperty(navigator, "locks", { configurable: true, value: { request } });
+    try {
+      await defaultSessionLoader(new AbortController().signal);
+    } finally {
+      delete (navigator as { locks?: unknown }).locks;
+    }
+    expect(order).toEqual([`lock:${REFRESH_LOCK_NAME}:exclusive`, "refresh", "unlock"]);
+    expect(setAccessToken).toHaveBeenCalledWith("locked");
   });
 
   it("re-throws a 5xx from refresh unchanged (real server error, not a sign-in signal)", async () => {

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import type { MoneyAmount } from "@/lib/contracts";
 import { formatMoney } from "@/lib/billing/balances-actions";
 import { Loading, ReadFailureNotice, readFailure, type ReadFailure } from "@/components/billing/billing-states";
@@ -146,7 +147,7 @@ export function LoadMore({ cursor, loadingMore, onClick }: { cursor: string | nu
 
 export function Table({ caption, head, children }: { caption: string; head: string[]; children: React.ReactNode }) {
   return (
-    <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+    <ScrollRegion label={caption} className="rounded-lg border border-line bg-surface">
       <table className="w-full text-left text-[13px]">
         <caption className="sr-only">{caption}</caption>
         <thead>
@@ -158,7 +159,7 @@ export function Table({ caption, head, children }: { caption: string; head: stri
         </thead>
         <tbody>{children}</tbody>
       </table>
-    </div>
+    </ScrollRegion>
   );
 }
 

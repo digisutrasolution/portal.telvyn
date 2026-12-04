@@ -59,7 +59,9 @@ test("platform: skip link, reconciliation tabs, theme menu and step-up dialog by
   await expect(themeButton).toBeFocused();
 
   // Step-up dialog (opened by the registration form; cancelled, so nothing is submitted).
-  const register = page.getByRole("button", { name: "Register account" });
+  // The disclosure button reads "Close" once expanded: locate it by what it controls.
+  const register = page.locator('button[aria-controls="register-account-form"]');
+  await expect(register).toHaveAccessibleName("Register account");
   await register.focus();
   await page.keyboard.press("Enter");
   await expect(register).toHaveAttribute("aria-expanded", "true");

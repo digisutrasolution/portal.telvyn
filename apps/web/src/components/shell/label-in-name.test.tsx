@@ -5,6 +5,8 @@ vi.mock("./shell-provider", () => ({ useShell: () => ({ setPaletteOpen: vi.fn() 
 
 import { Brand } from "./brand";
 import { SearchButton } from "./search-button";
+import { RegionSelector } from "./region-selector";
+import { SHELL_CONFIG } from "@/lib/shell-config";
 
 /**
  * WCAG 2.5.3 Label in Name (axe `label-content-name-mismatch`, found by the browser
@@ -30,5 +32,11 @@ describe("label in name", () => {
     expect(button.textContent).toContain("Search numbers, pages, actions…");
     expect(button).toHaveAccessibleName(/^Search numbers, pages, actions…/);
     expect(button).toHaveAttribute("aria-keyshortcuts", "Control+K Meta+K");
+  });
+
+  it("the region button has a name at every width that contains its visible label", () => {
+    render(<RegionSelector />);
+    const active = SHELL_CONFIG.regions.find((r) => r.id === SHELL_CONFIG.activeRegionId) ?? SHELL_CONFIG.regions[0];
+    expect(screen.getByRole("button")).toHaveAccessibleName(`Region: ${active.label}`);
   });
 });

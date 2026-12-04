@@ -5,7 +5,7 @@ import { api } from "@/lib/api/client";
 import { ApiError } from "@/lib/api/problem";
 import { clearAccessToken, getAccessToken, setAccessToken } from "@/lib/api/token-store";
 import { logout as logoutAction, refresh } from "@/lib/auth/auth-actions";
-import type { MeContext } from "@/lib/contracts";
+import type { MeContext, TokenPair } from "@/lib/contracts";
 
 /**
  * Session + authorization context for the frontend.
@@ -73,12 +73,26 @@ export class UnauthenticatedError extends Error {
  * its Set-Cookie, leaving the browser holding a consumed token that the next
  * reload would replay. A caller that aborts only stops waiting; the exchange
  * completes and stores the new access token for whoever asks next.
+ *
+ * Tabs share the cookie but not this module, so two tabs reloading at once
+ * would each present the same token (found by the browser acceptance lane:
+ * the second exchange is reuse → the session is revoked). The exchange
+ * therefore also runs under a same-origin Web Lock: the next tab's request
+ * starts only after the previous response (and its Set-Cookie) has landed,
+ * so it presents the rotated token. Server-side reuse detection is unchanged.
  */
+export const REFRESH_LOCK_NAME = "telvyn.auth.refresh";
 let inflightRefresh: Promise<void> | null = null;
+
+async function exchangeAcrossTabs(): Promise<TokenPair> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks?.request) return refresh();
+  return await locks.request(REFRESH_LOCK_NAME, { mode: "exclusive" }, () => refresh());
+}
 
 function refreshOnce(): Promise<void> {
   if (!inflightRefresh) {
-    inflightRefresh = refresh()
+    inflightRefresh = exchangeAcrossTabs()
       .then((pair) => {
         setAccessToken(pair.accessToken);
       })

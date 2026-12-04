@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { BillingAccountBalance, LedgerEntry, LedgerEntryDetail, MoneyAmount, Statement } from "@/lib/contracts";
@@ -203,7 +204,7 @@ function HistoryPanel({ scope, account, period }: { scope: BalanceScope; account
         </p>
       ) : (
         <>
-          <div className="relative overflow-x-auto rounded-lg border border-line">
+          <ScrollRegion label="Ledger transactions" className="rounded-lg border border-line">
             <table className="w-full text-left text-[13px]">
               <caption className="sr-only">Ledger transactions of {account.label}, {period.from} to {period.to} UTC</caption>
               <thead>
@@ -231,7 +232,7 @@ function HistoryPanel({ scope, account, period }: { scope: BalanceScope; account
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
           {moreFailure && <div className="mt-3"><ReadFailureNotice failure={moreFailure} onRetry={loadMore} /></div>}
           {cursor && (
             <div className="mt-3 flex justify-center">
@@ -287,7 +288,7 @@ function EntryDetailDialog({ scope, account, entry, onClose }: { scope: BalanceS
               {data.fundingRequestId !== undefined && (<><dt className="text-muted">Funding request</dt><dd className="font-mono text-[12px] text-ink">{data.fundingRequestId ?? "—"}</dd></>)}
               <dt className="text-muted">Transaction id</dt><dd className="font-mono text-[11px] text-ink-2">{data.transactionId}</dd>
             </dl>
-            <div className="relative overflow-x-auto">
+            <ScrollRegion label="Ledger legs">
             <table className="w-full text-left text-[12px]">
               <caption className="pb-1 text-left text-[12px] font-semibold text-ink-2">{scope === "platform" ? "Ledger legs" : "Ledger leg on your account"}</caption>
               <thead>
@@ -307,7 +308,7 @@ function EntryDetailDialog({ scope, account, entry, onClose }: { scope: BalanceS
                 ))}
               </tbody>
             </table>
-            </div>
+            </ScrollRegion>
           </div>
         )}
         <div className="mt-4 flex justify-end">
@@ -367,7 +368,7 @@ function StatementPanel({ scope, account, period }: { scope: BalanceScope; accou
       {data.lines.length === 0 ? (
         <p className="rounded-md bg-surface-2 px-4 py-6 text-center text-[13px] text-ink-2">No transactions in this period.</p>
       ) : (
-        <div className="relative overflow-x-auto rounded-lg border border-line">
+        <ScrollRegion label="Statement lines" className="rounded-lg border border-line">
           <table className="w-full text-left text-[13px]">
             <caption className="sr-only">Statement lines, oldest first</caption>
             <thead>
@@ -393,7 +394,7 @@ function StatementPanel({ scope, account, period }: { scope: BalanceScope; accou
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       )}
       {data.linesTruncated && (
         <p role="status" className="text-[12px] text-warn">

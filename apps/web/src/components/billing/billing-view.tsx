@@ -4,6 +4,7 @@ import * as React from "react";
 import { Wallet } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import { Input } from "@/components/ui/input";
 import { ListFilters } from "@/components/telecom/list-filters";
 import { useSession } from "@/lib/session/session-context";
@@ -154,7 +155,7 @@ export function BillingView() {
           </div>
         ) : (
           <>
-            <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+            <ScrollRegion label="Billing account balances" className="rounded-lg border border-line bg-surface">
               <table className="w-full text-left text-[13px]">
                 <caption className="sr-only">Billing account balances, computed from committed ledger entries</caption>
                 <thead>
@@ -205,7 +206,7 @@ export function BillingView() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
             <p className="mt-2 text-[11px] text-muted">
               Balances are computed from committed ledger entries only, as of {formatUtc(items[0].asOf)} UTC. Pending, rejected,
               cancelled and expired funding requests never change a balance.
@@ -260,7 +261,7 @@ function PlatformLedgerPanel({ reloadKey }: { reloadKey: number }) {
         <p className="text-[13px] text-muted">No platform ledger accounts exist yet.</p>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
-          <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+          <ScrollRegion label="Platform accounts" className="rounded-lg border border-line bg-surface">
             <table className="w-full text-left text-[13px]">
               <caption className="px-3 pt-2 text-left text-[12px] font-semibold text-ink-2">Platform accounts</caption>
               <thead>
@@ -284,8 +285,8 @@ function PlatformLedgerPanel({ reloadKey }: { reloadKey: number }) {
                 ))}
               </tbody>
             </table>
-          </div>
-          <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+          </ScrollRegion>
+          <ScrollRegion label="Customer funds held, per currency" className="rounded-lg border border-line bg-surface">
             <table className="w-full text-left text-[13px]">
               <caption className="px-3 pt-2 text-left text-[12px] font-semibold text-ink-2">Customer funds held, per currency</caption>
               <thead>
@@ -311,7 +312,7 @@ function PlatformLedgerPanel({ reloadKey }: { reloadKey: number }) {
                 )}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         </div>
       )}
     </div>
