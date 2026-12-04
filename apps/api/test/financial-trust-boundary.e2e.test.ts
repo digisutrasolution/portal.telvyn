@@ -215,7 +215,8 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
     expect(await definers(authn)).toEqual(["funding_confirmation_view"]);
     // Phase 13-3B (ADR-0024 G10): + the six governance entry points (owner telvyn_fin_gov).
     // Phase 13-3C (ADR-0026 F5): + the four prepaid funding workflow functions (owner telvyn_ledger_fn).
-    // Phase 13-3E (ADR-0028 R15): + the ten bank-reconciliation writers (owner telvyn_ledger_fn).
+    // Phase 13-3E (ADR-0028 R15): + the ten bank-reconciliation writers (owner telvyn_recon_fn since
+    // 13-3F RECON-OWNER-001, migration 20261210000000).
     expect(await definers(finance)).toEqual([
       "bank_recon_account_decide", "bank_recon_account_propose", "bank_recon_exception_decide",
       "bank_recon_exception_open", "bank_recon_exception_propose", "bank_recon_import",
@@ -237,7 +238,7 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
         SELECT (SELECT count(*)::int FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = current_user) AS n,
                r.rolsuper AS su, r.rolcreaterole AS cr, r.rolbypassrls AS br FROM pg_roles r WHERE r.rolname = current_user`);
       expect(r[0]).toEqual({ n: 0, su: false, cr: false, br: false });
-      const others = ["telvyn_migrator", "telvyn_ledger_fn", "telvyn_fin_gov", "telvyn_app", "telvyn_authn", "telvyn_finance"].filter((t) => t !== self);
+      const others = ["telvyn_migrator", "telvyn_ledger_fn", "telvyn_fin_gov", "telvyn_recon_fn", "telvyn_app", "telvyn_authn", "telvyn_finance"].filter((t) => t !== self);
       for (const target of others) {
         expect(await code(c, `SET LOCAL ROLE ${target}`)).toBe("42501");
       }

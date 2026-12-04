@@ -39,6 +39,7 @@ $$;
 -- Revoke the temporary deployment capabilities (idempotent).
 REVOKE telvyn_ledger_fn FROM telvyn_migrator;
 REVOKE telvyn_fin_gov FROM telvyn_migrator;
+REVOKE telvyn_recon_fn FROM telvyn_migrator;
 REVOKE CREATE ON DATABASE :"db_name" FROM telvyn_migrator;
 
 -- Fail closed if cleanup did not take.
@@ -63,6 +64,14 @@ BEGIN
                JOIN pg_roles c ON c.oid = m.member JOIN pg_roles p ON p.oid = m.roleid
               WHERE c.rolname = 'telvyn_migrator' AND p.rolname = 'telvyn_fin_gov') THEN
     RAISE EXCEPTION 'ABORT: temporary telvyn_fin_gov membership was NOT removed (cleanup failure).';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_auth_members m
+               JOIN pg_roles c ON c.oid = m.member JOIN pg_roles p ON p.oid = m.roleid
+              WHERE c.rolname = 'telvyn_migrator' AND p.rolname = 'telvyn_recon_fn') THEN
+    RAISE EXCEPTION 'ABORT: temporary telvyn_recon_fn membership was NOT removed (cleanup failure).';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_recon_fn' AND (rolcanlogin OR rolsuper OR rolbypassrls)) THEN
+    RAISE EXCEPTION 'ABORT: telvyn_recon_fn has unexpected elevated attributes post-migration.';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_fin_gov' AND (rolcanlogin OR rolsuper OR rolbypassrls)) THEN
     RAISE EXCEPTION 'ABORT: telvyn_fin_gov has unexpected elevated attributes post-migration.';

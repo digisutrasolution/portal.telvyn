@@ -73,6 +73,21 @@ BEGIN
     RAISE EXCEPTION 'ABORT: telvyn_fin_gov holds a role membership; refusing.';
   END IF;
 
+  -- Phase 13-3F (RECON-OWNER-001): NOLOGIN owner of the bank-reconciliation
+  -- SECURITY DEFINER functions (ADR-0028). Separate from telvyn_ledger_fn so the
+  -- reconciliation definers hold no ledger / funding write privilege. Never a login,
+  -- never a member of anything.
+  SELECT * INTO r FROM pg_roles WHERE rolname = 'telvyn_recon_fn';
+  IF NOT FOUND THEN
+    CREATE ROLE telvyn_recon_fn NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION NOINHERIT;
+  ELSIF r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolbypassrls OR r.rolreplication THEN
+    RAISE EXCEPTION 'ABORT: telvyn_recon_fn exists with elevated attributes; refusing to adopt.';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles c ON c.oid = m.member
+              WHERE c.rolname = 'telvyn_recon_fn') THEN
+    RAISE EXCEPTION 'ABORT: telvyn_recon_fn holds a role membership; refusing.';
+  END IF;
+
   -- No runtime identity may be a member of any role, nor may any runtime identity
   -- be granted to another role (no SET ROLE path between trust domains).
   IF EXISTS (
@@ -92,4 +107,6 @@ GRANT USAGE ON SCHEMA public TO telvyn_authn, telvyn_finance;
 -- Governance function owner: schema USAGE only (persistent role bootstrap grant,
 -- like telvyn_ledger_fn); its table/column privileges are migration-owned.
 GRANT USAGE ON SCHEMA public TO telvyn_fin_gov;
+-- Reconciliation function owner (13-3F, RECON-OWNER-001): same shape as telvyn_fin_gov.
+GRANT USAGE ON SCHEMA public TO telvyn_recon_fn;
 -- NO table, sequence, function or default privileges here (migration-owned).
