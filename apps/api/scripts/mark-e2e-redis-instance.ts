@@ -4,15 +4,16 @@
  * Writes exactly ONE key (REDIS_MARKER_KEY) with the profile's marker value on
  * the profile's logical DB, which E2E Gate B requires. It first runs Gate A on
  * the explicitly supplied environment (the same validation the E2E lane uses),
- * so it refuses every protected port (5432/5433/6379/6380), any non-allowlisted
- * host/port/DB, and a missing/invalid profile — before opening a connection.
+ * so it refuses every protected port (5432/5433/5434, 6379/6380/6381), any
+ * non-allowlisted host/port/DB, and a missing/invalid/retired profile — before
+ * opening a connection.
  * It never reads apps/api/.env, never scans, and never deletes anything.
  *
  * The isolated Redis is non-persistent: re-run after the container restarts
  * (Gate B fails closed until then).
  *
- *   TELVYN_E2E_PROFILE=local-isolated DATABASE_URL=... E2E_FIXTURE_DATABASE_URL=... \
- *   REDIS_URL=redis://127.0.0.1:6381 pnpm --filter @telvyn/api e2e:mark-redis
+ * Normally invoked through the wrapper, which derives every URL from the profile:
+ *   powershell -File scripts/test/e2e-local.ps1 -Profile ws-a -Mark
  */
 import Redis from "ioredis";
 import { REDIS_MARKER_KEY, validateGateA } from "../test/e2e-target-guard";

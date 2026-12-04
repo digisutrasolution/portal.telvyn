@@ -128,9 +128,9 @@ See `docs/SECURITY.md` §"E2E target safety" and `docs/DEVOPS.md`. In summary:
 - After a full verification run the disposable database still holds residue from
   suites that are not run-scoped (for example `@s1-authz.test` users and tenants with
   immutable ledger/billing rows). It was not deleted; zero residue is not claimed.
-- The `local-isolated` lane obtains the application's non-database secrets through
-  Prisma's `.env` auto-load of `apps/api/.env`; `local-verify` and CI supply them
-  explicitly. Database and Redis targets are never taken from `.env` (Gate A).
+- The former `local-isolated` lane (retired at launch C0, 2026-12-04) obtained the
+  application's non-database secrets through Prisma's `.env` auto-load of `apps/api/.env`;
+  every current profile and CI supply them explicitly. Database and Redis targets are never taken from `.env` (Gate A).
 - During verification an operator error reset the disposable `telvyn_safety_verify`
   database once (a Prisma shadow-database option pointed at it); with owner approval it
   was dropped, recreated and replayed from empty. No other service was affected.
@@ -138,3 +138,21 @@ See `docs/SECURITY.md` §"E2E target safety" and `docs/DEVOPS.md`. In summary:
   observations; nothing in the verification environment adds to it.
 - **Not claimed:** absolute proof of zero data loss, any recovery, production readiness,
   or universal protection against privileged operators.
+
+## 7. Launch C0 hardening (2026-12-04)
+
+Owner decision D9: PostgreSQL **5434** and Redis **6381** (the `telvyn-ledger-dev` data plane) are
+protected like 5432/5433 and 6379/6380. Changes (launch C0, `docs/LAUNCH_CONTROL.md`):
+
+- `PROTECTED_PG_PORTS = [5432, 5433, 5434]`, `PROTECTED_REDIS_PORTS = [6379, 6380, 6381]`: refused in
+  every profile on every URL (`PROTECTED_PORT`).
+- The `local-isolated` profile is retired: removed from the allowlist and refused by name before any
+  URL is read (`RETIRED_PROFILE`); its marker pair is no longer accepted by
+  `scripts/db/e2e-instance-marker.sql`; `scripts/test/e2e-local.ps1` has no default profile.
+- Two launch workstream profiles with fixed targets and unique markers: `ws-a` (5437/6384,
+  `telvyn_ws_a`, `telvyn-launch/ws-a`) and `ws-e` (5438/6385, `telvyn_ws_e`, `telvyn-launch/ws-e`); each
+  refuses the other's targets.
+- Evidence (EXECUTED, 2026-12-04): guard unit tests 78/78 and static-safety 106/106; live Gate A
+  refusals through `e2e:mark-redis` for the retired profile, 5434, 6381, 5432, 6380 and both cross-
+  workstream directions; marker-script refusals of a cross-workstream and the retired marker; live
+  Gate B `MISSING_DB_MARKER` on the unmarked `ws-a`; positive focused E2E on `ws-e` (20/20).

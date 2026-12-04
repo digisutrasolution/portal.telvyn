@@ -38,6 +38,11 @@ own Compose project (`telvyn-ledger-dev`), network and named volume. Ports:
 PostgreSQL 18 on `127.0.0.1:5434`, disposable Redis on `127.0.0.1:6381`.
 Databases: `telvyn_ledger_dev` (baseline) and disposable `telvyn_ledger_e2e`.
 
+> **Protected since launch C0 (2026-12-04, owner decision D9):** PostgreSQL 5434 and Redis 6381 are
+> refused by every E2E profile, and the `local-isolated` profile that targeted `telvyn_ledger_e2e` is
+> retired (`RETIRED_PROFILE`). This environment is preserved as it is; it is not modified, reset or
+> removed. The procedure below is historical.
+
 **Secrets** live only in gitignored files (never committed): copy
 `.env.ledger-dev.example` → `.env.ledger-dev` and set a strong `POSTGRES_PASSWORD`;
 the least-privilege role credentials live in `.env.ledger-dev.roles`.
@@ -66,9 +71,11 @@ Get-Content scripts/db/ledger-dev-grants.sql | docker exec -i telvyn-ledger-dev-
   psql -U telvyn_ledger_admin -d telvyn_ledger_dev -v db_name=telvyn_ledger_dev -v ON_ERROR_STOP=1 -f -
 ```
 
-**Isolated E2E regression** (hardened by INC-DB-001B, see `docs/incidents/INC-DB-001.md`)
-runs the full suite against `telvyn_ledger_e2e`, with the app as `telvyn_app` and the
-fixtures as `telvyn_migrator`. It runs **only** through the guarded E2E lane:
+**Guarded E2E regression** (hardened by INC-DB-001B, see `docs/incidents/INC-DB-001.md`)
+runs the suite against an approved disposable data plane - `local-verify`, `verify-clean`, the
+launch workstream profiles `ws-a` / `ws-e`, or `ci-ephemeral` in CI - with the app as `telvyn_app`,
+the trust identities as `telvyn_authn` / `telvyn_finance` and the fixtures as `telvyn_migrator`. It
+runs **only** through the guarded E2E lane:
 
 - **Gate A** (before any connection) requires `TELVYN_E2E_PROFILE` plus explicit
   `DATABASE_URL`, `E2E_FIXTURE_DATABASE_URL` and `REDIS_URL` matching the profile allowlist.
@@ -79,23 +86,26 @@ fixtures as `telvyn_migrator`. It runs **only** through the guarded E2E lane:
   `INSTANCE_BUSY`; wait for the other run to finish. A crashed run's lease is freed
   when its session ends.
 - The wrapper exits with the lane's real exit code (non-zero on refusal or failure).
-- Ports 5432/5433/6379/6380 are refused in every profile. There is no `.env` or
-  default fallback.
+- Ports 5432/5433/5434 and 6379/6380/6381 are refused in every profile (5434/6381 since
+  launch C0, owner decision D9). There is no `.env` or default fallback, and the wrapper has
+  no default profile (`-Profile` is mandatory).
 
 ```powershell
-# From the repo root. Once per Redis container start (the isolated Redis is
-# non-persistent) and once after (re)creating telvyn_ledger_e2e: apply the markers.
-powershell -File scripts/test/e2e-local.ps1 -Mark
-# Full guarded E2E lane (reads .env.ledger-dev.roles; never prints credentials)
-powershell -File scripts/test/e2e-local.ps1
-# Selected files
-powershell -File scripts/test/e2e-local.ps1 -Files test/auth.e2e.test.ts,test/authz.e2e.test.ts
+# From the repo root. Once per Redis container start (the disposable Redis is
+# non-persistent) and once after provisioning: apply the markers.
+powershell -File scripts/test/e2e-local.ps1 -Profile ws-a -Mark
+# Full guarded E2E lane (reads .env.ws-a; never prints credentials). A full lane is a
+# heavy job: run it through scripts/launch/heavy-job.ps1 (docs/LAUNCH_CONTROL.md).
+powershell -File scripts/test/e2e-local.ps1 -Profile ws-a
+# Selected files (use the call operator so the list stays an array)
+& .\scripts\test\e2e-local.ps1 -Profile ws-a -Files test/auth.e2e.test.ts,test/authz.e2e.test.ts
 ```
 
-Equivalent manual form (from `apps/api`): set `TELVYN_E2E_PROFILE=local-isolated`,
-`DATABASE_URL` → `telvyn_app@127.0.0.1:5434/telvyn_ledger_e2e`,
-`E2E_FIXTURE_DATABASE_URL` → `telvyn_migrator@127.0.0.1:5434/telvyn_ledger_e2e`,
-`REDIS_URL=redis://127.0.0.1:6381/0`, then run `pnpm test:e2e`.
+Equivalent manual form (from `apps/api`): set `TELVYN_E2E_PROFILE=ws-a`,
+`DATABASE_URL` → `telvyn_app@127.0.0.1:5437/telvyn_ws_a`,
+`E2E_FIXTURE_DATABASE_URL` → `telvyn_migrator@127.0.0.1:5437/telvyn_ws_a`,
+`AUTHN_DATABASE_URL` / `FINANCE_DATABASE_URL` → `telvyn_authn` / `telvyn_finance` on the same target,
+`REDIS_URL=redis://127.0.0.1:6384/0`, then run `pnpm test:e2e`.
 
 `pnpm test` and a bare `vitest run` are the **unit lane only**: they include no E2E
 file and pin unresolvable `.invalid` data-plane sentinels. A bare `vitest run` cannot
@@ -104,9 +114,10 @@ reach any database or Redis.
 Markers:
 - DB: `scripts/db/e2e-instance-marker.sql` sets `telvyn.e2e_instance` with
   `ALTER DATABASE` (database level). It accepts only
-  (`telvyn_ledger_e2e`, `telvyn-e2e/local-isolated`), the local-verify pair
-  (`telvyn_safety_verify`, `telvyn-inc-db-001b-local-verify`), the verify-clean pair
-  (`telvyn_clean_verify`, `telvyn-verify-clean`) and the CI pair. Gate B refuses
+  the local-verify pair (`telvyn_safety_verify`, `telvyn-inc-db-001b-local-verify`), the
+  verify-clean pair (`telvyn_clean_verify`, `telvyn-verify-clean`), the launch pairs
+  (`telvyn_ws_a`, `telvyn-launch/ws-a`) and (`telvyn_ws_e`, `telvyn-launch/ws-e`), and the CI
+  pair. The retired local-isolated pair is no longer accepted. Gate B refuses
   the marker if it is also set at role or cluster level. Never set it with
   `ALTER ROLE`.
 - Redis: `pnpm --filter @telvyn/api e2e:mark-redis` runs Gate A first, then writes the
@@ -190,6 +201,39 @@ powershell -File scripts/test/e2e-local.ps1 -Profile verify-clean
 Later migrations are applied additively (pre → `prisma migrate deploy` + seed → post → grants → drift →
 privilege check); never reset. Retention: kept until the owner authorizes cleanup (`docker compose … down`
 and `docker volume rm telvyn_verify_clean_pgdata`, not executed).
+
+**Launch workstream environments - profiles `ws-a` / `ws-e`** (launch C0, 2026-12-04;
+`docs/LAUNCH_CONTROL.md`). One disposable, loopback-only data plane per database-owning launch
+workstream, never shared, provisioned and checked only through `scripts/launch/ws-env.ps1`.
+
+| Item | `ws-a` | `ws-e` |
+|---|---|---|
+| Compose project / file | `telvyn-ws-a` / `docker-compose.ws-a.yml` | `telvyn-ws-e` / `docker-compose.ws-e.yml` |
+| PostgreSQL | `telvyn-ws-a-pg`, `postgres:18-alpine`, `127.0.0.1:5437`, DB `telvyn_ws_a` | `telvyn-ws-e-pg`, `postgres:18-alpine`, `127.0.0.1:5438`, DB `telvyn_ws_e` |
+| Redis | `telvyn-ws-a-redis`, `redis:7-alpine`, `127.0.0.1:6384` db 0, no persistence | `telvyn-ws-e-redis`, `redis:7-alpine`, `127.0.0.1:6385` db 0, no persistence |
+| Volume / network | `telvyn_ws_a_pgdata` / `telvyn-ws-a_net` | `telvyn_ws_e_pgdata` / `telvyn-ws-e_net` |
+| Secrets | gitignored `.env.ws-a` (`init-secrets`; 7 random values, never printed) | gitignored `.env.ws-e` |
+| Markers | `telvyn-launch/ws-a` (database level + Redis key) | `telvyn-launch/ws-e` |
+
+```powershell
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action init-secrets
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action up
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action bootstrap
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action checks
+& .\scripts\test\e2e-local.ps1 -Profile ws-e -Files test/auth.e2e.test.ts
+```
+
+`bootstrap` runs the CI order against a verified-empty database: `ci-bootstrap-roles.sql`
+(`ci_ephemeral=1`), `trust-roles-bootstrap.sql` (`confirm_target=1`), login passwords over stdin,
+`ledger-migration-pre.sql` (`allow_ci=1`), `prisma migrate deploy` + `db seed` as `telvyn_migrator`,
+`ledger-migration-post.sql` (always), `ci-bootstrap-grants.sql`, drift and privilege checks, then the
+instance markers. Later migrations: `-Action migrate` (additive; never a reset). A full regression is a
+heavy job and runs only through `scripts/launch/heavy-job.ps1` (one at a time on the workstation).
+
+**Line endings.** `.gitattributes` pins `apps/api/prisma/migrations/**/migration.sql` to `eol=lf`.
+Under `core.autocrlf=true` a Windows checkout previously wrote CRLF migrations; Prisma then applies CR
+bytes into function bodies (the drift check pins `md5(prosrc)`, e.g. the R15 bank-state rule) and
+records CRLF checksums. `ws-env.ps1` refuses to migrate while any migration file contains a CR byte.
 
 ## CI restricted-role bootstrap (Phase 13-1A.7A) — EXISTING
 
@@ -279,8 +323,8 @@ column and function privileges are granted by that migration and drift-checked
   (same host/port/database as `DATABASE_URL`, users `telvyn_authn` / `telvyn_finance`;
   `SPLIT_TARGET` otherwise) and Gate B verifies both identities are the expected restricted roles
   on the same server (`SPLIT_SERVER`, `RUNTIME_ROLE_NOT_RESTRICTED`). `scripts/test/e2e-local.ps1`
-  reads them from `.env.ledger-dev.roles` (local-isolated) or builds them from `AUTHN_PASSWORD` /
-  `FINANCE_PASSWORD` (verify profiles), never prints them and clears them afterwards.
+  builds them from `AUTHN_PASSWORD` / `FINANCE_PASSWORD` in the profile's gitignored env file
+  (`local-verify`, `verify-clean`, `ws-a`, `ws-e`), never prints them and clears them afterwards.
 - **Ledger fixtures:** positive ledger-invariant tests run as the schema owner with operation keys
   in the reserved `e2e_fixture.` namespace (`test/ledger-authorization-fixture.ts`); the drift
   check accepts such catalogue rows only on a database carrying the admin-set

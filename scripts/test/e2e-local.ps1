@@ -1,32 +1,38 @@
 <#
-  INC-DB-001B — run the guarded E2E lane against an approved LOCAL disposable data plane only.
-  Never targets 5432/5433/6379/6380.
+  INC-DB-001B - run the guarded E2E lane against an approved LOCAL disposable data plane only.
+  Never targets the protected ports PostgreSQL 5432/5433/5434 or Redis 6379/6380/6381.
 
-  Profiles (explicit; each has fixed targets — there is no host/port/database override):
-    local-isolated (default)  Compose project telvyn-ledger-dev:
-                              PostgreSQL 127.0.0.1:5434 / telvyn_ledger_e2e, Redis 127.0.0.1:6381 db 0.
-                              Credentials: gitignored .env.ledger-dev.roles.
-    local-verify              Compose project telvyn-inc-db-001b-verify (docker-compose.local-verify.yml):
-                              PostgreSQL 127.0.0.1:5435 / telvyn_safety_verify, Redis 127.0.0.1:6382 db 0.
-                              Credentials + test-only app secrets: gitignored .env.inc-db-001b-verify.
-    verify-clean              Compose project telvyn-verify-clean (docker-compose.verify-clean.yml), migrated
-                              from an empty database (Phase 13-2B S5):
-                              PostgreSQL 127.0.0.1:5436 / telvyn_clean_verify, Redis 127.0.0.1:6383 db 0.
-                              Credentials + test-only app secrets: gitignored .env.verify-clean.
+  Profiles (explicit and mandatory; each has fixed targets - there is no host/port/database override):
+    local-verify   Compose project telvyn-inc-db-001b-verify (docker-compose.local-verify.yml):
+                   PostgreSQL 127.0.0.1:5435 / telvyn_safety_verify, Redis 127.0.0.1:6382 db 0.
+                   Credentials + test-only app secrets: gitignored .env.inc-db-001b-verify.
+    verify-clean   Compose project telvyn-verify-clean (docker-compose.verify-clean.yml), migrated
+                   from an empty database (Phase 13-2B S5):
+                   PostgreSQL 127.0.0.1:5436 / telvyn_clean_verify, Redis 127.0.0.1:6383 db 0.
+                   Credentials + test-only app secrets: gitignored .env.verify-clean.
+    ws-a           Launch workstream A (docker-compose.ws-a.yml, Compose project telvyn-ws-a):
+                   PostgreSQL 127.0.0.1:5437 / telvyn_ws_a, Redis 127.0.0.1:6384 db 0.
+                   Credentials + test-only app secrets: gitignored .env.ws-a.
+    ws-e           Launch workstream E (docker-compose.ws-e.yml, Compose project telvyn-ws-e):
+                   PostgreSQL 127.0.0.1:5438 / telvyn_ws_e, Redis 127.0.0.1:6385 db 0.
+                   Credentials + test-only app secrets: gitignored .env.ws-e.
+  The former local-isolated profile (telvyn-ledger-dev, 5434/6381) is RETIRED: those
+  targets are protected and the guard refuses them in every profile.
 
   Credentials are read from the profile's gitignored file and never printed. The wrapper
-  sets TELVYN_E2E_PROFILE and the three target URLs, then runs
+  sets TELVYN_E2E_PROFILE and the target URLs, then runs
   `pnpm --filter @telvyn/api test:e2e`. The two-stage guard (Gate A pre-connection,
   Gate B post-connection identity, exclusive run lease) still decides; this wrapper is
-  a convenience. Its exit code is the lane's exit code.
+  a convenience. Its exit code is the lane's exit code. A full lane is a heavy job:
+  run it through scripts/launch/heavy-job.ps1 (docs/LAUNCH_CONTROL.md).
 
   Usage (from the repository root):
-    powershell -File scripts/test/e2e-local.ps1 [-Profile local-verify] -Mark   # (re)apply Redis + DB instance markers
-    powershell -File scripts/test/e2e-local.ps1 [-Profile local-verify]         # full guarded E2E lane
-    powershell -File scripts/test/e2e-local.ps1 [-Profile local-verify] -Files test/auth.e2e.test.ts,test/authz.e2e.test.ts
+    powershell -File scripts/test/e2e-local.ps1 -Profile ws-a -Mark    # (re)apply Redis + DB instance markers
+    powershell -File scripts/test/e2e-local.ps1 -Profile ws-a          # full guarded E2E lane
+    powershell -File scripts/test/e2e-local.ps1 -Profile ws-a -Files test/auth.e2e.test.ts,test/authz.e2e.test.ts
 #>
 param(
-  [ValidateSet('local-isolated', 'local-verify', 'verify-clean')][string]$Profile = 'local-isolated',
+  [Parameter(Mandatory = $true)][ValidateSet('local-verify', 'verify-clean', 'ws-a', 'ws-e')][string]$Profile,
   [switch]$Mark,
   [string[]]$Files = @()
 )
@@ -41,50 +47,47 @@ function Read-KeyValueFile([string]$path) {
   return $kv
 }
 
-if ($Profile -eq 'local-isolated') {
-  $kv = Read-KeyValueFile '.env.ledger-dev.roles'
-  $app = $kv.APP_DATABASE_URL -replace '/telvyn_ledger_dev', '/telvyn_ledger_e2e'
-  $fix = $kv.MIGRATOR_DATABASE_URL -replace '/telvyn_ledger_dev', '/telvyn_ledger_e2e'
-  $pattern = '@127\.0\.0\.1:5434/telvyn_ledger_e2e(\?|$)'
-  $redisUrl = 'redis://127.0.0.1:6381/0'
-  $container = 'telvyn-ledger-dev-pg'; $admin = 'telvyn_ledger_admin'
-  $dbName = 'telvyn_ledger_e2e'; $marker = 'telvyn-e2e/local-isolated'
-  # Phase 13-3A (ADR-0023 TB-R1): the trust identities are required; fail closed
-  # until this environment has been given them.
-  if (-not $kv.AUTHN_DATABASE_URL -or -not $kv.FINANCE_DATABASE_URL) {
-    throw "ABORT: .env.ledger-dev.roles has no AUTHN_DATABASE_URL / FINANCE_DATABASE_URL (Phase 13-3A trust identities); run scripts/db/trust-roles-bootstrap.sql and add them first"
-  }
-  $authn = $kv.AUTHN_DATABASE_URL -replace '/telvyn_ledger_dev', '/telvyn_ledger_e2e'
-  $finance = $kv.FINANCE_DATABASE_URL -replace '/telvyn_ledger_dev', '/telvyn_ledger_e2e'
-} else {
-  # Two disposable verification environments with fixed, non-overridable targets.
-  if ($Profile -eq 'local-verify') {
+# Disposable environments with fixed, non-overridable targets.
+switch ($Profile) {
+  'local-verify' {
     $envFile = '.env.inc-db-001b-verify'; $port = 5435; $dbName = 'telvyn_safety_verify'
     $redisUrl = 'redis://127.0.0.1:6382/0'; $container = 'telvyn-inc-db-001b-verify-pg'
     $marker = 'telvyn-inc-db-001b-local-verify'
-  } else {
+  }
+  'verify-clean' {
     $envFile = '.env.verify-clean'; $port = 5436; $dbName = 'telvyn_clean_verify'
     $redisUrl = 'redis://127.0.0.1:6383/0'; $container = 'telvyn-verify-clean-pg'
     $marker = 'telvyn-verify-clean'
   }
-  $admin = 'telvyn'
-  $kv = Read-KeyValueFile $envFile
-  # Phase 13-3A (ADR-0023 TB-R1): AUTHN_PASSWORD / FINANCE_PASSWORD are required -
-  # an environment without the trust identities fails closed here.
-  foreach ($k in 'MIGRATOR_PASSWORD', 'APP_PASSWORD', 'AUTHN_PASSWORD', 'FINANCE_PASSWORD') {
-    if ($kv[$k] -notmatch '^[0-9a-f]{32,}$') { throw "ABORT: $k in $envFile must be a hex secret of at least 32 characters" }
+  'ws-a' {
+    $envFile = '.env.ws-a'; $port = 5437; $dbName = 'telvyn_ws_a'
+    $redisUrl = 'redis://127.0.0.1:6384/0'; $container = 'telvyn-ws-a-pg'
+    $marker = 'telvyn-launch/ws-a'
   }
-  $app = "postgresql://telvyn_app:$($kv.APP_PASSWORD)@127.0.0.1:$port/$dbName"
-  $fix = "postgresql://telvyn_migrator:$($kv.MIGRATOR_PASSWORD)@127.0.0.1:$port/$dbName"
-  $authn = "postgresql://telvyn_authn:$($kv.AUTHN_PASSWORD)@127.0.0.1:$port/$dbName"
-  $finance = "postgresql://telvyn_finance:$($kv.FINANCE_PASSWORD)@127.0.0.1:$port/$dbName"
-  $pattern = "@127\.0\.0\.1:$port/$dbName`$"
-  # Test-only application secrets for the app under test (the worktree has no apps/api/.env;
-  # CI sets fixed test values at job level). Random per environment; never printed.
-  if ($kv.JWT_ACCESS_SECRET -notmatch '^[0-9a-f]{32,}$') { throw "ABORT: JWT_ACCESS_SECRET in $envFile must be a hex secret of at least 32 characters" }
-  if ($kv.APP_ENCRYPTION_KEY -notmatch '^[A-Za-z0-9+/]{43}=$') { throw "ABORT: APP_ENCRYPTION_KEY in $envFile must be 32 bytes base64" }
-  $env:JWT_ACCESS_SECRET = $kv.JWT_ACCESS_SECRET; $env:APP_ENCRYPTION_KEY = $kv.APP_ENCRYPTION_KEY; $env:COOKIE_SECURE = 'false'
+  'ws-e' {
+    $envFile = '.env.ws-e'; $port = 5438; $dbName = 'telvyn_ws_e'
+    $redisUrl = 'redis://127.0.0.1:6385/0'; $container = 'telvyn-ws-e-pg'
+    $marker = 'telvyn-launch/ws-e'
+  }
 }
+$admin = 'telvyn'
+$kv = Read-KeyValueFile $envFile
+# Phase 13-3A (ADR-0023 TB-R1): AUTHN_PASSWORD / FINANCE_PASSWORD are required -
+# an environment without the trust identities fails closed here.
+foreach ($k in 'MIGRATOR_PASSWORD', 'APP_PASSWORD', 'AUTHN_PASSWORD', 'FINANCE_PASSWORD') {
+  if ($kv[$k] -notmatch '^[0-9a-f]{32,}$') { throw "ABORT: $k in $envFile must be a hex secret of at least 32 characters" }
+}
+$app = "postgresql://telvyn_app:$($kv.APP_PASSWORD)@127.0.0.1:$port/$dbName"
+$fix = "postgresql://telvyn_migrator:$($kv.MIGRATOR_PASSWORD)@127.0.0.1:$port/$dbName"
+$authn = "postgresql://telvyn_authn:$($kv.AUTHN_PASSWORD)@127.0.0.1:$port/$dbName"
+$finance = "postgresql://telvyn_finance:$($kv.FINANCE_PASSWORD)@127.0.0.1:$port/$dbName"
+$pattern = "@127\.0\.0\.1:$port/$dbName`$"
+# Test-only application secrets for the app under test (worktrees have no apps/api/.env;
+# CI sets fixed test values at job level). Random per environment; never printed.
+if ($kv.JWT_ACCESS_SECRET -notmatch '^[0-9a-f]{32,}$') { throw "ABORT: JWT_ACCESS_SECRET in $envFile must be a hex secret of at least 32 characters" }
+if ($kv.APP_ENCRYPTION_KEY -notmatch '^[A-Za-z0-9+/]{43}=$') { throw "ABORT: APP_ENCRYPTION_KEY in $envFile must be 32 bytes base64" }
+$env:JWT_ACCESS_SECRET = $kv.JWT_ACCESS_SECRET; $env:APP_ENCRYPTION_KEY = $kv.APP_ENCRYPTION_KEY; $env:COOKIE_SECURE = 'false'
+
 foreach ($u in $app, $fix, $authn, $finance) {
   if ($u -notmatch $pattern) { throw "ABORT: derived URL is not the approved $Profile database target" }
 }
@@ -97,8 +100,8 @@ $env:REDIS_URL = $redisUrl
 $code = 1
 try {
   if ($Mark) {
-    # Gate A runs first (inside e2e:mark-redis) — no marker is written unless the
-    # explicit profile and all three target URLs pass the allowlist.
+    # Gate A runs first (inside e2e:mark-redis) - no marker is written unless the
+    # explicit profile and all target URLs pass the allowlist.
     npx --yes pnpm@9.12.0 --filter @telvyn/api e2e:mark-redis 2>&1
     $redisCode = $LASTEXITCODE
     "redis marker exit: $redisCode"
