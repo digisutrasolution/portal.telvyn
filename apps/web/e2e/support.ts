@@ -131,7 +131,8 @@ export async function newSignedInPage(browser: Browser, user: AcceptanceUser, pa
 
 /** The httpOnly refresh cookie as the browser holds it (read by the test runner). */
 export async function refreshCookie(context: BrowserContext): Promise<string | undefined> {
-  return (await context.cookies(manifest.apiUrl)).find((c) => c.name === "tv_refresh")?.value;
+  // No URL filter: the cookie's Path is /v1/auth, so cookies(<origin>) would not list it.
+  return (await context.cookies()).find((c) => c.name === "tv_refresh" && c.domain === "127.0.0.1")?.value;
 }
 
 /** API client signed in with body token transport (for API-level assertions only). */

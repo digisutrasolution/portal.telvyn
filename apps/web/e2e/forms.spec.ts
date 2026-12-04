@@ -24,8 +24,10 @@ test("sign-in and two-factor forms: labels, announced errors, recovery", async (
   await email.fill(user.email);
   await password.fill(`${user.password}-wrong`);
   await page.keyboard.press("Enter"); // submit by keyboard
-  const alert = page.getByRole("alert");
+  // The form's own error (Next.js also renders an empty role=alert route announcer).
+  const alert = page.locator("#login-error");
   await expect(alert).toBeVisible();
+  await expect(alert).toHaveAttribute("role", "alert");
   await expect(alert).not.toBeEmpty();
   await expect(signInHeading(page)).toBeVisible();
 
@@ -36,7 +38,7 @@ test("sign-in and two-factor forms: labels, announced errors, recovery", async (
   await expect(code).toHaveAttribute("autocomplete", "one-time-code");
   await code.fill(wrongTotp(user));
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("#login-error")).toBeVisible();
   await expect(code).toHaveAttribute("aria-invalid", "true");
   const describedBy = await code.getAttribute("aria-describedby");
   expect(describedBy).toBeTruthy();

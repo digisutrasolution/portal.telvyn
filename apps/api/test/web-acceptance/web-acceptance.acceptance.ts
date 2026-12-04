@@ -138,6 +138,12 @@ beforeAll(async () => {
   await user("lockout1", A, "CUSTOMER", CUSTOMER_KEYS); // wrong-password form test only
   const account = async (tenantId: string) => {
     const id = await fixtureBillingAccount(fix, tenantId, RUN_ID);
+    // PREPAID accounts read balances from their customer_funds ledger account (as in the
+    // financial-balances E2E fixture): opened by the owner function, platform context.
+    await fix.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe(`SELECT set_config('app.is_platform', 'on', true)`);
+      await tx.$queryRawUnsafe(`SELECT billing.ledger_account_open($1::uuid, $2::uuid, 'USD'::"Currency", 'customer_funds') AS id`, id, tenantId);
+    });
     const row = await fix.billingAccount.findUniqueOrThrow({ where: { id }, select: { id: true, label: true } });
     return { id: row.id, label: row.label };
   };

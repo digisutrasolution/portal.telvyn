@@ -20,9 +20,9 @@ test("platform: skip link, reconciliation tabs, theme menu and step-up dialog by
   const { context, page } = await newSignedInPage(browser, userFor("platform1"), "/reconciliation");
   await expect(page.getByRole("heading", { name: "Bank reconciliation" })).toBeVisible();
 
-  // Skip link is the first tab stop and moves focus to <main>.
-  await page.locator("body").click({ position: { x: 1, y: 1 } });
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // Skip link is the first tab stop of a fresh page load and moves focus to <main>.
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Bank reconciliation" })).toBeVisible();
   await page.keyboard.press("Tab");
   const skip = page.getByRole("link", { name: "Skip to main content" });
   await expect(skip).toBeFocused();
