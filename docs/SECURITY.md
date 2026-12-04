@@ -1448,8 +1448,10 @@ review, findings F-01..F-10), [`security/WS-E-STEP5-REMEDIATION.md`](security/WS
   urlencoded form posts). Bearer-authenticated routes are not CSRF-exposed.
 - **Client IP / proxies.** `TRUSTED_PROXY_CIDRS` (API env; default empty = trust nobody, `X-Forwarded-For`
   ignored; `/0` refused at boot). With proxies configured, `X-Forwarded-For` is walked right-to-left over trusted
-  hops only; IPv4-mapped IPv6 is normalised. Express `trust proxy` is not used. Per-environment values are a
-  deploy setting (ADR-0031, WS-F); nothing is activated.
+  hops only; IPv4-mapped IPv6 is normalised. Express `trust proxy` is not used. Networks wider than IPv4 /8 or
+  IPv6 /32 are refused; `NODE_ENV=production` refuses to boot unless the variable is set to a CIDR list or `none`.
+  Per-IP auth rate limits key IPv6 clients by their /64 (audit keeps the full address). Per-environment values
+  are a deploy setting (ADR-0031, WS-F, `docs/deploy/TRUSTED_PROXY.md`); nothing is activated.
 - **Dependencies.** `pnpm audit` 48 → 14 after an in-range remediation; the 14 remaining are dev/build/CLI-only
   except `zod` 3 (GHSA-mrhx-c7xc-m3w5, bounded by body limits; fix needs zod 4). SEC-DEP-001 remains open for
   those majors.

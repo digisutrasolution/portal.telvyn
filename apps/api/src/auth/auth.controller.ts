@@ -15,6 +15,7 @@ import {
 import type { Request, Response } from "express";
 import { loadEnv } from "@/config/env";
 import { requestContext } from "@/common/request-context";
+import { rateLimitIpKey } from "@/common/client-ip";
 import { ZodPipe } from "@/common/zod.pipe";
 import { AuthService } from "./auth.service";
 import { TokenService, type IssuedTokens } from "./token.service";
@@ -73,7 +74,7 @@ export class AuthController {
   @HttpCode(200)
   async login(@Body(new ZodPipe(LoginDto)) body: LoginInput, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const ctx = requestContext(req);
-    await this.rate.consume(RATE_RULES.loginIp, ctx.ipAddress ?? "unknown");
+    await this.rate.consume(RATE_RULES.loginIp, rateLimitIpKey(ctx.ipAddress));
     await this.rate.consume(RATE_RULES.loginEmail, body.email);
 
     const outcome = await this.auth.login(body.email, body.password, ctx);
@@ -88,7 +89,7 @@ export class AuthController {
   @HttpCode(200)
   async mfaVerify(@Body(new ZodPipe(MfaVerifyDto)) body: MfaVerifyInput, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const ctx = requestContext(req);
-    await this.rate.consume(RATE_RULES.mfaVerify, ctx.ipAddress ?? "unknown");
+    await this.rate.consume(RATE_RULES.mfaVerify, rateLimitIpKey(ctx.ipAddress));
     const tokens = await this.auth.completeMfaLogin(body.mfaToken, body.code, ctx);
     return this.deliverTokens(tokens, req, res);
   }
@@ -98,7 +99,7 @@ export class AuthController {
   @HttpCode(200)
   async refresh(@Body(new ZodPipe(RefreshDto)) body: RefreshInput, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const ctx = requestContext(req);
-    await this.rate.consume(RATE_RULES.refresh, ctx.ipAddress ?? "unknown");
+    await this.rate.consume(RATE_RULES.refresh, rateLimitIpKey(ctx.ipAddress));
     const presented = (req.cookies?.[REFRESH_COOKIE] as string | undefined) ?? body.refreshToken;
     if (!presented) throw new UnauthorizedException("Missing refresh token");
     const tokens = await this.tokens.rotate(presented, ctx);
@@ -161,7 +162,7 @@ export class AuthController {
   @HttpCode(202)
   async passwordResetRequest(@Body(new ZodPipe(PasswordResetRequestDto)) body: PasswordResetRequestInput, @Req() req: Request) {
     const ctx = requestContext(req);
-    await this.rate.consume(RATE_RULES.resetRequest, ctx.ipAddress ?? "unknown");
+    await this.rate.consume(RATE_RULES.resetRequest, rateLimitIpKey(ctx.ipAddress));
     await this.flows.requestPasswordReset(body.email, ctx);
     return { accepted: true };
   }
@@ -171,7 +172,7 @@ export class AuthController {
   @HttpCode(204)
   async passwordResetConfirm(@Body(new ZodPipe(PasswordResetConfirmDto)) body: PasswordResetConfirmInput, @Req() req: Request) {
     const ctx = requestContext(req);
-    await this.rate.consume(RATE_RULES.resetConfirm, ctx.ipAddress ?? "unknown");
+    await this.rate.consume(RATE_RULES.resetConfirm, rateLimitIpKey(ctx.ipAddress));
     await this.flows.confirmPasswordReset(body.token, body.newPassword, ctx);
   }
 
@@ -188,7 +189,7 @@ export class AuthController {
   @HttpCode(204)
   async emailVerificationConfirm(@Body(new ZodPipe(EmailVerifyConfirmDto)) body: EmailVerifyConfirmInput, @Req() req: Request) {
     const ctx = requestContext(req);
-    await this.rate.consume(RATE_RULES.emailVerify, ctx.ipAddress ?? "unknown");
+    await this.rate.consume(RATE_RULES.emailVerify, rateLimitIpKey(ctx.ipAddress));
     await this.flows.confirmEmailVerification(body.token, ctx);
   }
 

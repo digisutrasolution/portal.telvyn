@@ -19,9 +19,18 @@ import { BlockList, isIP } from "node:net";
  *  - A malformed hop from a trusted proxy stops the walk at the last trusted hop (fail safe:
  *    attributed to the proxy, never to attacker-chosen text). At most MAX_HOPS are examined.
  *  - Express's `trust proxy` / `req.ip` are deliberately not used.
+ *  - Breadth limits: a trusted network may not be wider than IPv4 /8 or IPv6 /32 (a proxy
+ *    tier is never that large; a wider entry is a configuration error). The literal `none`
+ *    (alone) means trust nobody and is how production states "directly exposed".
+ *  - Rate-limit keys (`rateLimitIpKey`): full address for IPv4, the /64 prefix for IPv6
+ *    (one subscriber controls a whole /64 and could otherwise rotate freely). Audit keeps
+ *    the full address.
  */
 
 const MAX_HOPS = 20;
+const MIN_PREFIX = { ipv4: 8, ipv6: 32 } as const;
+/** Explicit "trust nobody" value (required form in production when no proxy is in front). */
+export const TRUST_NONE_LITERAL = "none";
 const MAPPED_V4 = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i;
 
 export type TrustedProxies = {
@@ -47,7 +56,9 @@ export function normaliseIp(raw: string | undefined | null): string | null {
 export function parseTrustedProxies(value: string | undefined): TrustedProxies {
   const list = new BlockList();
   const cidrs: string[] = [];
-  for (const item of (value ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+  const items = (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (items.length === 1 && items[0] === TRUST_NONE_LITERAL) return Object.freeze({ cidrs: Object.freeze(cidrs), list });
+  for (const item of items) {
     const slash = item.lastIndexOf("/");
     const addrPart = slash === -1 ? item : item.slice(0, slash);
     const addr = normaliseIp(addrPart);
@@ -59,6 +70,9 @@ export function parseTrustedProxies(value: string | undefined): TrustedProxies {
     const prefix = Number(prefixText);
     if (prefix > max) throw new TrustedProxyConfigError(`TRUSTED_PROXY_CIDRS: "${item}" prefix exceeds /${max}`);
     if (prefix === 0) throw new TrustedProxyConfigError(`TRUSTED_PROXY_CIDRS: "${item}" would trust every address`);
+    if (prefix < MIN_PREFIX[family]) {
+      throw new TrustedProxyConfigError(`TRUSTED_PROXY_CIDRS: "${item}" is wider than /${MIN_PREFIX[family]} (too broad for a proxy network)`);
+    }
     list.addSubnet(addr, prefix, family);
     cidrs.push(`${addr}/${prefix}`);
   }
@@ -66,6 +80,32 @@ export function parseTrustedProxies(value: string | undefined): TrustedProxies {
 }
 
 export const TRUST_NONE: TrustedProxies = parseTrustedProxies("");
+
+/** Expand an IPv6 literal (already validated by isIP) into eight 16-bit groups. */
+function ipv6Groups(ip: string): number[] {
+  // Trailing embedded IPv4 (e.g. 64:ff9b::192.0.2.1) becomes two hex groups.
+  const text = ip.replace(/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/, (_m, a, b, c, d) =>
+    `${((Number(a) << 8) | Number(b)).toString(16)}:${((Number(c) << 8) | Number(d)).toString(16)}`,
+  );
+  const groups = (part: string) => (part === "" ? [] : part.split(":").map((g) => parseInt(g, 16)));
+  const gap = text.indexOf("::");
+  if (gap === -1) return groups(text);
+  const left = groups(text.slice(0, gap));
+  const right = groups(text.slice(gap + 2));
+  return [...left, ...new Array<number>(8 - left.length - right.length).fill(0), ...right];
+}
+
+/**
+ * Per-IP rate-limit key: IPv4 → the address; IPv6 → its /64 prefix (`2001:db8:1:2::/64`).
+ * Anything that is not an IP literal (or no address) shares the single "unknown" bucket.
+ */
+export function rateLimitIpKey(ip: string | null | undefined): string {
+  const addr = normaliseIp(ip);
+  if (addr === null) return "unknown";
+  if (isIP(addr) === 4) return addr;
+  const g = ipv6Groups(addr);
+  return `${g.slice(0, 4).map((n) => n.toString(16)).join(":")}::/64`;
+}
 
 function isTrusted(ip: string, trusted: TrustedProxies): boolean {
   if (trusted.cidrs.length === 0) return false;

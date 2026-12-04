@@ -110,6 +110,26 @@ Test matrix requested by the owner:
 - Deployment (WS-F / ADR-0031): set `TRUSTED_PROXY_CIDRS` to the exact load-balancer / edge egress networks of
   each environment; never to a CDN's whole public range unless the origin accepts traffic only from it.
 
+### C.1 Reconciliation with the WS-F contract (`docs/deploy/TRUSTED_PROXY.md`, WS-F branch)
+
+| WS-F proposal | WS-E decision | Implementation |
+|---|---|---|
+| Variable `TRUST_PROXY_CIDRS` | **Amended**: the name stays `TRUSTED_PROXY_CIDRS` (already implemented, tested and in the shared docs); WS-F renames in its deploy doc | — |
+| Unset/empty = trust nothing | Accepted (unchanged) | `parseTrustedProxies("")` |
+| Production requires the variable: CIDR list or literal `none`; absent → boot refusal naming it | **Accepted**; blank also refused in production (an empty `TRUSTED_PROXY_CIDRS=` line from an example file must not silently decide) | `assertTrustedProxiesDeclared()` in `parseApiEnv()`; `none` must be the only entry |
+| Refuse unparsable, `0.0.0.0/0`, `::/0`, IPv4 wider than /8, IPv6 wider than /32, `true`/keywords/hop counts | **Accepted** | `parseTrustedProxies()` (`MIN_PREFIX`); keywords and numbers fail the IP parse |
+| Express `trust proxy` = the list; `requestContext()` uses `req.ip` | **Amended (declined)**: keep the explicit resolver. Same right-to-left semantics as proxy-addr, but it folds `::ffff:` before matching, caps hops at 20, stops at a malformed hop, and keeps the trust decision in one tested function rather than global Express state. Compatible with the edge overwriting XFF with a single entry | `resolveClientIp()` |
+| Normalise `::ffff:`; cap at 45 chars | Accepted; the cap is implied: only an `isIP`-valid literal is ever returned | `normaliseIp()` |
+| Rate-limit key: IPv4 full, IPv6 /64 | **Accepted** at all six per-IP auth rate limits (login, MFA verify, refresh, reset request/confirm, email verify); audit keeps the full address | `rateLimitIpKey()` in `auth.controller.ts` |
+
+Tests added (EXECUTED unit, `client-ip.test.ts` 21 → 29): /8 and /32 bounds (refused below, accepted at the bound);
+`none` alone vs mixed/keywords (`NONE`, `true`, `*`, `1`); production without the variable / blank → `ConfigError`
+naming it, `none` or a list → accepted, non-production unaffected, `parseApiEnv` enforces it; `::/0` and `none`
+through the env schema; `rateLimitIpKey` (IPv4, mapped, IPv6 spellings, embedded IPv4, unknown); an IPv6 client
+rotating interface ids within one /64 → one bucket, throttled at limit+1, audit still records each full address;
+two /64s → two buckets. Mutation checks: removing the /8–/32 bound → 1 failure; removing the production check →
+1 failure. F-07 closes only after the WS-F staging check (spoofed XFF from outside does not change the recorded IP).
+
 ## Verification summary (real counts)
 
 | Check | Result | Label |
@@ -118,7 +138,7 @@ Test matrix requested by the owner:
 | `pnpm audit` before → after | 48 (5 C / 20 H / 21 M / 2 L) → **14** (2 C / 5 H / 7 M / 0 L) | EXECUTED |
 | OSV-Scanner 2.7.1 (lockfile) before → after | 48 vulns / 20 packages → **14 / 8** (agrees) | EXECUTED |
 | API typecheck / lint (all of `apps/api`) | clean / clean | EXECUTED |
-| API unit lane | **1,040 passed / 0 failed / 0 skipped** (76 files; baseline 976 + 64 new) | EXECUTED |
+| API unit lane | **1,048 passed / 0 failed / 0 skipped** (76 files; baseline 976 + 72 new; 1,040 before the WS-F reconciliation) | EXECUTED |
 | Web typecheck / lint / unit (after the `next` upgrade) | clean / clean / **284 passed / 0 failed** | EXECUTED |
 | `next build` (Next.js 15.5.29) via `heavy-job.ps1` (kind `build`, estimate 1,500 MB) | compiled, 20/20 static pages, exit 0 — lock 13:20:57Z → 13:22:02Z | EXECUTED |
 | Mutation checks | without `@Public` on the heartbeat → 3 route-coverage failures; without the resolver wiring → 3 client-ip failures | EXECUTED |

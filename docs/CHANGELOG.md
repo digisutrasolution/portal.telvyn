@@ -17,9 +17,11 @@ Format: Keep a Changelog; SemVer once releases begin.
   refuses any route with neither a marker nor a guard; a route-coverage invariant test classifies all 210 handlers
   into seven access classes. *CSRF (F-02):* `/v1/auth` refuses foreign `Origin`, `Sec-Fetch-Site: cross-site` and
   non-JSON bodies (login CSRF via form posts). *Client IP (F-07):* `TRUSTED_PROXY_CIDRS` (default: trust nobody)
-  with a right-to-left `X-Forwarded-For` resolver for rate limits and audit; IPv4-mapped IPv6 normalised.
+  with a right-to-left `X-Forwarded-For` resolver for rate limits and audit; IPv4-mapped IPv6 normalised;
+  networks wider than /8 (IPv4) or /32 (IPv6) refused; production must set it (CIDR list or `none`); IPv6 per-IP
+  rate limits keyed by /64.
   *QA:* S6-D1 ECONNRESET harness fix. *Design:* ADR-0030 RLS (Proposed). Evidence:
-  `docs/security/WS-E-*.md`. API unit 1,040 passed, web unit 284 passed, `next build` passed; E2E not run
+  `docs/security/WS-E-*.md`. API unit 1,048 passed, web unit 284 passed, `next build` passed; E2E not run
   (held until C0 is merged).
 
 ### Added
