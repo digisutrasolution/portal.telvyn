@@ -13,6 +13,9 @@ const standalone = process.env.NEXT_OUTPUT === "standalone";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // WS-E F-03 interim: the console uses no next/image, so the /_next/image optimizer endpoint is
+  // disabled outright (removes that request surface; no rendering change).
+  images: { unoptimized: true },
   ...(standalone
     ? { output: "standalone" as const, outputFileTracingRoot: path.resolve(process.cwd(), "../..") }
     : {}),

@@ -69,7 +69,8 @@ WORKDIR /app
 # optimisation, no ISR); run with a read-only root filesystem and a tmpfs /tmp.
 COPY --from=build /repo/apps/web/.next/standalone ./
 COPY --from=build /repo/apps/web/.next/static ./apps/web/.next/static
-USER node
+# Numeric UID:GID of the image's unprivileged `node` user.
+USER 1000:1000
 EXPOSE 3211
 STOPSIGNAL SIGTERM
 # The console has no dedicated health route; any non-5xx answer from the server (the root

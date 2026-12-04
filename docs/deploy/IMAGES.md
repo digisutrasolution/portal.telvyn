@@ -24,7 +24,7 @@ target and overrides the command, so it is unchanged).
   2026-12-04). Bump version and digest together; rebuild at least monthly for Debian security updates.
 - **Multi-stage:** dependency install and `prisma generate` happen in build stages; the pnpm store is a
   BuildKit cache mount, never an image layer.
-- **Non-root:** `USER node` (uid 1000); application files are root-owned and not writable by the
+- **Non-root:** `USER 1000:1000` (numeric UID/GID of the image's `node` user); application files are root-owned and not writable by the
   runtime user. Run with a read-only root filesystem, `tmpfs /tmp`, `cap_drop: ALL`,
   `no-new-privileges` (as in `docker-compose.isolation.yml`).
 - **No secrets baked in:** `.dockerignore` (API) and `apps/web/Dockerfile.dockerignore` (web) exclude
@@ -89,7 +89,7 @@ powershell -File scripts/deploy/sbom.ps1 -OutDir .\sbom-out -Image telvyn-api:lo
 | Output | Content |
 |---|---|
 | `source-runtime.cdx.json` | lockfile, production dependencies |
-| `source-all.cdx.json` | lockfile incl. devDependencies — **what the API image ships today** |
+| `source-all.cdx.json` | lockfile incl. devDependencies (build-time tree; the API image no longer ships devDependencies) |
 | `image-<ref>.cdx.json` | OS packages + `node_modules` inside a locally built image (no implicit pull) |
 | `SHA256SUMS.txt` | hashes of the files written |
 
@@ -101,10 +101,14 @@ components, `source-all` 731 components; files and hashes in
 `D:\Claude Dev\portal.telvyn-launch\evidence\ws-f\20261204-sbom\`. Image SBOMs: NOT RUN (no image could
 be built — see §6).
 
-**IMG-PRUNE-001 (open):** the API runtime ships devDependencies (vitest, typescript, prisma CLI, …)
-because `@swc-node/register` transpiles at run time and resolves the `@/` alias. Removing them needs
-ahead-of-time compilation with alias rewriting (a build change with its own verification), after
-which the image can be built from `pnpm deploy --prod`.
+**IMG-PRUNE-001 (closed in this branch, pending image verification):** the API image no longer
+transpiles at run time. `scripts/deploy/compile-api.cjs` compiles `src` → `dist` with
+`@swc-node/register`'s own option derivation; the runtime tree comes from
+`pnpm install --frozen-lockfile --prod` (same lockfile; `pnpm deploy` is not used because pnpm 9
+does not honour the workspace lockfile there). The build fails closed if a devDependency, a missing
+Prisma engine or a source map appears in the runtime tree. Parity: EXECUTED 2026-12-04 — all 185
+compiled files are **byte-identical** to what the `@swc-node/register` hook emits at run time
+(scratch parity script comparing `compile()` output with `dist/`), so tested behaviour is unchanged.
 
 ## 4. CI job proposal (NOT applied — `.github/workflows/ci.yml` needs a controller lease)
 

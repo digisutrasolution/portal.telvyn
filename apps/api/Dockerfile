@@ -1,29 +1,29 @@
 # syntax=docker/dockerfile:1.7
 #
 # Telvyn control-plane image (TB-RR-1, ADR-0025; hardened by WS-F, ADR-0031 Proposed).
-# ONE code base, ONE dependency tree, THREE process targets (identical layers, different
-# default command and healthcheck):
-#   target api      node -r @swc-node/register src/main.ts          (telvyn_app)      :3311
-#   target authn    node -r @swc-node/register src/authn/main.ts    (telvyn_authn)    :3312
-#   target finance  node -r @swc-node/register src/finance/main.ts  (telvyn_finance)  :3313
-# The default target (no --target) is `api`, so docker-compose.isolation.yml keeps working
-# unchanged (it overrides the command per service).
+# ONE code base, ONE production dependency tree, THREE process targets (identical layers,
+# different default command and healthcheck):
+#   target api      node dist/main.js          (telvyn_app)      :3311
+#   target authn    node dist/authn/main.js    (telvyn_authn)    :3312
+#   target finance  node dist/finance/main.js  (telvyn_finance)  :3313
+# The default target (no --target) is `api`; docker-compose.isolation.yml builds it and sets
+# the command per service.
 #
 # The image contains NO secret. Every secret is injected at run time as a file
-# (`<NAME>_FILE=/run/secrets/...`), and each process refuses to start when a secret of
-# another process is present (src/config/service-secrets.ts). Nothing here reads, copies or
-# defaults a credential; .dockerignore excludes .env*, .secrets/ and .git/.
+# (`<NAME>_FILE=/run/secrets/...`), and each process refuses to start when a secret is missing
+# or a secret of another process is present (src/config/service-secrets.ts). Nothing here reads,
+# copies or defaults a credential; .dockerignore excludes .env*, .secrets/ and .git/.
+# Migrations are NEVER run by these images: no prisma CLI, no migrations, no seed are shipped.
 #
-# Build context = repository root (see docs/deploy/IMAGES.md for the full command set):
+# Build context = repository root (docs/deploy/IMAGES.md):
 #   docker build -f apps/api/Dockerfile --target api     -t telvyn-api:<sha>     .
 #   docker build -f apps/api/Dockerfile --target authn   -t telvyn-authn:<sha>   .
 #   docker build -f apps/api/Dockerfile --target finance -t telvyn-finance:<sha> .
 #
-# Runtime transpilation (@swc-node/register) matches the existing `start` scripts: the `@/`
-# path alias is resolved by the register hook, not by tsc. Consequently the runtime keeps the
-# full workspace dependency tree (including devDependencies such as @swc-node/register).
-# Pruning devDependencies requires ahead-of-time compilation with alias rewriting — a build
-# change tracked as IMG-PRUNE-001 (docs/deploy/IMAGES.md), not done here.
+# Compilation (IMG-PRUNE-001): scripts/deploy/compile-api.cjs compiles src → dist ahead of time
+# with @swc-node/register's OWN tsconfig→swc conversion, i.e. the same code the register hook
+# produces in every test lane, minus source maps; it fails closed on unresolved `@/` aliases and
+# on imports outside production dependencies. The runtime has no TypeScript, swc, tsx or prisma CLI.
 #
 # Base image: pinned by version AND multi-arch index digest (resolved 2026-12-04 with
 # `docker buildx imagetools inspect node:22.23.5-bookworm-slim`). Bump both together.
@@ -38,26 +38,51 @@ ARG PNPM_VERSION=9.12.0
 # 2026-12-04). Debian package versions follow the pinned base snapshot plus bookworm security
 # updates at build time; the image SBOM records the exact versions.
 FROM ${NODE_IMAGE} AS os-base
-RUN apt-get update  && apt-get install -y --no-install-recommends openssl ca-certificates  && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------------------------
-FROM os-base AS deps
+FROM os-base AS pnpm-base
 ARG PNPM_VERSION
-ENV PNPM_HOME=/pnpm \
-    CI=true
-WORKDIR /repo
+ENV PNPM_HOME=/pnpm     CI=true
 RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
+
+# ---------------------------------------------------------------------------------------------
+# Full (dev) dependency tree: compiler and prisma CLI for the build stage only.
+FROM pnpm-base AS deps
+WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/api/package.json apps/api/package.json
 COPY apps/web/package.json apps/web/package.json
 # The store lives in a BuildKit cache mount, never in an image layer.
-RUN --mount=type=cache,id=telvyn-pnpm-store,target=/pnpm/store \
-    pnpm install --frozen-lockfile --store-dir /pnpm/store --filter @telvyn/api...
+RUN --mount=type=cache,id=telvyn-pnpm-store,target=/pnpm/store     pnpm install --frozen-lockfile --store-dir /pnpm/store --filter @telvyn/api...
+
+# ---------------------------------------------------------------------------------------------
+# Production-only dependency tree, from the SAME frozen lockfile (no devDependencies).
+# (`pnpm deploy` is not used: in pnpm 9 it does not honour the workspace lockfile.)
+FROM pnpm-base AS prod-deps
+WORKDIR /prod
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/web/package.json apps/web/package.json
+RUN --mount=type=cache,id=telvyn-pnpm-store,target=/pnpm/store     pnpm install --frozen-lockfile --prod --store-dir /pnpm/store --filter @telvyn/api...  && rm -rf apps/web
 
 # ---------------------------------------------------------------------------------------------
 FROM deps AS build
-COPY apps/api/prisma apps/api/prisma
-RUN pnpm --filter @telvyn/api exec prisma generate
+COPY apps/api/tsconfig.json apps/api/tsconfig.json
+COPY apps/api/prisma/schema.prisma apps/api/prisma/schema.prisma
+COPY apps/api/src apps/api/src
+COPY scripts/deploy/compile-api.cjs scripts/deploy/compile-api.cjs
+# 1. Ahead-of-time compile (fails closed; see header).
+RUN node scripts/deploy/compile-api.cjs
+COPY --from=prod-deps /prod /prod
+# 2. Generate the Prisma client INTO the production tree (the prisma CLI runs here only; it is a
+#    devDependency and is not shipped). Prisma resolves @prisma/client from the schema's
+#    directory, so the client and the debian-openssl-3.0.x query engine land in /prod.
+RUN cp apps/api/prisma/schema.prisma /prod/apps/api/schema.prisma  && pnpm --filter @telvyn/api exec prisma generate --schema /prod/apps/api/schema.prisma  && rm /prod/apps/api/schema.prisma  && cp -a apps/api/dist /prod/apps/api/dist
+# 3. Fail closed on the assembled runtime tree.
+RUN set -e; cd /prod;     test -f apps/api/dist/main.js; test -f apps/api/dist/authn/main.js; test -f apps/api/dist/finance/main.js;     if ls node_modules/.pnpm | grep -qE '^(@swc|@swc-node|typescript@|prisma@|vitest@|tsx@|@vitest|supertest@)'; then       echo "DEV_DEPENDENCY_IN_RUNTIME_TREE" >&2; ls node_modules/.pnpm | grep -E '^(@swc|typescript@|prisma@|vitest@|tsx@|@vitest|supertest@)' >&2; exit 1; fi;     find node_modules/.pnpm -path '*/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node' | grep -q .       || { echo "PRISMA_ENGINE_MISSING_IN_RUNTIME_TREE" >&2; exit 1; };     if find . -name '*.map' -path './apps/*' | grep -q .; then echo "SOURCE_MAP_IN_DIST" >&2; exit 1; fi
 
 # ---------------------------------------------------------------------------------------------
 FROM os-base AS runtime
@@ -73,14 +98,13 @@ ENV NODE_ENV=production
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
            /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
-WORKDIR /repo
-# Code and dependencies stay owned by root (read-only to the runtime user even without a
-# read-only root filesystem); the process runs as the unprivileged `node` user (uid 1000).
-COPY --from=build /repo /repo
-COPY apps/api/tsconfig.json apps/api/tsconfig.json
-COPY apps/api/src apps/api/src
-WORKDIR /repo/apps/api
-USER node
+WORKDIR /app
+# Root-owned and not writable by the runtime user; the processes write nothing to the image
+# filesystem, so run with a read-only root filesystem and a tmpfs /tmp.
+COPY --from=build /prod /app
+# Numeric UID:GID of the image's unprivileged `node` user (orchestrators can verify non-root).
+USER 1000:1000
+WORKDIR /app/apps/api
 # PID 1 is node; Nest shutdown hooks (enableShutdownHooks) handle SIGTERM and close the HTTP
 # server and the Prisma pool. Run with an init (`--init` / platform equivalent) to reap zombies.
 STOPSIGNAL SIGTERM
@@ -92,7 +116,7 @@ FROM runtime AS authn
 EXPOSE 3312
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=6 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.AUTHN_PORT||3312)+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-CMD ["node", "-r", "@swc-node/register", "src/authn/main.ts"]
+CMD ["node", "dist/authn/main.js"]
 
 # ---------------------------------------------------------------------------------------------
 # finance: internal only (same bind-host rule as authn).
@@ -100,7 +124,7 @@ FROM runtime AS finance
 EXPOSE 3313
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=6 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.FINANCE_PORT||3313)+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-CMD ["node", "-r", "@swc-node/register", "src/finance/main.ts"]
+CMD ["node", "dist/finance/main.js"]
 
 # ---------------------------------------------------------------------------------------------
 # api (default target — keep LAST): the only process with a public HTTP surface.
@@ -108,4 +132,4 @@ FROM runtime AS api
 EXPOSE 3311
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.API_PORT||3311)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-CMD ["node", "-r", "@swc-node/register", "src/main.ts"]
+CMD ["node", "dist/main.js"]

@@ -10,7 +10,8 @@
   isolation), owner decision **D2** (SIP trunk through a TELVYN-operated edge), `docs/TELECOM.md`,
   `docs/DEVOPS.md`, `docs/DISASTER_RECOVERY.md`, `docs/MONITORING.md`. Companion designs (same WS-F
   unit of work): `docs/deploy/IMAGES.md`, `docs/deploy/STAGING_AND_RELEASE.md`,
-  `docs/deploy/MONITORING_ALERTING.md`, `docs/deploy/BACKUP_RECOVERY.md`.
+  `docs/deploy/MONITORING_ALERTING.md`, `docs/deploy/BACKUP_RECOVERY.md`,
+  `docs/deploy/TRUSTED_PROXY.md` (F-07 boundary), `docs/deploy/IMAGE_REVIEW.md`.
 
 Evidence labels used below: **SOURCE-INSPECTED** (read in this repository), **INFERRED** (engineering
 judgement, not measured), **UNKNOWN** (needs owner input or a vendor quote).
@@ -30,7 +31,10 @@ features do:
    - `pg_hba` (or equivalent) binding each runtime role to its service network (I10);
    - per-role `CONNECTION LIMIT` and a connection budget (OPS-POOL-001);
    - a shared store for the per-process jti cache and TOTP limiter before running more than one
-     replica of `authn` / `finance` (I11).
+     replica of `authn` / `finance` (I11);
+   - an exact **trusted-proxy boundary** for client addresses (WS-E finding F-07): exactly one trusted
+     hop (the edge proxy, by CIDR), the edge overwrites `X-Forwarded-For`, the API is reachable only
+     from the edge — `docs/deploy/TRUSTED_PROXY.md`. Every platform option must be able to satisfy it.
 2. **PostgreSQL 18** with a non-trivial role model (SOURCE-INSPECTED: `scripts/db/*.sql`,
    `DEVOPS.md`): bootstrap creates LOGIN roles (`telvyn_migrator`, `telvyn_app`, `telvyn_authn`,
    `telvyn_finance`) and NOLOGIN owners (`telvyn_ledger_fn`, `telvyn_fin_gov`); migrations need a

@@ -11,14 +11,19 @@
 | [`STAGING_AND_RELEASE.md`](STAGING_AND_RELEASE.md) | Staging definition, release gates R1–R9, forward-only migration policy, application rollback vs database recovery |
 | [`BACKUP_RECOVERY.md`](BACKUP_RECOVERY.md) | RPO/RTO proposal, PITR, ledger-safe recovery (side instance + forward-fix + reconciliation), restore drills |
 | [`MONITORING_ALERTING.md`](MONITORING_ALERTING.md) | Signals, SLO proposal, alert severities, instrumentation gaps |
+| [`TRUSTED_PROXY.md`](TRUSTED_PROXY.md) | F-07 deployment boundary: trusted hop, CIDRs, `X-Forwarded-For` overwrite, IPv6, multi-hop; config contract proposed to WS-E |
+| [`IMAGE_REVIEW.md`](IMAGE_REVIEW.md) | Controller Step 5 self-review of the images with evidence labels |
 
 ## Files changed by WS-F
 
 | File | Change | Behaviour impact |
 |---|---|---|
-| `apps/api/Dockerfile` | pinned base digest; `os-base` with openssl + CA certs; BuildKit pnpm cache; runtime package managers removed; OCI labels; `authn` / `finance` / `api` targets with healthchecks (`api` stays the default) | image only; application code unchanged; `docker-compose.isolation.yml` unchanged and compatible |
+| `apps/api/Dockerfile` | pinned base digest; `os-base` with openssl + CA certs; BuildKit pnpm cache; **ahead-of-time compiled `dist/` entrypoints; production-only dependency tree** (`--prod --frozen-lockfile`); runtime package managers removed; numeric `USER 1000:1000`; OCI labels; `authn` / `finance` / `api` targets with healthchecks (`api` stays the default) | image only; compiled output is byte-identical to the runtime register hook (185/185 files) |
+| `scripts/deploy/compile-api.cjs` | AOT compile with `@swc-node/register`'s own option derivation; fails closed on `@/` leftovers, absolute paths, source maps, non-production imports | build tooling |
+| `scripts/deploy/image-smoke.ps1` | disposable smoke test (UID, contents, fail-fast, healthchecks on an internal network with throwaway Postgres/Redis; no published port) | test tooling |
+| `docker-compose.isolation.yml` | commands → `node dist/…/main.js`; `user: "1000:1000"` | follows the image change |
 | `apps/web/Dockerfile`, `apps/web/Dockerfile.dockerignore` | new standalone console image | new artifact |
-| `apps/web/next.config.ts` | `output: "standalone"` + monorepo tracing root **only when `NEXT_OUTPUT=standalone`** | none when the variable is unset (dev, CI, current builds) |
+| `apps/web/next.config.ts` | `output: "standalone"` + monorepo tracing root **only when `NEXT_OUTPUT=standalone`**; `images: { unoptimized: true }` (WS-E F-03 interim — no `next/image` is used) | standalone: none when unset; image optimizer endpoint disabled (unused) |
 | `scripts/deploy/sbom.ps1` | CycloneDX SBOM generation (Trivy, offline, read-only) | tooling only |
 | `docs/ADR/0031-hosting-options.md`, `docs/deploy/*` | design | docs |
 | `docs/DISASTER_RECOVERY.md`, `docs/MONITORING.md` | one pointer line each to the detailed designs | docs |
