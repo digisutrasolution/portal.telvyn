@@ -1,6 +1,7 @@
 import type { KeyObject } from "node:crypto";
 import { z } from "zod";
 import { parseEd25519PrivateKey } from "@/common/internal/keys";
+import { parseTrustedProxies, TrustedProxyConfigError } from "@/common/client-ip";
 import { ConfigError, assertNoForeignSecrets, resolveSecrets, type EnvSource } from "./secrets";
 import { API_FOREIGN_SECRETS, API_SECRET_NAMES } from "./service-secrets";
 
@@ -33,6 +34,19 @@ export const ApiEnvSchema = z.object({
   // OPS-POOL-001: bounded pool for the telvyn_app client.
   DB_POOL_SIZE: PoolSize.default(10),
   DB_POOL_TIMEOUT_SECONDS: PoolTimeout.default(5),
+  // F-07: reverse-proxy networks whose X-Forwarded-For is honoured (comma-separated IPs/CIDRs).
+  // Empty (default) = trust nobody; X-Forwarded-For is then ignored. /0 is refused.
+  TRUSTED_PROXY_CIDRS: z
+    .string()
+    .default("")
+    .transform((v, ctx) => {
+      try {
+        return parseTrustedProxies(v);
+      } catch (e) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: e instanceof TrustedProxyConfigError ? e.message : "invalid TRUSTED_PROXY_CIDRS" });
+        return z.NEVER;
+      }
+    }),
 });
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;

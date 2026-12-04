@@ -7,6 +7,7 @@ import { RequestMethod } from "@nestjs/common";
 import { RouteParamtypes } from "@nestjs/common/enums/route-paramtypes.enum";
 import { ALL_PERMISSION_KEYS } from "./permission-catalog";
 import { ANY_MEMBER_KEY, PERMISSIONS_KEY } from "./authz.decorators";
+import { PUBLIC_ROUTE_KEY } from "@/common/public.decorator";
 import { PermissionGuard } from "./permission.guard";
 import { PlatformGuard } from "./platform.guard";
 import { TenantGuard } from "./tenant.guard";
@@ -97,6 +98,7 @@ type Route = {
   guards: string[];
   permissions: string[];
   anyMember: string | undefined;
+  publicReason: string | undefined;
   internalOperation: string | undefined;
   unvalidated: string[];
 };
@@ -139,6 +141,9 @@ function collectRoutes(): Route[] {
         const anyMember =
           (Reflect.getMetadata(ANY_MEMBER_KEY, fn) as string | undefined) ??
           (Reflect.getMetadata(ANY_MEMBER_KEY, cls) as string | undefined);
+        const publicReason =
+          (Reflect.getMetadata(PUBLIC_ROUTE_KEY, fn) as string | undefined) ??
+          (Reflect.getMetadata(PUBLIC_ROUTE_KEY, cls) as string | undefined);
         const internalOperation = Reflect.getMetadata("telvyn:internal-operation", fn) as string | undefined;
         const args = (Reflect.getMetadata(ROUTE_ARGS_METADATA, cls, name) ?? {}) as Record<
           string,
@@ -158,6 +163,7 @@ function collectRoutes(): Route[] {
           guards: [...classGuards, ...methodGuards],
           permissions,
           anyMember,
+          publicReason,
           internalOperation,
           unvalidated,
         });
@@ -218,7 +224,11 @@ type Classification = "public" | "internal" | "self-session" | "step-up" | "fina
 function classify(r: Route): Classification | string {
   const path = r.key.slice(r.key.indexOf(" ") + 1);
   const g = r.guards;
-  if (g.length === 0) return PUBLIC_ROUTES.has(r.key) ? "public" : "UNGUARDED route not in the public allowlist";
+  if (r.publicReason !== undefined && g.length > 0) return "@Public on a guarded route";
+  if (g.length === 0) {
+    if (r.publicReason === undefined) return "UNGUARDED route without an explicit @Public marker";
+    return PUBLIC_ROUTES.has(r.key) ? "public" : "@Public route not in the frozen public allowlist";
+  }
   if (g.includes(InternalCallerGuard.name)) {
     if (g.length !== 1) return "internal route mixes guards";
     return r.internalOperation ? "internal" : "internal route without @InternalOperation";
@@ -240,6 +250,47 @@ function classify(r: Route): Classification | string {
     return unknown.length ? `unknown permission key(s): ${unknown.join(", ")}` : "permissioned";
   }
   return r.anyMember ? "any-member" : "PermissionGuard route without @RequirePermissions / @AllowAnyMember";
+}
+
+/**
+ * The controller's seven access classes (Step 5 B). One primary class per route:
+ * - public: explicit @Public, no guard (frozen allowlist)
+ * - internal service: InternalCallerGuard (signed service-to-service assertion, ADR-0025)
+ * - authenticated-only: JwtAuthGuard only — the caller's own session/identity
+ * - tenant-scoped: JwtAuthGuard + TenantGuard (live membership) without a permission — own context / own step-up
+ * - permission-protected: + PermissionGuard with a catalog permission (tenant data, scoped client)
+ * - platform-only: + PlatformGuard (PLATFORM tenant only) + permission
+ * - financially governed: a governed billing.* key (ADR-0024: ACTIVE assignment + MFA) or a write
+ *   delegated to the finance service (governed permission, step-up, maker-checker)
+ */
+type AccessClass =
+  | "public"
+  | "internal service"
+  | "authenticated-only"
+  | "tenant-scoped"
+  | "permission-protected"
+  | "platform-only"
+  | "financially governed";
+
+function accessClass(r: Route): AccessClass {
+  switch (classify(r)) {
+    case "public":
+      return "public";
+    case "internal":
+      return "internal service";
+    case "self-session":
+      return "authenticated-only";
+    case "step-up":
+    case "any-member":
+      return "tenant-scoped";
+    case "finance-delegated":
+      return "financially governed";
+    case "permissioned":
+      if (r.permissions.some((p) => p.startsWith("billing."))) return "financially governed";
+      return r.guards.includes(PlatformGuard.name) ? "platform-only" : "permission-protected";
+    default:
+      throw new Error(`unclassified route ${r.key}`);
+  }
 }
 
 describe("route coverage (authn + deny-by-default authz + input validation)", () => {
@@ -289,6 +340,35 @@ describe("route coverage (authn + deny-by-default authz + input validation)", ()
 
   it("only the self-scoped bootstrap context opts out of a permission", () => {
     expect(routes.filter((r) => classify(r) === "any-member").map((r) => r.key)).toEqual(["GET /v1/me/context"]);
+  });
+
+  it("the non-importable app.module.ts health controller is explicitly @Public", () => {
+    // app.module.ts cannot be imported in the unit lane (AuthModule reads the env when decorated),
+    // so its private GET /healthz is checked at source level; ExplicitAccessGuard enforces it at runtime.
+    const src = readFileSync(join(__dirname, "..", "app.module.ts"), "utf8");
+    expect(src).toMatch(/@Get\("healthz"\)\s*@Public\("[^"]{10,}"\)\s*health\(\)/);
+  });
+
+  it("ExplicitAccessGuard is registered as a global APP_GUARD of the API process", () => {
+    const src = readFileSync(join(__dirname, "..", "auth", "auth.module.ts"), "utf8");
+    expect(src).toMatch(/\{\s*provide:\s*APP_GUARD,\s*useClass:\s*ExplicitAccessGuard\s*\}/);
+    expect(readFileSync(join(__dirname, "..", "app.module.ts"), "utf8")).toMatch(/AuthModule/);
+  });
+
+  it("every unguarded route is explicitly @Public, and only those", () => {
+    const unguarded = routes.filter((r) => r.guards.length === 0);
+    expect(unguarded.filter((r) => r.publicReason === undefined).map((r) => r.key)).toEqual([]);
+    expect(routes.filter((r) => r.publicReason !== undefined && r.guards.length > 0).map((r) => r.key)).toEqual([]);
+    expect(new Set(unguarded.map((r) => r.key))).toEqual(PUBLIC_ROUTES);
+  });
+
+  it("every route maps to exactly one of the seven access classes", () => {
+    const counts: Record<string, number> = {};
+    for (const r of routes) counts[accessClass(r)] = (counts[accessClass(r)] ?? 0) + 1;
+    expect(Object.values(counts).reduce((a, b) => a + b, 0)).toBe(routes.length);
+    // Financial keys are never reachable through a non-financial class.
+    const leaked = routes.filter((r) => r.permissions.some((p) => p.startsWith("billing.")) && accessClass(r) !== "financially governed");
+    expect(leaked.map((r) => r.key)).toEqual([]);
   });
 
   it("state-changing routes are never GET", () => {

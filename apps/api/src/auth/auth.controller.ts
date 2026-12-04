@@ -43,6 +43,8 @@ import {
   type MfaDisableInput,
 } from "./dto";
 
+import { Public } from "@/common/public.decorator";
+
 const REFRESH_COOKIE = "tv_refresh";
 
 /**
@@ -67,6 +69,7 @@ export class AuthController {
   // ---------- login / mfa / refresh / logout ----------
 
   @Post("login")
+  @Public("credential login; per-IP and per-account rate limits, progressive lockout, CSRF middleware")
   @HttpCode(200)
   async login(@Body(new ZodPipe(LoginDto)) body: LoginInput, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const ctx = requestContext(req);
@@ -81,6 +84,7 @@ export class AuthController {
   }
 
   @Post("mfa/verify")
+  @Public("completes login with a 5-minute MFA challenge token plus TOTP; rate-limited")
   @HttpCode(200)
   async mfaVerify(@Body(new ZodPipe(MfaVerifyDto)) body: MfaVerifyInput, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const ctx = requestContext(req);
@@ -90,6 +94,7 @@ export class AuthController {
   }
 
   @Post("refresh")
+  @Public("refresh-token rotation with reuse detection; httpOnly cookie or body token; rate-limited")
   @HttpCode(200)
   async refresh(@Body(new ZodPipe(RefreshDto)) body: RefreshInput, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const ctx = requestContext(req);
@@ -152,6 +157,7 @@ export class AuthController {
   // ---------- password reset / email verification ----------
 
   @Post("password-reset/request")
+  @Public("always 202 (no enumeration); rate-limited; sends a single-use token")
   @HttpCode(202)
   async passwordResetRequest(@Body(new ZodPipe(PasswordResetRequestDto)) body: PasswordResetRequestInput, @Req() req: Request) {
     const ctx = requestContext(req);
@@ -161,6 +167,7 @@ export class AuthController {
   }
 
   @Post("password-reset/confirm")
+  @Public("consumes a hashed single-use, time-limited reset token")
   @HttpCode(204)
   async passwordResetConfirm(@Body(new ZodPipe(PasswordResetConfirmDto)) body: PasswordResetConfirmInput, @Req() req: Request) {
     const ctx = requestContext(req);
@@ -177,6 +184,7 @@ export class AuthController {
   }
 
   @Post("email-verification/confirm")
+  @Public("consumes a hashed single-use, time-limited verification token")
   @HttpCode(204)
   async emailVerificationConfirm(@Body(new ZodPipe(EmailVerifyConfirmDto)) body: EmailVerifyConfirmInput, @Req() req: Request) {
     const ctx = requestContext(req);
