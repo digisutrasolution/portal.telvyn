@@ -21,8 +21,8 @@ Format: Keep a Changelog; SemVer once releases begin.
   networks wider than /8 (IPv4) or /32 (IPv6) refused; production must set it (CIDR list or `none`); IPv6 per-IP
   rate limits keyed by /64.
   *QA:* S6-D1 ECONNRESET harness fix. *Design:* ADR-0030 RLS (Proposed). Evidence:
-  `docs/security/WS-E-*.md`. API unit 1,048 passed, web unit 284 passed, `next build` passed; E2E not run
-  (held until C0 is merged).
+  `docs/security/WS-E-*.md`. API unit 1,072 passed (after merging C0), web unit 284 passed, `next build` passed;
+  E2E on profile `ws-e`: new `ws-e-security-baseline` suite (13), full regression 646 passed / 3 skipped.
 
 ### Added
 - 2026-12-04 — **Launch C0: parallel-workstream test environments and launch control

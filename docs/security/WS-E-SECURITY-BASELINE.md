@@ -85,7 +85,7 @@ Phase 1). **Fixed:** `CsrfOriginMiddleware` on every `AuthController` route refu
 (403), or whose body is not JSON (415 — form / multipart / text are exactly the preflight-free types).
 Non-browser clients (no `Origin`, no `Sec-Fetch-Site`) and the web app (same `WEB_ORIGIN`, JSON or no body)
 are unaffected. 9 unit tests (EXECUTED). E2E confirmation (a form POST to `/v1/auth/login` → 415; foreign
-`Origin` → 403; web-app flows green) is **NOT RUN** — Phase 2 on profile `ws-e`.
+`Origin` → 403; web-app flows green) — **EXECUTED** 2026-12-04 on profile `ws-e` (WS-E-STEP5-REMEDIATION.md §D).
 
 Interaction with WS-D (AUTH-REFRESH-001): the web client sends `POST /v1/auth/refresh` with no body and no
 `Content-Type`; under Express 5 `req.body` is then `undefined` and `ZodPipe(RefreshDto)` rejects it (consistent
@@ -106,7 +106,7 @@ anywhere today. ADR-0030 §3 specifies `NULLIF(…, '')`.
 drives supertest against `app.getHttpServer()` **without** `app.listen()`. supertest then opens and closes a
 listener per request; the S6-D1 cases fire 4–5 requests concurrently, and a closing listener can reset an
 in-flight connection. This is exactly the S8 flake fixed on 2026-11-30 (CHANGELOG) by listening once on an
-ephemeral loopback port. **Fixed** the same way in the S6-D1 file (typecheck + lint EXECUTED; E2E **NOT RUN**,
+ephemeral loopback port. **Fixed** the same way in the S6-D1 file (typecheck + lint EXECUTED; E2E **EXECUTED** 2026-12-04 (25/25 on `ws-e`),
 Phase 2). **Latent (F-06):** 13 more E2E files combine `Promise.all` with a non-listening server —
 `billing-account-foundation`, `billing-account-provisioning`, `chart-of-accounts-foundation`,
 `financial-audit-foundation`, `financial-authorization`, `financial-authz-foundation`,
@@ -123,7 +123,7 @@ Other notes: QA-LEASE-001 unchanged (not touched). Unit lane runs offline in ~80
 | ID | Sev | Title | Status |
 |---|---|---|---|
 | F-01 | medium | `PermissionGuard` allowed routes with no declared permission (fail-open) | **Fixed** + Step 5 B: explicit `@Public` markers and a global fail-closed `ExplicitAccessGuard`; seven-class route table (see `WS-E-STEP5-REMEDIATION.md`) |
-| F-02 | medium | Login CSRF / same-site forgery on cookie-bearing `/v1/auth` (urlencoded parser + simple requests) | **Fixed** in branch (unit-tested); E2E NOT RUN |
+| F-02 | medium | Login CSRF / same-site forgery on cookie-bearing `/v1/auth` (urlencoded parser + simple requests) | **Fixed** in branch (unit + E2E on `ws-e`) |
 | F-03 | high (potential) | `next` 15.5.24 image-optimizer RCE / bypass advisories; `/_next/image` enabled by default | **Remediated** (`603789b`): next 15.5.29, sharp 0.35.6; `next build` passed via heavy-job |
 | F-04 | low (latent) | `enable-rls.sql` GUC cast errors after reset; never applied | Open — superseded by ADR-0030 design |
 | F-05 | high | `body-parser` 2.3.0 compressed-body DoS on every JSON route (pre-auth) | **Remediated** (`603789b`): body-parser 2.4.0 under Nest's pinned express 5.2.1 (also multer 2.5.0, qs 6.17.1, proxy-addr 2.0.8) |
@@ -146,7 +146,7 @@ closed before any internet exposure.
 | API typecheck (`tsc --noEmit`, src + test) | clean | EXECUTED |
 | API lint (`eslint src/auth src/authz` + changed E2E file) | clean | EXECUTED |
 | Route-coverage mutation check | removing `@AllowAnyMember` → 2 failures | EXECUTED |
-| E2E (auth CSRF cases, S6-D1 fix, full regression) | — | NOT RUN (Phase 2, profile `ws-e`, via `heavy-job.ps1`) |
+| E2E (auth CSRF cases, S6-D1 fix, full regression) | focused 89/89; full 646 passed / 3 skipped | EXECUTED 2026-12-04 (Phase 2, `ws-e`, see STEP5 §D) |
 | Web typecheck / tests / build | no web change | NOT RUN |
 | Dependency remediation | lease not granted | NOT RUN |
 | Trivy / Semgrep / gitleaks | memory-constrained workstation; OSV covers SCA | NOT RUN |

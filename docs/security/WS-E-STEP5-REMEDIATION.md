@@ -138,9 +138,50 @@ two /64s → two buckets. Mutation checks: removing the /8–/32 bound → 1 fai
 | `pnpm audit` before → after | 48 (5 C / 20 H / 21 M / 2 L) → **14** (2 C / 5 H / 7 M / 0 L) | EXECUTED |
 | OSV-Scanner 2.7.1 (lockfile) before → after | 48 vulns / 20 packages → **14 / 8** (agrees) | EXECUTED |
 | API typecheck / lint (all of `apps/api`) | clean / clean | EXECUTED |
-| API unit lane | **1,048 passed / 0 failed / 0 skipped** (76 files; baseline 976 + 72 new; 1,040 before the WS-F reconciliation) | EXECUTED |
+| API unit lane | **1,048 passed / 0 failed / 0 skipped** (76 files; baseline 976 + 72 new; 1,040 before the WS-F reconciliation); after merging `main` 6e6a12e (C0): **1,072 passed** (C0 adds 24 guard unit tests) | EXECUTED |
 | Web typecheck / lint / unit (after the `next` upgrade) | clean / clean / **284 passed / 0 failed** | EXECUTED |
 | `next build` (Next.js 15.5.29) via `heavy-job.ps1` (kind `build`, estimate 1,500 MB) | compiled, 20/20 static pages, exit 0 — lock 13:20:57Z → 13:22:02Z | EXECUTED |
 | Mutation checks | without `@Public` on the heartbeat → 3 route-coverage failures; without the resolver wiring → 3 client-ip failures | EXECUTED |
-| E2E (auth flows, CSRF, cross-tenant, S6-D1, full regression) | — | **NOT RUN** — held by the controller until C0 is merged |
-| API process boot with the new global guard | — | NOT RUN (needs the data plane; covered by E2E later) |
+| E2E focused (7 files) on profile `ws-e` | **89 passed / 0 failed / 0 skipped** — see §D | EXECUTED |
+| E2E full regression on profile `ws-e` | **646 passed / 0 failed / 3 skipped** (48 files: 45 passed, 3 skipped) — see §D | EXECUTED |
+| API process boot with the new global guard | every E2E file boots the real app (`createApp()`) with `ExplicitAccessGuard` registered | EXECUTED (via E2E) |
+
+## D. Phase 2 — E2E on profile `ws-e` (2026-12-04, after C0)
+
+Integration: `main` 6e6a12e (C0, PR #51) **merged** into the branch as 9e30887 (not rebased: no history rewrite,
+no force-push). Only conflict `docs/PROJECT_STATE.md` (additive on both sides). Environment: `ws-env.ps1 -Workstream
+ws-e -Action up` + `checks` — drift 18/18 sections OK, privilege 5/5 OK, 47 migrations, DB marker
+`telvyn-launch/ws-e`. The first focused attempt was **refused by Gate B** (`MISSING_REDIS_MARKER`: the Redis
+marker did not survive the container restart; the DB marker did). Re-marked through the documented path
+(`e2e-local.ps1 -Profile ws-e -Mark`, Gate A first; `E2E_INSTANCE_MARKER_OK`); no guard was bypassed. Two earlier
+attempts started no tests (argument binding of `-Files` through `heavy-job.ps1`); they are not counted.
+
+New E2E file `apps/api/test/ws-e-security-baseline.e2e.test.ts` (13 tests, real api + Postgres + Redis):
+F-01 public `/healthz` 200; anonymous `/v1/auth/me`, `/v1/me/context`, `/v1/fraud/kill-switch/global` 401;
+authenticated-only route 200 and platform-permission route 403 for a user without the permission. F-02 form
+login 415; foreign `Origin` 403; `Sec-Fetch-Site: cross-site` 403; web origin + JSON 200; bodiless refresh not
+CSRF-refused. F-07 (rate-limit key in Redis **and** `LoginAttempt.ipAddress`): direct caller with spoofed XFF →
+`127.0.0.1` and bucket `127.0.0.1`; spoofed XFF from an untrusted peer with proxies configured → ignored;
+trusted proxy → forwarded client and its own bucket; client-forged prefix + multiple trusted hops → right-most
+untrusted client; IPv6 client → full address audited, bucket `2001:db8:1:2::/64` counted 2 across two interface
+ids; `::ffff:` mapped → folded to IPv4, one bucket counted 2. Harness: `LOOPBACK_KEYS` in `test/e2e-run.ts`
+gains `0:0:0:0::/64` (the /64 key of `::1`) so run-scoped rate-limit resets still cover IPv6 loopback.
+
+| Run (all via `heavy-job.ps1`, workstream ws-e) | Files | Tests | Log (evidence/heavy/ws-e) | Label |
+|---|---|---|---|---|
+| Focused: ws-e-security-baseline 13, auth 12, authz 15, role-escalation 10, security-headers 3, billing-account-lifecycle (S6-D1) 25, process-isolation 11 | 7 passed | **89 passed / 0 failed / 0 skipped** | `20261204T144915Z-stdout.log` (sha256 7dede66d4781379c…) | EXECUTED |
+| Full regression (free memory 2,529 MB ≥ 2,500 MB floor at start) | 45 passed / 3 skipped (48) | **646 passed / 0 failed / 3 skipped (649)** | `20261204T145044Z-stdout.log` (sha256 5af63734db78b623…) | EXECUTED |
+
+Skipped (unchanged from `main`): `telecom-engine-live`, `telecom-engine-apply-live` (live engines), `e2e-lease-drill`
+(local-verify only). 649 = main's 636 + 13 new. No lease loss, no ECONNRESET. stderr holds only the expected
+logs of fault-injection tests.
+
+Dependency scan (fresh, lockfile at 9e30887): `pnpm audit` **14** (2 critical / 5 high / 7 moderate) —
+tinypool 1.1.1 (GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr), zod 3.25.76 (GHSA-mrhx-c7xc-m3w5), effect 3.21.0
+(GHSA-7589-6fvf-x4pw), deepmerge-ts 7.1.5 (GHSA-ggr8-5vv4-36mx), postcss 8.4.31 (GHSA-6g55-p6wh-862q,
+GHSA-r28c-9q8g-f849, GHSA-qx2v-qp2m-jg93, GHSA-fxqj-rqcc-2cmp), minimatch 10.2.6 (GHSA-g3hv-75wg-m249,
+GHSA-c859-jr93-m5j4), vitest / @vitest/mocker 3.2.7 (GHSA-82fw-gwwq-j7x9, GHSA-qxg6-89mg-rqv8). OSV-Scanner 2.7.1:
+**13 unique advisories in the same 8 packages** (agrees; audit lists GHSA-82fw twice). Resolved: next 15.5.29,
+express 5.2.1, body-parser 2.4.0, qs 6.17.1, proxy-addr 2.0.8, multer 2.5.0, sharp 0.35.6, cross-spawn 7.1.2,
+vite 7.3.8, ws 8.23.1, brace-expansion 1.1.22 / 2.1.8 / 5.1.2, source-map-js 1.3.0. JSON outputs:
+`evidence/ws-e/pnpm-audit-9e30887.json`, `evidence/ws-e/osv-9e30887.json`.

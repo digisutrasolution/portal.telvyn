@@ -1460,5 +1460,6 @@ review, findings F-01..F-10), [`security/WS-E-STEP5-REMEDIATION.md`](security/WS
 - **RLS.** ADR-0030 (Proposed) designs data-layer tenant isolation without any unrestricted bypass role. The
   staged `apps/api/prisma/rls/enable-rls.sql` must **not** be applied: its `current_setting(...)::uuid` cast
   errors after a pooled session resets the GUC (F-04). SEC-RLS-001 stays open.
-- Not yet verified end-to-end: the CSRF, public-marker, trusted-proxy and S6-D1 changes have unit evidence only;
-  E2E is held until C0 is merged (profile `ws-e`).
+- Verified end-to-end on profile `ws-e` (2026-12-04): CSRF, explicit access policy, trusted-proxy rate-limit
+  bucket + audit IP, and S6-D1 (`ws-e-security-baseline.e2e.test.ts`; full regression 646 passed / 3 skipped).
+  F-07 still needs WS-F's staging check (spoofed XFF from outside does not change the recorded IP).

@@ -1457,8 +1457,9 @@ deployed; no migration (still 47).
   `/v1/auth` CSRF middleware; trusted-proxy client-IP resolver (`TRUSTED_PROXY_CIDRS`, default none; required in
   production; /8 and /32 breadth limits; IPv6 rate-limit key /64 — reconciled with WS-F's contract);
   S6-D1 ECONNRESET harness fix; ADR-0030 RLS **Proposed**.
-- Tests: API unit 1,048 passed / 0 failed; web unit 284 passed; typecheck + lint clean (api, web). E2E NOT RUN.
-- NEXT (owner/controller-gated): E2E on profile `ws-e` after C0 merges; RLS prototype (ADR-0030 §9.1).
+- Tests: API unit 1,072 passed / 0 failed (after merging C0 6e6a12e); web unit 284 passed; typecheck + lint clean.
+  E2E on profile `ws-e` (EXECUTED 2026-12-04): focused 89/89; full regression 646 passed / 3 skipped (649).
+- NEXT (owner/controller-gated): controller integration (WS-E first); RLS prototype (ADR-0030 §9.1).
 - OPEN: SEC-RLS-001, SEC-DEP-001 (zod 4 / vitest 4 / minimatch 11 majors), F-06 (13 E2E files share the
   ECONNRESET pattern), F-09 (carrier health-check under a read permission), per-environment
   `TRUSTED_PROXY_CIDRS` (WS-F).
