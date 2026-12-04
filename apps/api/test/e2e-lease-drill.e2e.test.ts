@@ -3,7 +3,7 @@ import "./e2e-guard"; // INC-DB-001B: two-stage target guard — must stay the F
  * INC-DB-001B-PRE2 (N2) — live run-lease drill. SKIPPED unless BOTH hold:
  *   - the verified profile is `local-verify` (the dedicated disposable environment), and
  *   - TELVYN_E2E_LEASE_DRILL is "loss" or "setup-fail".
- * It never runs in `local-isolated` or `ci-ephemeral`.
+ * It never runs in any other profile (verify-clean, ws-a, ws-e, ci-ephemeral).
  *
  *   loss        a long-running writer inserts run-prefixed Region rows (each stamped
  *               with the SERVER clock_timestamp()) and run-prefixed Redis keys
