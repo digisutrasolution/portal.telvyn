@@ -3,14 +3,9 @@
  * from. Each field is typed against the future API contract and is replaced
  * by the generated API client when its backing phase lands (contract-first
  * rule, ADR-0002). Values here are honest platform configuration, not mock
- * data: a single un-authenticated operator context on the platform tenant.
+ * data. The active tenant is NOT here: the shell reads it from the server-derived
+ * session context (GET /v1/me/context; SHELL-TENANT-001).
  */
-
-export interface TenantContext {
-  id: string;
-  name: string;
-  kind: "platform";
-}
 
 export interface RegionContext {
   id: string;
@@ -35,8 +30,6 @@ export interface TelemetryContext {
 export const SHELL_CONFIG = {
   product: "Telvyn",
   productSuffix: "DID Portal",
-  tenants: [{ id: "platform", name: "Telvyn Platform", kind: "platform" }] as TenantContext[],
-  activeTenantId: "platform",
   regions: [{ id: "us-east", label: "US-East", primary: true }] as RegionContext[],
   activeRegionId: "us-east",
   session: { user: null } as SessionContext,
