@@ -1,5 +1,8 @@
 # WS-E security baseline — Phase 1 report (launch Wave 1)
 
+> **Step 5 update (2026-12-04):** F-01, F-03, F-05 and F-07 were acted on — see
+> [`WS-E-STEP5-REMEDIATION.md`](WS-E-STEP5-REMEDIATION.md). Counts below are the Phase 1 baseline.
+
 - **Date:** 2026-12-04 · **Branch:** `feat/ws-e-security-baseline` (worktree `D:\Claude Dev\portal.telvyn-ws-e`)
 - **Baseline:** `main` `f32a378` (PR #50), 47 migrations. **No migration, schema, contract or lockfile change.**
 - **Scope:** Phase 1 only (no database). Nothing deployed. ADR-0030 is **Proposed**, not accepted.
@@ -119,13 +122,13 @@ Other notes: QA-LEASE-001 unchanged (not touched). Unit lane runs offline in ~80
 
 | ID | Sev | Title | Status |
 |---|---|---|---|
-| F-01 | medium | `PermissionGuard` allowed routes with no declared permission (fail-open) | **Fixed** in branch + unit tests + route-coverage invariant |
+| F-01 | medium | `PermissionGuard` allowed routes with no declared permission (fail-open) | **Fixed** + Step 5 B: explicit `@Public` markers and a global fail-closed `ExplicitAccessGuard`; seven-class route table (see `WS-E-STEP5-REMEDIATION.md`) |
 | F-02 | medium | Login CSRF / same-site forgery on cookie-bearing `/v1/auth` (urlencoded parser + simple requests) | **Fixed** in branch (unit-tested); E2E NOT RUN |
-| F-03 | high (potential) | `next` 15.5.24 image-optimizer RCE / bypass advisories; `/_next/image` enabled by default | Open — fix = next 15.5.29 under lockfile lease; interim option for WS-F: `images: { unoptimized: true }` (the app uses no `next/image`) |
+| F-03 | high (potential) | `next` 15.5.24 image-optimizer RCE / bypass advisories; `/_next/image` enabled by default | **Remediated** (`603789b`): next 15.5.29, sharp 0.35.6; `next build` passed via heavy-job |
 | F-04 | low (latent) | `enable-rls.sql` GUC cast errors after reset; never applied | Open — superseded by ADR-0030 design |
-| F-05 | high | `body-parser` 2.3.0 compressed-body DoS on every JSON route (pre-auth) | Open — express 5.3.0 / body-parser 2.4.0 under lease |
+| F-05 | high | `body-parser` 2.3.0 compressed-body DoS on every JSON route (pre-auth) | **Remediated** (`603789b`): body-parser 2.4.0 under Nest's pinned express 5.2.1 (also multer 2.5.0, qs 6.17.1, proxy-addr 2.0.8) |
 | F-06 | low | 13 E2E files share the S6-D1 ECONNRESET pattern | Open — harness helper proposed |
-| F-07 | medium (deploy) | Behind any reverse proxy every client shares the proxy's socket IP: per-IP login/refresh/reset rate limits collapse into one bucket (global lockout DoS, weaker brute-force limits) and audit IPs lose meaning. `trust proxy` must be set to the exact proxy hop(s) at deploy — and `proxy-addr` ≥ 2.0.8 then matters | Open — for WS-F / ADR-0031 |
+| F-07 | medium (deploy) — **implemented in Step 5 C** (`TRUSTED_PROXY_CIDRS`, default trust none; not activated) | Behind any reverse proxy every client shares the proxy's socket IP: per-IP login/refresh/reset rate limits collapse into one bucket (global lockout DoS, weaker brute-force limits) and audit IPs lose meaning. `trust proxy` must be set to the exact proxy hop(s) at deploy — and `proxy-addr` ≥ 2.0.8 then matters | **Code done** (Step 5 C, unit-tested); per-environment CIDRs are a WS-F / ADR-0031 deploy setting |
 | F-08 | info | zod 3 memory advisory has no 3.x fix; bounded by body limits | Track (zod 4 migration) |
 | F-09 | low | `POST /v1/telecom/carriers/:id/health-check` triggers an outbound probe under a read permission | Open — owner/product decision |
 | F-10 | info | dev/test-only criticals (tinypool, cross-spawn) not reachable; need vitest 4 / in-range eslint deps | Track / in-range part under lease |

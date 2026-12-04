@@ -5,6 +5,23 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Security
+- 2026-12-04 — **WS-E security baseline (launch Wave 1; branch `feat/ws-e-security-baseline`; not deployed).**
+  No migration, schema or OpenAPI change. *Dependencies (F-03/F-05):* in-range lockfile remediation — `next`
+  15.5.29, `sharp` 0.35.6, `@nestjs/*` 11.2.12 (`multer` 2.5.0), and under Nest's pinned `express` 5.2.1:
+  `body-parser` 2.4.0, `qs` 6.17.1, `proxy-addr` 2.0.8; dev/build `cross-spawn` 7.1.2, `vite` 7.3.8, `ws` 8.23.1,
+  `brace-expansion`, `source-map-js`. `pnpm audit` 48 → 14 (OSV agrees); the rest need major upgrades or are
+  pinned upstream (zod 4, vitest 4, minimatch 11, Prisma's `effect`/`deepmerge-ts`, Next's `postcss`).
+  *Access control (F-01):* `PermissionGuard` refuses routes without declared permissions unless
+  `@AllowAnyMember(reason)`; public routes need an explicit `@Public(reason)` and a global `ExplicitAccessGuard`
+  refuses any route with neither a marker nor a guard; a route-coverage invariant test classifies all 210 handlers
+  into seven access classes. *CSRF (F-02):* `/v1/auth` refuses foreign `Origin`, `Sec-Fetch-Site: cross-site` and
+  non-JSON bodies (login CSRF via form posts). *Client IP (F-07):* `TRUSTED_PROXY_CIDRS` (default: trust nobody)
+  with a right-to-left `X-Forwarded-For` resolver for rate limits and audit; IPv4-mapped IPv6 normalised.
+  *QA:* S6-D1 ECONNRESET harness fix. *Design:* ADR-0030 RLS (Proposed). Evidence:
+  `docs/security/WS-E-*.md`. API unit 1,040 passed, web unit 284 passed, `next build` passed; E2E not run
+  (held until C0 is merged).
+
 ### Added
 - 2026-12-03 — **Phase 13-3E acceptance closure (ADR-0028 A11; acceptance §4H).** Branch
   `feat/phase-13-3e-acceptance-closure`; no migration; not deployed. E2E `bank-reconciliation` C9 (27 tests):

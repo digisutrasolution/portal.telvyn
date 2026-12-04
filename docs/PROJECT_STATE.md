@@ -1436,3 +1436,17 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-12-02 | **Phase 13-3D — financial balances, history and statements IMPLEMENTED + VERIFIED** (ADR-0027 Accepted). Worktree `D:\Claude Dev\portal.telvyn-13-3d`, branch `feat/phase-13-3d-financial-statements` from `4eecc99`. Migrations 38 (policy + five read definers) and 39 (cursor resolution, platform transaction counts). Governed `billing.balance.read`; web Billing screens. Query plans at 1 / 2k / 20k transactions (acceptance §4F). PR #47 CI ids recorded. Full E2E 609 (606 / 3 skipped), unit 909, web 270, builds green. Security review: no critical / high / medium. Not deployed. |
 | 2026-12-03 | **Phase 13-3E — bank reconciliation and financial exception management IMPLEMENTED + VERIFIED** (ADR-0028 Accepted, FUND-RECON-001). Worktree `D:\Claude Dev\portal.telvyn-13-3e`, branch `feat/phase-13-3e-bank-reconciliation` from `34660f1`. Migrations 40–47 (tables, governed PLATFORM keys, definers; set-based import, SoD, readers without JIT, 2,000-row cap, by-id account read). PR #48 CI ids recorded (acceptance §4G). Full E2E 635 (632 / 3 skipped), unit 976, web 284, builds green, scratch 22 replay 47/47. Security review 0 critical / 0 high; medium SoD fixed; RECON-LOCK-001 / RATE / OWNER deferred. Browser OBSERVED; axe NOT RUN. Not deployed. |
 | 2026-12-03 | **Phase 13-3E acceptance closure** (ADR-0028 A11, acceptance §4H). Branch `feat/phase-13-3e-acceptance-closure` from `32094dd`; no migration. E2E C9 (DB-boundary SoD), JIT-scope drift rule with before / after plans, staffing minimum, responsive fixes, browser re-check, PR #49 CI ids (incl. post-merge flake). Full E2E 636 (633 / 3 skipped), unit 976, web 284. Evidence synthetic; not deployed. |
+
+## Launch Wave 1 — WS-E security baseline (2026-12-04)
+
+Branch `feat/ws-e-security-baseline` (worktree `portal.telvyn-ws-e`, base `main` `f32a378`); not merged, not
+deployed; no migration (still 47).
+- DONE (unit-verified): in-range dependency remediation (`pnpm audit` 48 → 14; `next build` passed); fail-closed
+  `PermissionGuard` + explicit `@Public` + global `ExplicitAccessGuard`; seven-class route table (210 handlers);
+  `/v1/auth` CSRF middleware; trusted-proxy client-IP resolver (`TRUSTED_PROXY_CIDRS`, default none);
+  S6-D1 ECONNRESET harness fix; ADR-0030 RLS **Proposed**.
+- Tests: API unit 1,040 passed / 0 failed; web unit 284 passed; typecheck + lint clean (api, web). E2E NOT RUN.
+- NEXT (owner/controller-gated): E2E on profile `ws-e` after C0 merges; RLS prototype (ADR-0030 §9.1).
+- OPEN: SEC-RLS-001, SEC-DEP-001 (zod 4 / vitest 4 / minimatch 11 majors), F-06 (13 E2E files share the
+  ECONNRESET pattern), F-09 (carrier health-check under a read permission), per-environment
+  `TRUSTED_PROXY_CIDRS` (WS-F).
