@@ -176,7 +176,8 @@ describe("defaultSessionLoader", () => {
 
     const result = await defaultSessionLoader(signal);
 
-    expect(refresh).toHaveBeenCalledWith(signal);
+    // The exchange is not bound to the caller's signal (see refreshOnce).
+    expect(refresh).toHaveBeenCalledWith();
     expect(setAccessToken).toHaveBeenCalledWith("new-tok");
     expect(api.get).toHaveBeenCalledWith("/v1/me/context", { signal });
     expect(result).toEqual(ctx());
@@ -210,6 +211,49 @@ describe("defaultSessionLoader", () => {
     await expect(defaultSessionLoader(new AbortController().signal)).rejects.toBeInstanceOf(
       UnauthenticatedError,
     );
+  });
+
+  it("shares one in-flight refresh between concurrent bootstraps (no token reuse on StrictMode double mount)", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(null);
+    let release!: (v: { accessToken: string; expiresIn: number }) => void;
+    vi.mocked(refresh).mockReturnValue(new Promise((r) => (release = r)));
+    vi.mocked(api.get).mockResolvedValue(ctx());
+
+    const a = defaultSessionLoader(new AbortController().signal);
+    const b = defaultSessionLoader(new AbortController().signal);
+    release({ accessToken: "tok", expiresIn: 900 });
+
+    await expect(a).resolves.toEqual(ctx());
+    await expect(b).resolves.toEqual(ctx());
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(setAccessToken).toHaveBeenCalledTimes(1);
+    expect(setAccessToken).toHaveBeenCalledWith("tok");
+  });
+
+  it("an aborted caller stops waiting but the exchange still completes and stores the token", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(null);
+    let release!: (v: { accessToken: string; expiresIn: number }) => void;
+    vi.mocked(refresh).mockReturnValue(new Promise((r) => (release = r)));
+    vi.mocked(api.get).mockResolvedValue(ctx());
+    const ac = new AbortController();
+
+    const pending = defaultSessionLoader(ac.signal);
+    ac.abort(new DOMException("Aborted", "AbortError"));
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+
+    release({ accessToken: "late", expiresIn: 900 });
+    await vi.waitFor(() => expect(setAccessToken).toHaveBeenCalledWith("late"));
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
+  it("starts a fresh exchange after the previous one settled", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(null);
+    vi.mocked(refresh).mockResolvedValue({ accessToken: "t", expiresIn: 900 });
+    vi.mocked(api.get).mockResolvedValue(ctx());
+
+    await defaultSessionLoader(new AbortController().signal);
+    await defaultSessionLoader(new AbortController().signal);
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it("re-throws a 5xx from refresh unchanged (real server error, not a sign-in signal)", async () => {

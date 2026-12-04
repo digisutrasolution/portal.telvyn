@@ -48,8 +48,8 @@ export type SessionLoader = (signal: AbortSignal) => Promise<MeContext>;
  * Raised when the session gate (the refresh exchange) says "not signed in" — an
  * HTTP 401, or an HTTP 400 for a missing/invalid refresh token. The provider maps
  * it to `unauthenticated` (→ the sign-in screen), NOT to a connectivity error.
- * The backend returns 400 on a missing refresh cookie; we do not change that — we
- * classify it correctly on the client.
+ * Since AUTH-REFRESH-001 the API answers a bodiless refresh without a cookie with
+ * 401; a 400 is still classified as "not signed in" (malformed body-transport token).
  */
 export class UnauthenticatedError extends Error {
   constructor() {
@@ -58,12 +58,60 @@ export class UnauthenticatedError extends Error {
   }
 }
 
+/**
+ * Single-flight refresh exchange (AUTH-REFRESH-001).
+ *
+ * The refresh token rotates on every use and the server revokes the whole
+ * session when a consumed token is presented again (reuse detection). Two
+ * overlapping exchanges from one tab — React StrictMode's double effect in
+ * development, or a reload() racing the mount bootstrap — would present the
+ * same cookie twice and sign the user out. So concurrent callers share ONE
+ * in-flight exchange.
+ *
+ * The exchange itself is deliberately NOT tied to a caller's AbortSignal:
+ * aborting after the server has rotated the token would drop the response and
+ * its Set-Cookie, leaving the browser holding a consumed token that the next
+ * reload would replay. A caller that aborts only stops waiting; the exchange
+ * completes and stores the new access token for whoever asks next.
+ */
+let inflightRefresh: Promise<void> | null = null;
+
+function refreshOnce(): Promise<void> {
+  if (!inflightRefresh) {
+    inflightRefresh = refresh()
+      .then((pair) => {
+        setAccessToken(pair.accessToken);
+      })
+      .finally(() => {
+        inflightRefresh = null;
+      });
+  }
+  return inflightRefresh;
+}
+
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 /** Default bootstrap: refresh (if needed) → fetch context. */
 export const defaultSessionLoader: SessionLoader = async (signal) => {
   if (!getAccessToken()) {
-    let pair: Awaited<ReturnType<typeof refresh>>;
     try {
-      pair = await refresh(signal);
+      await abortable(refreshOnce(), signal);
     } catch (err) {
       // The refresh exchange IS the session gate: a 401 — or a 400 for a
       // missing/invalid refresh token — means "not signed in" → show sign-in.
@@ -73,7 +121,6 @@ export const defaultSessionLoader: SessionLoader = async (signal) => {
       }
       throw err;
     }
-    setAccessToken(pair.accessToken);
   }
   return api.get<MeContext>("/v1/me/context", { signal });
 };

@@ -126,6 +126,39 @@ describe("refresh rotation + reuse detection", () => {
   });
 });
 
+describe("cookie refresh with no request body (AUTH-REFRESH-001)", () => {
+  it("restores the session from the httpOnly cookie alone and still detects reuse", async () => {
+    const login = await request(http).post("/v1/auth/login").send({ email: EMAIL, password: PASSWORD });
+    expect(login.status).toBe(200);
+    const firstCookie = ((login.headers["set-cookie"] as unknown as string[] | undefined) ?? [])
+      .find((c) => c.startsWith("tv_refresh="))!
+      .split(";")[0];
+
+    // Exactly what the browser sends on a page reload: cookie, no body, no Content-Type.
+    const restored = await request(http).post("/v1/auth/refresh").set("Cookie", firstCookie);
+    expect(restored.status).toBe(200);
+    expect(restored.body.accessToken).toBeTruthy();
+    expect(restored.body.refreshToken).toBeUndefined();
+    const rotatedCookie = ((restored.headers["set-cookie"] as unknown as string[] | undefined) ?? []).join(";");
+    expect(rotatedCookie).toContain("tv_refresh=");
+    expect(rotatedCookie).not.toContain(firstCookie);
+
+    // Replaying the consumed cookie is still a theft signal → 401 + session revoked.
+    const reuse = await request(http).post("/v1/auth/refresh").set("Cookie", firstCookie);
+    expect(reuse.status).toBe(401);
+  });
+
+  it("still rejects a present-but-invalid body", async () => {
+    const res = await request(http).post("/v1/auth/refresh").send({ refreshToken: "short" });
+    expect(res.status).toBe(400);
+  });
+
+  it("answers a bodiless refresh without any cookie with 401, not 400", async () => {
+    const res = await request(http).post("/v1/auth/refresh");
+    expect(res.status).toBe(401);
+  });
+});
+
 describe("sessions, devices, revocation, logout", () => {
   it("lists sessions, revokes one, and kills its access token immediately", async () => {
     const a = await request(http).post("/v1/auth/login").set(TRANSPORT).send({ email: EMAIL, password: PASSWORD });
