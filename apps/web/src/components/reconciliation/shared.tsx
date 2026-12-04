@@ -190,13 +190,13 @@ export function SelectField({
   allLabel?: string;
 }) {
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <label htmlFor={id} className="text-[12px] font-medium text-ink-2">{label}</label>
       <select
         id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="h-8 rounded-md border border-line-strong bg-surface px-2 text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-accent"
+        className="h-8 w-full min-w-0 rounded-md border border-line-strong bg-surface px-2 text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-accent"
       >
         {allLabel !== undefined && <option value="">{allLabel}</option>}
         {options.map((o) => (

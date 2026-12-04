@@ -462,4 +462,5 @@ Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod 
   revokes EXECUTE (ADR-0028 R16). Imported evidence is never deleted.
 - Capacity signal: statements are capped at 2,000 rows (a 5,000-row import exceeded its 12 s budget under
   load); a 2,000-row preview + import takes ~2.2–2.8 s locally; summary ≤ 0.6 s at ~15,000 bank
-  transactions with reader JIT off (§4G).
+  transactions with reader JIT off (§4G). The drift check also fails if `jit=off` appears on any function
+  other than the ten readers (acceptance §4H); the server-wide `jit` setting stays `on`.

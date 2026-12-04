@@ -1376,6 +1376,11 @@ Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4G; E2E `bank-reconciliation.e2
   statement, and the user who requested or approved the funding request, can neither propose nor
   confirm a match between them (`RC020`, E2E C8). Without this, one person could approve a funding that
   never arrived, import a matching row and propose it, leaving an honest checker an EXACT candidate.
+- **Database-boundary proof (E2E C9, 2026-12-03):** calling the propose / decide definers directly as
+  `telvyn_finance` (no API) gives the same refusals: the statement importer `RC020`, a checker whose
+  approve assignment was revoked `RC002` (403 through the API); concurrent producer + eligible user attempts
+  leave exactly one live match, made by the eligible user. Minimum staffing that follows: four people per
+  reconciled funding (ADR-0028 A11; RUNBOOK).
 - **Step-up:** each proposal and decision needs a TOTP step-up grant bound to the operation details
   (operation digest), single use, short-lived, issued by the authentication service; the
   grant is consumed in the same transaction as the change. Bank-reconciliation purposes need no out-of-band
@@ -1413,6 +1418,9 @@ Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4G; E2E `bank-reconciliation.e2
     the 13-3C governance lock protocol.
   - **RECON-RATE-001 (low):** no per-user rate limit on the 1.5 MiB statement routes; the body is parsed
     before the platform check (refusals are audited).
+  - **SHELL-MOBILE-OVERFLOW-001 (low, UX; observed 2026-12-03):** in a 375 px browser emulation the app
+    shell is wider than the viewport on Reconciliation and Billing (blank area when scrolling right). Not a
+    security issue; cause not isolated (browser script execution is not used); may be an emulation artefact.
   - **RECON-OWNER-001 (info):** the reconciliation definers share the owner `telvyn_ledger_fn`, which can
     write ledger / funding rows; R1 is enforced by the migration assertions and the drift check over the
     function source, not by privileges. A dedicated owner role is proposed for 13-3F.
@@ -1420,3 +1428,5 @@ Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4G; E2E `bank-reconciliation.e2
   - reads have no dedicated rate limit (bounded by statement timeouts and the pool, as 13-3D);
   - one-to-one matching only; split or aggregated bank receipts need an exception;
   - production needs real bank evidence and an operational acceptance (ADR-0028 Consequences).
+  - all reconciliation evidence so far is synthetic (test CSVs): it is not live bank verification and not
+    commercial readiness (ADR-0028 A11).

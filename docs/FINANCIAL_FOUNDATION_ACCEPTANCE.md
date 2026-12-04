@@ -787,6 +787,119 @@ No index was added beyond those in migration 40.
 real services and restricted roles, with no ledger effect. Browser checks OBSERVED; axe and screen-reader
 testing NOT RUN. **NOT deployed, NOT commercially active; Commercial Beta NOT READY.**
 
+## 4H. Phase 13-3E acceptance closure (2026-12-03; ADR-0028 A11; NOT deployed)
+
+**Scope.** Owner "Phase 13-3E final execution authorization" (AUTO-001). Worktree `D:\Claude Dev\portal.telvyn-13-3e`,
+branch `feat/phase-13-3e-acceptance-closure` from `main` `32094dd` (13-3E merged via PR #49). No migration (47
+unchanged). Changes: E2E C9 plus three test-robustness fixes, one drift rule, responsive fixes in four web
+components, docs. Phase 13-3F not started.
+
+**PR #49 CI evidence (13-3E):** PR required job 144247144871 + advisory audit 144247145337, green. Post-merge
+(`main` `32094dd`) attempt 1: required job 144254943312 **failed** — one test, `billing-account-lifecycle` S6-D1
+(parallel provisioning) `ECONNRESET`; the test and the tree were identical to the PR-tested tree. Re-run
+unchanged: required job 144264850914 + audit 144264854954, green (EXECUTED; CI-FLAKE recorded, not fixed).
+
+### Closure matrix
+
+| # | Gate | Result | Evidence |
+|---|---|---|---|
+| X1 | Full guarded E2E with nothing concurrent; counts, failures, retries, skips, lease diagnostics | **PASS** (second run) | Below |
+| X2 | API / web typecheck, lint, tests, builds; `prisma validate`; drift; privilege; secret scan | **PASS** | Below |
+| X3 | Migration checksums against committed files; history untouched | **PASS** | Below |
+| X4 | Migration 44 SoD at the database boundary: direct restricted-role calls, concurrency, revoked authority | **PASS** | E2E C9 (EXECUTED) |
+| X5 | Minimum operator staffing documented; policy unchanged | **DONE** | ADR-0028 A11; RUNBOOK; no rule relaxed |
+| X6 | Migration 45: JIT off only on the intended readers; before / after plans | **PASS** | Below |
+| X7 | Positive scenario: exact amount and currency, independent approval, atomic audit, no duplicate, ledger unchanged | **PASS** | E2E A1 (USD 2,500.00, two people, real TOTP); C4 / F1 one live match per side; B6 / F2 dedup; H1 audit atomic with the change |
+| X8 | No reconciliation operation creates, reverses or changes a ledger posting | **PASS** | `BANK_RECON_DRIFT_OK` (no ledger / funding / balance write in any definer source); A1 ledger snapshot equal; `PRIV_CHECK_BANK_RECON_OK` |
+| X9 | Browser: 13-3D Billing and 13-3E Reconciliation; desktop / mobile; light / dark; keyboard; a11y; tenant visibility; errors | **PARTIAL** | OBSERVED below; axe NOT RUN; no screen-reader test |
+| X10 | Synthetic evidence is not live bank verification or commercial readiness | **STATED** | ADR-0028 A11; BILLING; SECURITY; RUNBOOK |
+| X11 | Docs | **DONE** | ADR-0028 A11, this section, PROJECT_STATE, CHANGELOG, SECURITY, BILLING, DATABASE, API, RUNBOOK, DEVOPS, ROADMAP, UI_UX |
+
+### Segregation of duties at the database boundary (E2E C9, EXECUTED)
+
+- **Direct calls:** a user holding all four reconciliation keys who imported the statement calls
+  `billing.bank_recon_match_propose` and `billing.bank_recon_match_decide` directly as `telvyn_finance` with a
+  valid, bound step-up grant: both `RC020`; no match row is written; the eligible maker's proposal stays PROPOSED.
+- **Revoked authority:** a checker's `billing.recon.approve` assignment is revoked; the direct decide is `RC002`
+  and the API answers 403; an eligible checker then confirms.
+- **Concurrency:** producer and eligible maker propose at the same time → producer 403 `separation_of_duties`,
+  maker 201; producer and eligible checker decide at the same time → producer 403 or 409 (whichever check it
+  reaches first), checker 200; exactly one live match; the producer has no ALLOWED `bank_recon.match.*` audit row.
+- **Minimum staffing that follows** (ADR-0028 A11): four different people per reconciled funding (requester,
+  approver, match proposer, match checker), the importer being one of the first two or a fifth person.
+
+### Migration 45 JIT scope (EXECUTED)
+
+- **Scope:** on `verify-clean`, exactly 10 functions carry `jit=off`, all ten `billing.bank_recon_*` readers (43
+  `bank_recon_*` functions exist); the writers and every other function keep the default; the server-wide `jit`
+  stays `on`. New drift rule: `jit=off` on any function outside the readers fails the drift check. Negative control
+  on `telvyn_trust_scratch_22`: `ALTER FUNCTION billing.bank_recon_import(...) SET jit = off` inside a rolled-back
+  transaction → `DRIFT: jit=off is set on a function outside the reconciliation readers`; after the rollback the
+  count is 10 again.
+- **Before / after plans** (`auto_explain` with ANALYZE and nested statements; the "before" state is the function
+  with its `jit` setting removed inside a transaction that was rolled back; 48,402 bank transactions; same actor,
+  same tenant, warm cache):
+
+| State | Summary read | JIT section in the plan |
+|---|---|---|
+| Migration 45 (`jit = off`) | 188.6 ms (psql 189.3 ms) | none |
+| Setting removed (rolled back) | 3,249.5 ms | 254 functions; generation 17.2 ms, inlining 237.6 ms, optimization 1,199.2 ms, emission 941.5 ms, **total 2,395.5 ms** |
+
+  After the rollback the function's configuration is again `search_path=pg_catalog, pg_temp`, `jit=off`. Plans:
+  `D:\Claude Dev\portal.telvyn-evidence\13-3e\13-3e-closure-jit-plans.txt` (script `13-3e-closure-jit-plans.sql`).
+
+### Browser re-check (OBSERVED, 2026-12-03; screenshots 20–29)
+
+- Login error is announced (`role="alert"`), fields labelled; MFA step; Reconciliation accessibility tree: skip
+  link, landmarks, Primary and Breadcrumb navigation, tablist / tabs / tabpanel, status "Loading…", labelled
+  controls; Preview disabled until a file is chosen; Billing table with caption and headers.
+- Dark theme through the app's Theme menu (the browser colour-scheme emulation does not drive the app theme).
+- Tenant visibility: a CUSTOMER tenant member opening `/reconciliation` directly sees "Access restricted"
+  (29); earlier: no Reconciliation nav, own account only in Billing (19).
+- Fixed: Import and open-exception forms and their selects overflowed at 375 px and 573 px (21–26); the
+  account form and overview cards stack on narrow screens.
+- Open: SHELL-MOBILE-OVERFLOW-001 (27; the shell is wider than a 375 px emulated viewport on Reconciliation
+  and Billing; cause not isolated without page scripts; may be an emulation artefact); the account select lists
+  up to 200 accounts with no search; AUTH-REFRESH-001 (a full navigation signs the user out) unchanged.
+- axe NOT RUN (no tooling; page scripts not used); no screen-reader test.
+
+### Test robustness fixes (no product change)
+
+- A1 picks a value date at least 10 days away from any other unmatched USD 2,500.00 approved funding (earlier
+  runs left such fundings on the shared database, making the candidate `AMBIGUOUS`).
+- The TOTP step-up helper waits for the next 30 s step when fewer than 3 s remain (a code from the previous
+  step was refused once across the boundary).
+- C9 accepts 403 `separation_of_duties` or 409 for the losing concurrent call: `already_reconciled` on propose (migration 44 checks segregation after the one-live-match invariant) and `already_decided` on decide. The first full run failed on exactly this race (below).
+
+### Regression (EXECUTED on the final code)
+
+- **Full guarded E2E on `verify-clean`, nothing else running:**
+  - **run 2 (final code): 47 files (44 passed, 3 skipped), 636 tests (633 passed, 3 skipped), 520 s, exit 0.**
+    Exclusive run lease acquired, worker drain fence clear; no lease abort, no retry.
+  - run 1: 47 files (43 passed, 1 failed, 3 skipped), 636 tests (632 passed, 1 failed, 3 skipped), 410 s — the
+    new C9 expected 403 for the producer's concurrent proposal and got 409 `already_reconciled` (the eligible
+    maker had committed first; migration 44 checks segregation after the one-live-match invariant). Producer
+    refused either way; test assertion corrected (no product change). Log kept.
+  - focused `bank-reconciliation` while developing C9: run 1 failed 2 (A1 `AMBIGUOUS` from leftover equal
+    fundings; C9 decide race 409), run 2 aborted by QA-LEASE-001 (heartbeat stalled; rerun unchanged), run 3 failed
+    A1 step-up across a TOTP step boundary, run 4 27 / 27.
+  - Skips (unchanged, opt-in): `e2e-lease-drill`, `telecom-engine-live`, `telecom-engine-apply-live`.
+- **`verify-clean` and `telvyn_trust_scratch_22`:** drift 21 / 21 `_OK` (incl. `BANK_RECON_DRIFT_OK` with the new
+  rule) and privilege 5 / 5 `_OK` on both, after the final E2E.
+- **Checksums:** 47 / 47 applied checksums equal both the working-tree files and the committed blobs; no
+  migration content changed (working-tree differences are line endings only and are not committed).
+- **API unit:** 69 files / 976 tests passed. **Web:** 42 files / 284 tests passed. Typecheck and lint clean for
+  api and web; `prisma validate` OK (unreachable placeholder URL); API and web production builds OK.
+- **Secret scan:** gitleaks 8.30.1 (`--redact`) over the 18 changed files: no leaks.
+- **Security review of this diff:** test, drift-check, CSS-class and documentation changes only; no route, contract,
+  authorization, migration or runtime privilege change; the drift rule only adds a refusal. No finding.
+
+**13-3E closure verdict:** FUND-RECON-001 is **ACCEPTED for development scope**: evidence integrity, maker-checker
+and evidence-producer segregation hold at the API and at the database boundary; no ledger effect; migrations 44
+and 45 verified. Browser checks OBSERVED; axe and screen-reader testing NOT RUN. All evidence is synthetic.
+**NOT deployed, NOT commercially active; Commercial Beta NOT READY.**
+
+
 ## 5. Security and production-activation register
 
 | ID | Finding | Severity | Component | Phase | Acceptance criteria | Activation impact |

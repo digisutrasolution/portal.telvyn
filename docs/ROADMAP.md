@@ -132,7 +132,7 @@ work merged with 13-2A (PR #26).
 | 13-3C-V | (merged) | **Merged** (PR #47, `main` `4eecc99`; PR CI 143024281130, post-merge CI 143031431211) |
 | 13-3D | Financial balances, transaction history and on-demand statements (ADR-0027): ledger-derived reads (no projection), governed `billing.balance.read`, web Billing screens | **Implemented + verified** `feat/phase-13-3d-financial-statements` (owner-authorized 2026-12-02; acceptance §4F); NOT deployed; exports deferred |
 | 13-3D | (merged) | **Merged** (PR #48, `main` `34660f1`; PR CI 143616479517, post-merge CI 143628427361) |
-| 13-3E | Bank reconciliation and financial exception management (ADR-0028, FUND-RECON-001): receiving-account registry, strict CSV statement import, deterministic candidates, one-to-one maker-checker matching, exceptions, per-currency summary, PLATFORM web screens; never touches the ledger | **Implemented + verified** `feat/phase-13-3e-bank-reconciliation` (owner-authorized 2026-12-03; acceptance §4G); NOT deployed; production needs real bank evidence |
+| 13-3E | Bank reconciliation and financial exception management (ADR-0028, FUND-RECON-001): receiving-account registry, strict CSV statement import, deterministic candidates, one-to-one maker-checker matching, exceptions, per-currency summary, PLATFORM web screens; never touches the ledger | **Merged** (PR #49, `main` `32094dd`; acceptance §4G; closure §4H: database-boundary SoD, JIT scope, staffing minimum, browser re-check); NOT deployed; evidence so far synthetic — production needs real bank evidence |
 | 13-3F.. | Reversal (FUND-REV-001), refund (FUND-REFUND-001), closure obligations | Not started |
 
 **13-3B decisions (ADR-0024 G1–G10, Accepted 2026-11-30; taken by engineering under the owner's 13-3B

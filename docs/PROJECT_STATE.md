@@ -250,7 +250,7 @@ ENV-CHK-001, M-R02. Owner values open: dual-control thresholds, assignment re-ce
 retention, production holders of `billing.governance.revoke`, refund/forfeit at closure, export rules.
 
 **Phase 13-3E — bank reconciliation and financial exception management (2026-12-03, ADR-0028 Accepted) — CURRENT
-PHASE: IMPLEMENTED + VERIFIED on branch, NOT deployed, NOT commercially active.** Owner authorization "Phase
+PHASE: MERGED (PR #49) and acceptance-closed (§4H), NOT deployed, NOT commercially active.** Owner authorization "Phase
 13-3E" (AUTO-001; routine commit, push, PR, CI, conditional merge authorized). Worktree
 `D:\Claude Dev\portal.telvyn-13-3e`, branch `feat/phase-13-3e-bank-reconciliation` from `main` `34660f1` (13-3D
 merged via PR #48; PR CI 143616479517 + audit 143616479830, post-merge CI 143628427361 + audit 143628426893, all
@@ -283,6 +283,17 @@ green — recorded in acceptance §4G).
     EMAIL-VERIFY-001, GOV-DL-001, FUND-ID-001, RR-3..RR-5, GOV-RATE-001, SEC-RLS-001, SEC-DEP-001,
     OPS-READ-001/-002, OPS-POOL-001, LIFECYCLE-POLICY-001, CLOSE-OBL-001, QA-LEASE-001, CI-NODE20, ENV-CHK-001,
     M-R02, balance checkpoints before Phase 14, and the ADR-0025 production prerequisites.
+- **Merged:** PR #49, `main` `32094dd` (PR CI 144247144871 + audit 144247145337 green; post-merge attempt 1
+  144254943312 failed one unchanged test, S6-D1 `ECONNRESET` (CI-FLAKE); re-run 144264850914 + audit 144264854954
+  green).
+- **Acceptance closure (2026-12-03, branch `feat/phase-13-3e-acceptance-closure`, no migration; acceptance §4H,
+  ADR-0028 A11):** E2E C9 proves segregation of duties at the database boundary (direct definer calls, revoked
+  authority, concurrency); drift rule keeps `jit=off` to the ten readers (before / after plans: 3,249.5 ms with
+  2,395.5 ms JIT → 188.6 ms on 48,402 transactions); minimum staffing four people per reconciled funding; responsive
+  fixes to the Import and Exceptions forms; browser re-check incl. customer denial on `/reconciliation`. Full E2E
+  636 (633 / 3 skipped); unit 976; web 284; drift 21 / 21 and privilege 5 / 5 on `verify-clean` and scratch 22;
+  checksums 47 / 47. All reconciliation evidence is synthetic: not live bank verification, not commercial readiness.
+  FUND-RECON-001 ACCEPTED for development scope. New open item: SHELL-MOBILE-OVERFLOW-001 (low, UX).
 - **Next (owner-gated):** 13-3F (proposed: RECON-LOCK-001 / RECON-OWNER-001 hardening, then reversals and refunds
   FUND-REV-001 / FUND-REFUND-001) — not started. **Commercial Beta NOT READY.**
 
@@ -1424,3 +1435,4 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-12-02 | **Phase 13-3C-V — funding verification and completion IMPLEMENTED + VERIFIED.** Worktree `D:\Claude Dev\portal.telvyn-13-3c-v`, branch `feat/phase-13-3c-v-funding-verification` from `1e7f1f5`. verify-clean rebuilt (VC-REBUILD-001 closed; checksums equal git). Migration 37: delivery read grant + retention, DL-1, FA007. Authn-domain delivery worker (TXSIG-DELIVERY-001 PARTIAL, transport `disabled`). V1–V6 verification E2E incl. positive posting. PR #46 CI ids recorded. Full E2E 591 (588 / 3 skipped), unit 894, web 257, builds green; security review no critical / high. Not deployed. |
 | 2026-12-02 | **Phase 13-3D — financial balances, history and statements IMPLEMENTED + VERIFIED** (ADR-0027 Accepted). Worktree `D:\Claude Dev\portal.telvyn-13-3d`, branch `feat/phase-13-3d-financial-statements` from `4eecc99`. Migrations 38 (policy + five read definers) and 39 (cursor resolution, platform transaction counts). Governed `billing.balance.read`; web Billing screens. Query plans at 1 / 2k / 20k transactions (acceptance §4F). PR #47 CI ids recorded. Full E2E 609 (606 / 3 skipped), unit 909, web 270, builds green. Security review: no critical / high / medium. Not deployed. |
 | 2026-12-03 | **Phase 13-3E — bank reconciliation and financial exception management IMPLEMENTED + VERIFIED** (ADR-0028 Accepted, FUND-RECON-001). Worktree `D:\Claude Dev\portal.telvyn-13-3e`, branch `feat/phase-13-3e-bank-reconciliation` from `34660f1`. Migrations 40–47 (tables, governed PLATFORM keys, definers; set-based import, SoD, readers without JIT, 2,000-row cap, by-id account read). PR #48 CI ids recorded (acceptance §4G). Full E2E 635 (632 / 3 skipped), unit 976, web 284, builds green, scratch 22 replay 47/47. Security review 0 critical / 0 high; medium SoD fixed; RECON-LOCK-001 / RATE / OWNER deferred. Browser OBSERVED; axe NOT RUN. Not deployed. |
+| 2026-12-03 | **Phase 13-3E acceptance closure** (ADR-0028 A11, acceptance §4H). Branch `feat/phase-13-3e-acceptance-closure` from `32094dd`; no migration. E2E C9 (DB-boundary SoD), JIT-scope drift rule with before / after plans, staffing minimum, responsive fixes, browser re-check, PR #49 CI ids (incl. post-merge flake). Full E2E 636 (633 / 3 skipped), unit 976, web 284. Evidence synthetic; not deployed. |

@@ -6,6 +6,15 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-03 — **Phase 13-3E acceptance closure (ADR-0028 A11; acceptance §4H).** Branch
+  `feat/phase-13-3e-acceptance-closure`; no migration; not deployed. E2E `bank-reconciliation` C9 (27 tests):
+  segregation of duties holds when the definers are called directly as the finance identity, after authority is
+  revoked, and under concurrent attempts. Drift: `jit=off` is allowed only on the ten reconciliation readers
+  (negative control executed); before / after plans for migration 45 recorded (3,249.5 ms incl. 2,395.5 ms JIT →
+  188.6 ms on 48,402 bank transactions). Web: Import and Exceptions forms and selects no longer overflow on narrow
+  screens. Test robustness: A1 avoids ambiguous leftover fundings; TOTP step-up waits past a step boundary; C9
+  accepts either refusal in races. Docs: minimum staffing (four people per reconciled funding), synthetic-evidence
+  disclaimer, PR #49 CI ids, browser re-check, SHELL-MOBILE-OVERFLOW-001.
 - 2026-12-03 — **Phase 13-3E: bank reconciliation and financial exception management (ADR-0028,
   FUND-RECON-001).** Branch `feat/phase-13-3e-bank-reconciliation`; not deployed. Reconciliation never
   creates, reverses or changes a ledger posting or balance (R1). Eight additive migrations:

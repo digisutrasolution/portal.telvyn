@@ -585,6 +585,15 @@ SELECT a."code", SUM(l."amountMicros") AS raw_micros, -SUM(l."amountMicros") AS 
 - **Enable for people:** assign `billing.recon.read` plus exactly one of `billing.recon.import`,
   `billing.recon.propose`, `billing.recon.approve` through governance (ADR-0024 maker-checker). Keep at
   least two approvers so no decision waits on the proposer.
+- **Minimum staffing (ADR-0028 A11; enforced in the database, not configurable).** Each reconciled
+  funding needs four different people: funding requester ≠ funding approver ≠ match proposer ≠ match
+  checker. Neither the match proposer nor the match checker may have imported that statement or requested or
+  approved that funding (`RC020` "separation of duties"). Assign statement import to the funding requester
+  or approver, or to a fifth person. With fewer people, matches stay PROPOSED or cannot be proposed: open an
+  exception and escalate; never share accounts or keys to get past `RC020`. For absences, keep at least two
+  eligible proposers and two eligible checkers outside the funding chain.
+- **Synthetic data:** statements imported in development and test are generated CSVs; they do not show
+  that money reached a bank. Production use needs the bank's own statements and an operational acceptance.
 - **Daily flow:** register the receiving account (maker) → approve it (checker) → preview, then import
   the bank's CSV → for each unmatched credit open candidates → propose (maker) → confirm (checker), or
   open an exception and resolve it by maker-checker. Debits are excluded automatically.

@@ -10,7 +10,9 @@ import { fixturePrisma } from "./fixture-db";
  *      real TOTP step-up — and proof that no ledger posting or balance changed;
  *   B. registry and import refusals (format, duplicates, conflicts, account binding);
  *   C. matching refusals (permissions, separation of duties, stale evidence, ledger
- *      verification, invariants, reference review, one-to-one, proposer eligibility);
+ *      verification, invariants, reference review, one-to-one, proposer eligibility;
+ *      C9: segregation of duties at the database boundary — direct definer calls,
+ *      concurrent attempts and revoked authority);
  *   D. reopen and exceptions (maker-checker, explained receipts);
  *   E. audit (ALLOWED by the definers, DENIED by the service) and restricted identities;
  *   F. concurrency (double proposal, double import, confirm vs reject);
@@ -151,6 +153,11 @@ function nextTotp(a: Member): string {
 
 /** The REAL issuance path: POST /v1/auth/step-up with a TOTP code (no out-of-band confirmation for bank purposes). */
 async function totpStepUp(a: Member, purpose: string, operation: Record<string, string>): Promise<StepUp> {
+  // nextTotp uses the previous / current / next 30 s step; the server accepts ±1 step. A code made in
+  // the last moments of a step can reach the server after the boundary (then two steps old), so wait
+  // for the new step instead of racing it.
+  const intoStep = Date.now() % 30_000;
+  if (intoStep > 27_000) await new Promise((r) => setTimeout(r, 30_100 - intoStep));
   const res = await request(http).post("/v1/auth/step-up").set("Authorization", `Bearer ${a.token}`).send({ purpose, operation, code: nextTotp(a) });
   expect(res.status, JSON.stringify(res.body)).toBe(201);
   return { stepUpGrantId: res.body.grantId as string, stepUpAttestation: res.body.attestation as string };
@@ -351,6 +358,24 @@ async function fundingApprove(f: Funding, approver: Member = roles.fundChecker):
 }
 const postedFunding = async (o: Parameters<typeof fundingCreate>[0] = {}) => fundingApprove(await fundingCreate(o));
 
+/** A random funding-window value date at least 10 days from every APPROVED, unmatched USD funding of this amount. */
+async function clearValueDate(amountMinor: string): Promise<string> {
+  for (let i = 0; i < 50; i++) {
+    const d = randomValueDate();
+    const near = await fix.$queryRawUnsafe<Array<{ n: number }>>(
+      `SELECT count(*)::int AS n FROM "PrepaidFundingRequest" f
+        WHERE f."status" = 'APPROVED' AND f."currency" = 'USD' AND f."amountMinor" = $1::bigint
+          AND abs(f."valueDate" - $2::date) <= 10
+          AND NOT EXISTS (SELECT 1 FROM "ReconciliationMatch" m WHERE m."fundingRequestId" = f."id"
+                            AND m."status" IN ('PROPOSED', 'CONFIRMED', 'REOPEN_PROPOSED'))`,
+      amountMinor,
+      d,
+    );
+    if (near[0].n === 0) return d;
+  }
+  throw new Error(`no clear value date for ${amountMinor}: too many unmatched fundings of that amount`);
+}
+
 // ---------------------------------------------------------------- matching helpers
 async function proposeMatch(maker: Member, bankTransactionId: string, fundingRequestId: string, reasonCode = "EXACT_MATCH", o: { totp?: boolean; stepUp?: StepUp } = {}) {
   const d = { bankTransactionId, fundingRequestId, reasonCode };
@@ -446,8 +471,10 @@ describe("A. USD 2,500.00 — real funding, independent bank receipt, maker-chec
   it("A1 end to end with real TOTP step-up; the ledger and the balances are byte-for-byte unchanged", async () => {
     const maker = await member([READ, PROPOSE]);
     const checker = await member([READ, APPROVE]);
-    // 1. The funding: maker-checker through the 13-3C definers → ONE ledger transaction.
-    const f = await postedFunding({ amountMinor: "250000" });
+    // 1. The funding: maker-checker through the 13-3C definers → ONE ledger transaction. Other
+    //    suites leave unmatched USD 2,500.00 fundings behind; the value date keeps a clear gap from
+    //    them so this receipt is EXACT, never AMBIGUOUS (the classification itself is under test in C6).
+    const f = await postedFunding({ amountMinor: "250000", valueDate: await clearValueDate("250000") });
     expect(f.ledgerTransactionId).toMatch(/^[0-9a-f-]{36}$/);
 
     // 2. The receiving account: registered by one person, approved by another (TOTP).
@@ -809,6 +836,85 @@ describe("C. matching — deterministic, one-to-one, maker-checker, ledger-verif
     expect(byApprover.status).toBe(403);
     expect(byApprover.body.code).toBe("separation_of_duties");
     expect((await decideMatch(roles.checker, p3.body.id, p3.body.detailsHash)).body.status).toBe("CONFIRMED");
+  });
+
+  it("C9 separation of duties holds at the database boundary: direct definer calls, concurrent attempts, revoked authority", async () => {
+    const producer = await member([READ, IMPORT, PROPOSE, APPROVE]);
+    const importedPair = async () => {
+      const f = await postedFunding();
+      const acct = await activeAccount();
+      const row = { id: uniq("bt"), ref: f.bankReference, value: f.valueDate, amount: minorToDecimal(f.amountMinor) };
+      expect((await importFile(producer, acct, csv(acct, [row]))).status).toBe(201);
+      return { f, tx: await bankTx(acct, f.bankReference) };
+    };
+    // Direct calls through the finance identity with a valid, bound and consumed step-up: no
+    // API check is involved, so any refusal comes from the definer itself.
+    const directPropose = (a: Member, txId: string, fundingId: string) => async () => {
+      const g = await boundGrant(a, "bank_recon.match.propose", { bankTransactionId: txId, fundingRequestId: fundingId, reasonCode: "EXACT_MATCH" });
+      return asFinance(g, (t) =>
+        t.$queryRawUnsafe(
+          `SELECT * FROM billing.bank_recon_match_propose($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7)`,
+          a.userId, a.tenantId, a.sessionId, g, txId, fundingId, "EXACT_MATCH",
+        ),
+      );
+    };
+    const directDecide = (a: Member, matchId: string, hash: string) => async () => {
+      const g = await boundGrant(a, "bank_recon.match.decide", { matchId, decision: "CONFIRM", reasonCode: "BANK_RECEIPT_VERIFIED", expectedDetailsHash: hash });
+      return asFinance(g, (t) =>
+        t.$queryRawUnsafe(
+          `SELECT * FROM billing.bank_recon_match_decide($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6,$7,$8)`,
+          a.userId, a.tenantId, a.sessionId, g, matchId, "CONFIRM", "BANK_RECEIPT_VERIFIED", hash,
+        ),
+      );
+    };
+    const matchStatus = async (id: string) =>
+      (await fix.$queryRawUnsafe<Array<{ status: string }>>(`SELECT "status"::text AS "status" FROM "ReconciliationMatch" WHERE "id" = $1::uuid`, id))[0]?.status;
+
+    // (a) The importer bypassing the API can neither propose nor confirm (RC020); nothing is written.
+    const a1 = await importedPair();
+    expect(await code(directPropose(producer, a1.tx.id, a1.f.id))).toBe("RC020");
+    expect(await count("ReconciliationMatch", `"bankTransactionId" = $1::uuid`, a1.tx.id)).toBe(0);
+    const p = await proposeMatch(roles.maker, a1.tx.id, a1.f.id);
+    expect(p.status, JSON.stringify(p.body)).toBe(201);
+    expect(await code(directDecide(producer, p.body.id, p.body.detailsHash))).toBe("RC020");
+    expect(await matchStatus(p.body.id)).toBe("PROPOSED");
+
+    // (b) Revoked authority is re-checked by the definer: a checker whose approve key was revoked
+    //     is refused directly (RC002) and through the API (403); the match stays PROPOSED.
+    const revoked = await member([READ, APPROVE]);
+    await revokeFixtureAssignments(fix, revoked.membershipId, roles.checker2.userId, [APPROVE]);
+    expect(await code(directDecide(revoked, p.body.id, p.body.detailsHash))).toBe("RC002");
+    expect((await decideMatch(revoked, p.body.id, p.body.detailsHash)).status).toBe(403);
+    expect(await matchStatus(p.body.id)).toBe("PROPOSED");
+    // An eligible, independent checker confirms directly at the same boundary.
+    expect(await code(directDecide(roles.checker, p.body.id, p.body.detailsHash))).toBe("OK");
+    expect(await matchStatus(p.body.id)).toBe("CONFIRMED");
+
+    // (c) Concurrent attempts: the producer and an eligible maker propose at once; then the producer
+    //     and an eligible checker decide at once. The producer is always refused; one live match.
+    const c1 = await importedPair();
+    const [byProducer, byMaker] = await Promise.all([proposeMatch(producer, c1.tx.id, c1.f.id), proposeMatch(roles.maker2, c1.tx.id, c1.f.id)]);
+    // Migration 44 checks segregation after the one-live-match invariant, so when the eligible maker
+    // commits first the producer is refused as already reconciled (409, RC045). Never ALLOWED.
+    expect([403, 409]).toContain(byProducer.status);
+    expect(["separation_of_duties", "already_reconciled"]).toContain(byProducer.body.code);
+    expect(byMaker.status, JSON.stringify(byMaker.body)).toBe(201);
+    const [decProducer, decChecker] = await Promise.all([
+      decideMatch(producer, byMaker.body.id, byMaker.body.detailsHash),
+      decideMatch(roles.checker, byMaker.body.id, byMaker.body.detailsHash),
+    ]);
+    // Whichever runs first, the producer is refused: by segregation of duties (403), or — when the
+    // eligible checker already decided — as already decided (409). Never ALLOWED.
+    expect([403, 409]).toContain(decProducer.status);
+    expect(["separation_of_duties", "already_decided"]).toContain(decProducer.body.code);
+    expect(decChecker.status, JSON.stringify(decChecker.body)).toBe(200);
+    expect(await matchStatus(byMaker.body.id)).toBe("CONFIRMED");
+    expect(await count("ReconciliationMatch", `"bankTransactionId" = $1::uuid AND "status" IN ('PROPOSED', 'CONFIRMED', 'REOPEN_PROPOSED')`, c1.tx.id)).toBe(1);
+
+    // The producer never obtained an ALLOWED match decision of any kind.
+    expect(
+      await count("FinancialAuditEvent", `"actorUserId" = $1::uuid AND "operation" LIKE 'bank_recon.match.%' AND "decision" = 'ALLOWED'`, producer.userId),
+    ).toBe(0);
   });
 });
 

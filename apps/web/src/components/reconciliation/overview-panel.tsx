@@ -70,7 +70,7 @@ export function OverviewPanel({ reloadKey, askStepUp }: { reloadKey: number; ask
             No receiving accounts, statements or posted funding yet.
           </p>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {summary.currencies.map((c) => (
               <CurrencyCard key={c.currency} s={c} />
             ))}
@@ -177,7 +177,7 @@ function RegisterAccountForm({ askStepUp, onDone }: { askStepUp: (r: StepUpReque
   }
 
   return (
-    <form id="register-account-form" onSubmit={submit} className="mb-3 grid gap-3 rounded-lg border border-line bg-surface p-4 sm:grid-cols-2">
+    <form id="register-account-form" onSubmit={submit} className="mb-3 grid grid-cols-1 gap-3 rounded-lg border border-line bg-surface p-4 sm:grid-cols-2">
       <SelectField id="ra-currency" label="Currency" value={currency} onChange={setCurrency} options={opt(CURRENCIES)} />
       <SelectField id="ra-window" label="Value-date window (days)" value={window} onChange={setWindow} options={opt(["0", "1", "2", "3", "4", "5", "7", "10"])} />
       <Field id="ra-label" label="Label" error={labelError}>

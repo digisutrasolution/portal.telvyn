@@ -887,6 +887,16 @@ the screen). Components in `apps/web/src/components/reconciliation/`:
   375 / 390 px wide, keyboard tab navigation. Defects found and fixed: the tab strip scrolled vertically;
   currency-card labels collided with values on narrow screens; identical "Confirm" / "Reject" names on
   every row. Automated axe was NOT RUN (UX-006); no manual screen-reader test was performed.
+- **Acceptance closure check (2026-12-03; OBSERVED; screenshots 20–29):** login error shown as an alert with
+  labelled fields; MFA step; skip link, landmarks, Primary / Breadcrumb navigation, tablist / tab / tabpanel
+  roles and labelled controls in the accessibility tree; Preview disabled until a file is chosen; dark theme
+  through the app's Theme menu; Billing table with caption and headers. A CUSTOMER tenant member opening
+  `/reconciliation` directly sees "Access restricted" (screenshot 29). Fixed: the Import form, the
+  open-exception form and their selects overflowed at 375 px and 573 px (now one column on narrow screens,
+  `min-w-0` inputs and selects); the account form and the overview cards stack on narrow screens. Still open:
+  SHELL-MOBILE-OVERFLOW-001 (the shell is wider than a 375 px emulated viewport on Reconciliation and Billing;
+  cause not isolated without page scripts; may be an emulation artefact); the receiving-account select lists
+  up to 200 accounts (the list bound) with no search. axe NOT RUN; no screen-reader test.
 - **Observed outside 13-3E (not changed):** a page reload signs the user out, because `POST
   /v1/auth/refresh` without a body fails validation since the Express 5 upgrade (AUTH-REFRESH-001); the
   workspace switcher shows a static "Telvyn Platform" label from `lib/shell-config.ts` for every tenant

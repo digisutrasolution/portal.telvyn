@@ -968,7 +968,8 @@ window is open (`telvyn_fin_gov` and `telvyn_ledger_fn` SET), the 13-3C / 13-3D 
 - **Drift / privilege:** `BANK_RECON_DRIFT_OK` (definers, no ledger writes, PLATFORM reads, guards,
   deferred `RC090`, uniqueness, `FA006` superset, policies, ACLs and — since migration 43 — the pinned
   bank-state rule inlined in both readers; since 44 the evidence-producer segregation in propose /
-  decide; since 45 `jit=off` on every reader). The `telvyn_app` / `telvyn_finance` EXECUTE allowlists list
+  decide; since 45 `jit=off` on every reader; since the acceptance closure, `jit=off` on no function outside the
+  ten readers — negative control in acceptance §4H). The `telvyn_app` / `telvyn_finance` EXECUTE allowlists list
   the ten readers and ten writers. `PRIV_CHECK_BANK_RECON_OK`: the runtime role cannot touch the tables,
   writers or helpers, and reads refuse unauthorized actors.
 - **Rollback:** previous release plus a forward migration revoking EXECUTE (ADR-0028 R16). Imported
