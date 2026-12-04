@@ -4,7 +4,7 @@ Status: **OPEN — none decided.** Drafted 2026-12-04 on branch `docs/ws-bc-sip-
 (base `main` `f32a378`). Owner decision in force: **D2** (Telvyn-operated SIP edge; public-IP
 signalling/media; no HTTP proxy; no business logic or static dialplans in media servers).
 "Candidates" list the options considered; **no option is chosen or recommended for any monetary
-policy** (OD-C02…C09, C12). Where WS-B/WS-C recommend a non-monetary engineering option, it is marked
+policy** (OD-C02…C09, C12, C17). Where WS-B/WS-C recommend a non-monetary engineering option, it is marked
 *proposed default* and still needs approval.
 
 ## A. Prerequisites outside WS-B/WS-C (block any traffic)
@@ -32,6 +32,8 @@ policy** (OD-C02…C09, C12). Where WS-B/WS-C recommend a non-monetary engineeri
 | OD-B08 | Kill-switch effect on in-flight calls | block new calls only / also tear down live calls (EP5) | tear down live calls on GLOBAL; tenant scope owner's choice |
 | OD-B09 | Edge-gateway as its own process + DB identity `telvyn_edge` (ADR-0025 pattern) | yes / serve from `api` | own process + own identity |
 | OD-B10 | Inbound calls to tenant DIDs | admitted under the same fraud + billing gate / fraud gate only (if inbound is not charged — see OD-C07) | same gate; outcome depends on OD-C07 |
+| OD-B11 | Edge node certificate authority + lifecycle | Telvyn private CA / hosting-provider PKI / vault-issued short-lived certs; lifetime; rotation overlap | none (depends on P-3) |
+| OD-B12 | Inbound mTLS terminator for `/v1/edge/*` | app-terminated TLS socket / private ingress forwarding a verified fingerprint over an authenticated hop | either, private network only; null authenticator stays until chosen |
 
 ## C. Identity, CDR, tariff, rating, reservation, settlement (ADR-0033) — OD-C
 
@@ -51,6 +53,9 @@ policy** (OD-C02…C09, C12). Where WS-B/WS-C recommend a non-monetary engineeri
 | OD-C12 | Usage posting-matrix entry (BA-11) — accounts, sides, revenue recognition | WS-A / finance |
 | OD-C13 | Retention of CDRs, ratings, quarantine; archive target | per market regulation (P-1) |
 | OD-C14 | Event transport behind the outbox | PostgreSQL outbox + workers polling / Redis Streams / dedicated broker |
+| OD-C15 | Migration of the fraud authorization API to the `Money` shape | replace in place (no external consumer exists today: only E2E tests and the generated web types) / dual-accept legacy number + `Money` for a deprecation window / new `/v2` paths |
+| OD-C16 | Amount unit on the fraud boundary | integer micros (consistent with ADR-0022 R5 and the ledger) / ISO-4217 minor units (as `amountMinor` in funding) |
+| OD-C17 | Is `estimatedCost` mandatory on enforcing authorization? | required (as proposed; a missing value holds 0 today and disables spend caps for that call) / optional with a policy-defined default (a monetary policy — owner) |
 
 ## D. Findings raised while drafting (SOURCE-INSPECTED; not fixed — shared files)
 
@@ -60,3 +65,14 @@ policy** (OD-C02…C09, C12). Where WS-B/WS-C recommend a non-monetary engineeri
 | F-BC-02 | Fraud authorization DTOs accept money as JS `number` up to 1e18 (> `Number.MAX_SAFE_INTEGER`); billing contract uses decimal strings | Medium (latent precision loss in a money path) | WS-A / WS-E |
 | F-BC-03 | Fraud authorize/complete cost fields carry no currency | Low–Medium | WS-A |
 | F-BC-04 | Fraud authorization routes require a user JWT + tenant; an edge needs a node service-principal path that cannot assert a tenant | Design gap (blocks EP2) | WS-E review of `EdgeNodeGuard` |
+| F-BC-05 | `CallAuthorizationService.completeCall` / `abandonCall` release the concurrent-call gauge **unconditionally**, even when the reservation settle/release was a no-op (already finalized, or already expired by the 12R-9 sweeper, which also returns the gauge). Every retried complete/abandon decrements the gauge for *another* live call; the floor stops only negatives. Retries can therefore defeat the `CONCURRENT_CALLS` cap. | High (toll-fraud control bypass; no live traffic today) | WS-A / WS-E |
+| F-BC-06 | `SpendReservationService.settle` / `release` read the row and then update it by `id` without a `status = 'ACTIVE'` guard (unlike `expireDue`, which uses `updateMany` with the guard). A concurrent settle + release or settle + expire can both transition the row and both return the spend gauge. | Medium (race; double release of spend headroom) | WS-A |
+| F-BC-07 | Authorization replay ignores the payload: a repeat `callKey` while the hold is ACTIVE returns ALLOW for the original hold even if `destination` or `estimatedCostMicros` differ | Medium (a reused key can authorize a different destination without a decision) | WS-A / WS-E |
+| F-BC-08 | Spend holds are always stored as `USD` (`reserve` is never passed a currency) and spend caps are compared without checking currency, although `SpendLimit.currency` is tenant-selectable | Medium (latent wrong comparison for any non-USD tenant) | WS-A |
+
+**Proposed resolutions (contract proposals only; no code changed):** F-BC-01, 02, 03, 05, 06, 07
+and 08 → `docs/contracts/proposals/fraud-call-authorization.v1.proposal.yaml` (Part A documents the
+routes as built for the `telvyn.v1.yaml` lease; Part B is the money-safe target). F-BC-04 →
+`docs/telecom/EDGE_SERVICE_PRINCIPAL_PROPOSAL.md`. The code fixes for F-BC-05..08 belong to a
+separately authorized fraud-plane slice. They are required **before any billing↔fraud integration**
+(ADR-0022 X-4) and before any live traffic.

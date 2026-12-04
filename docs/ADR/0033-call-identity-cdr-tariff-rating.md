@@ -37,7 +37,7 @@ appears as a named parameter with no value.
 | `edgeCallRef` | edge (SIG node) on first INVITE | UUID (random) | unique per `edgeNodeId` | pre-admission handle; survives admission retries |
 | `callSessionId` | control plane at admission | **UUIDv7** | global | the call; correlation id in logs, events, holds, CDRs |
 | admission idempotency key | — | (`edgeNodeId`, `edgeCallRef`) | unique | retried admission returns the **same** `callSessionId` and decision |
-| `callKey` (fraud, existing) | derived | `"cs:" + callSessionId` (≤128) | per tenant (existing `@@unique(tenantId, idempotencyKey)`) | binds 12R-8 holds to the session |
+| `callKey` (fraud, existing) | derived | `"cs:" + callSessionId` (≤128) | per tenant (existing `@@unique(tenantId, idempotencyKey)`) | binds 12R-8 holds to the session; the `cs:` prefix is reserved for the edge (tenant callers get 400), and a replay must match the stored request fingerprint (`fraud-call-authorization.v1.proposal.yaml`, F-BC-07) |
 | usage reservation key | derived | `"usage:" + callSessionId` | per tenant (ADR-0022 D4) | binds the billing hold |
 | `callLegId` | **derived, not minted** | UUIDv5(`TELVYN_LEG_NS`, `callSessionId` ‖ `legRole` ‖ `attemptIndex`) | global | both edge and control plane compute it without coordination |
 | `legRole` | — | `INGRESS` \| `EGRESS` | — | A-leg is `INGRESS/0`; each egress attempt `EGRESS/n` (n = 1…maxAttempts) |

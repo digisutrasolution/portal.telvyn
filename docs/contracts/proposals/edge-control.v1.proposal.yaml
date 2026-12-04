@@ -221,8 +221,8 @@ components:
         code: { type: string }
     MicrosString:
       type: string
-      pattern: "^[0-9]{1,19}$"
-      description: Non-negative integer micros (millionths of a currency unit) as a decimal string.
+      pattern: "^(0|[1-9][0-9]{0,15})$"
+      description: "Canonical non-negative integer micros (millionths of a currency unit) as a decimal string, no leading zeros; server rejects > 1e15 (ADR-0022 R5)."
     E164:
       type: string
       pattern: "^\\+[1-9][0-9]{1,14}$"

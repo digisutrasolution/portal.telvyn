@@ -194,10 +194,12 @@ RECEIVED ──admit req──► ADMITTING ──DENY / timeout / error──�
 
 - Each SIG/media host is a `TelecomNode` (ADR-0010) with a vaulted mTLS client credential (the 12O
   node-credential precedent). The edge-gateway authenticates **nodes**, not users: a new
-  **service-principal** path (`EdgeNodeGuard`: mTLS identity → active `TelecomNode` of kind
-  SIG/MEDIA, region-scoped) replaces JWT+tenant for C2/C3 (F-BC-04). It is not reachable with a user
-  token and a user is not reachable with a node identity. Proposed permission surface for WS-E review
-  in `docs/contracts/proposals/README.md`.
+  **service-principal** path (`EdgeNodeGuard`: mTLS identity → ACTIVE `TelecomNode` whose engine type
+  is `KAMAILIO`, in the deployment's environment; media relays never call the control plane) replaces
+  JWT+tenant for C2/C3 (F-BC-04). It is not reachable with a user token and a user is not reachable
+  with a node identity. It generalizes the ADR-0020 heartbeat authentication seam (fail-closed null
+  default). Full proposal: `docs/telecom/EDGE_SERVICE_PRINCIPAL_PROPOSAL.md`; permission surface in
+  `docs/contracts/proposals/README.md`.
 - Every node request carries `edgeNodeId`; the gateway rejects a body whose `edgeNodeId` differs from
   the authenticated identity.
 
