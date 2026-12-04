@@ -1,0 +1,165 @@
+asyncapi: 3.0.0
+info:
+  title: Telvyn telecom and usage events (PROPOSAL — not implemented)
+  version: 0.0.1-proposal
+  description: >
+    PROPOSAL ONLY (ADR-0032 / ADR-0033, Proposed). Internal domain events produced by the
+    edge-gateway and the rating/settlement workers through a transactional outbox in PostgreSQL.
+    The broker/transport is NOT chosen (OD-C14); channels below are logical. Delivery is
+    at-least-once; every consumer is idempotent on eventId and order-independent except where a
+    per-session sequence is stated. No event carries secrets; numbers appear only where the
+    consumer is a tenant-scoped telecom/billing store. Money = integer micros as decimal strings.
+defaultContentType: application/json
+channels:
+  callLifecycle:
+    address: telecom.call.lifecycle
+    description: Call/leg state transitions (ADR-0032 §5). Ordered per (callSessionId, edgeNodeId) by sequence.
+    messages:
+      callEvent: { $ref: "#/components/messages/CallEvent" }
+  cdrRecorded:
+    address: telecom.cdr.recorded
+    description: A raw leg record was durably accepted (custody taken). Triggers rating.
+    messages:
+      cdrRecorded: { $ref: "#/components/messages/CdrRecorded" }
+  cdrQuarantined:
+    address: telecom.cdr.quarantined
+    description: A record went to quarantine (ORPHAN/CONFLICT/SCHEMA/CLOCK_SKEW/NO_PARTITION). ORPHAN and CONFLICT are CRITICAL.
+    messages:
+      cdrQuarantined: { $ref: "#/components/messages/CdrQuarantined" }
+  usageRated:
+    address: billing.usage.rated
+    description: A deterministic rating result exists for a billable leg. Triggers settlement (timing OD-C08).
+    messages:
+      usageRated: { $ref: "#/components/messages/UsageRated" }
+  usageSettlement:
+    address: billing.usage.settlement
+    description: Settlement outcome (posting itself = WS-A / ADR-0034 / owner-approved posting matrix).
+    messages:
+      usageSettlement: { $ref: "#/components/messages/UsageSettlement" }
+  edgeConfigApplied:
+    address: telecom.edge.config.applied
+    description: htable apply result per node (ADR-0013 semantics; PENDING_RECONCILIATION on timeout).
+    messages:
+      edgeConfigApplied: { $ref: "#/components/messages/EdgeConfigApplied" }
+operations:
+  publishCallEvent: { action: send, channel: { $ref: "#/channels/callLifecycle" } }
+  publishCdrRecorded: { action: send, channel: { $ref: "#/channels/cdrRecorded" } }
+  publishCdrQuarantined: { action: send, channel: { $ref: "#/channels/cdrQuarantined" } }
+  publishUsageRated: { action: send, channel: { $ref: "#/channels/usageRated" } }
+  publishUsageSettlement: { action: send, channel: { $ref: "#/channels/usageSettlement" } }
+  publishEdgeConfigApplied: { action: send, channel: { $ref: "#/channels/edgeConfigApplied" } }
+components:
+  messages:
+    CallEvent:
+      payload: { $ref: "#/components/schemas/CallEventEnvelope" }
+    CdrRecorded:
+      payload:
+        allOf:
+          - { $ref: "#/components/schemas/Envelope" }
+          - type: object
+            required: [cdrRecordId, callSessionId, callLegId, tenantId, recordKind, recordVersion, startedAt]
+            properties:
+              cdrRecordId: { type: string, format: uuid }
+              callSessionId: { type: string, format: uuid }
+              callLegId: { type: string, format: uuid }
+              tenantId: { type: string, format: uuid }
+              recordKind: { type: string, enum: [INTERIM, FINAL] }
+              recordVersion: { type: integer, minimum: 0 }
+              startedAt: { type: string, format: date-time }
+    CdrQuarantined:
+      payload:
+        allOf:
+          - { $ref: "#/components/schemas/Envelope" }
+          - type: object
+            required: [quarantineId, reason, severity]
+            properties:
+              quarantineId: { type: string, format: uuid }
+              reason: { type: string, enum: [ORPHAN, CONFLICT, SCHEMA, CLOCK_SKEW, NO_PARTITION] }
+              severity: { type: string, enum: [WARNING, CRITICAL] }
+              cdrRecordId: { type: string, format: uuid }
+              callLegId: { type: string, format: uuid }
+    UsageRated:
+      payload:
+        allOf:
+          - { $ref: "#/components/schemas/Envelope" }
+          - type: object
+            required: [ratingId, callSessionId, callLegId, tenantId, currency, totalChargeMicros, tariffVersionId, ratingPolicyId, inputsHash]
+            properties:
+              ratingId: { type: string, format: uuid }
+              supersedesRatingId: { type: string, format: uuid }
+              callSessionId: { type: string, format: uuid }
+              callLegId: { type: string, format: uuid }
+              tenantId: { type: string, format: uuid }
+              currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+              billedSeconds: { type: integer, minimum: 0 }
+              totalChargeMicros: { $ref: "#/components/schemas/MicrosString" }
+              tariffVersionId: { type: string, format: uuid }
+              ratingPolicyId: { type: string, format: uuid }
+              ratingFunctionVersion: { type: string }
+              inputsHash: { type: string, pattern: "^[0-9a-f]{64}$" }
+    UsageSettlement:
+      payload:
+        allOf:
+          - { $ref: "#/components/schemas/Envelope" }
+          - type: object
+            required: [callSessionId, callLegId, ratingId, outcome, idempotencyKey]
+            properties:
+              callSessionId: { type: string, format: uuid }
+              callLegId: { type: string, format: uuid }
+              ratingId: { type: string, format: uuid }
+              idempotencyKey: { type: string, description: "usage-settle:{callSessionId}:{callLegId}" }
+              outcome: { type: string, enum: [SETTLED, SETTLEMENT_EXCEPTION, UNCOLLECTED, DISPUTED] }
+              ledgerTransactionId: { type: string, format: uuid }
+              exceptionReason: { type: string, enum: [RESERVATION_EXPIRED_INSUFFICIENT_FUNDS, ACCOUNT_NOT_ACTIVE, CURRENCY_MISMATCH, LATE_AFTER_PERIOD_CLOSE, OTHER] }
+    EdgeConfigApplied:
+      payload:
+        allOf:
+          - { $ref: "#/components/schemas/Envelope" }
+          - type: object
+            required: [nodeId, desiredFingerprint, outcome]
+            properties:
+              nodeId: { type: string, format: uuid }
+              desiredFingerprint: { type: string, pattern: "^[0-9a-f]{64}$" }
+              appliedFingerprint: { type: string, pattern: "^[0-9a-f]{64}$" }
+              outcome: { type: string, enum: [OK, APPLY_INCOMPLETE, PENDING_RECONCILIATION, UNAVAILABLE] }
+              priorityLane: { type: boolean, description: "true for kill-switch-only applies" }
+  schemas:
+    MicrosString:
+      type: string
+      pattern: "^[0-9]{1,19}$"
+    Envelope:
+      type: object
+      required: [eventId, eventType, schemaVersion, occurredAt]
+      properties:
+        eventId: { type: string, format: uuid, description: "UUIDv7; consumer dedup key." }
+        eventType: { type: string }
+        schemaVersion: { type: integer, minimum: 1 }
+        occurredAt: { type: string, format: date-time }
+        correlationId: { type: string, format: uuid, description: "= callSessionId where applicable." }
+    CallEventEnvelope:
+      type: object
+      additionalProperties: false
+      required: [eventId, eventType, schemaVersion, occurredAt, edgeNodeId, callSessionId, sequence]
+      properties:
+        eventId: { type: string, format: uuid }
+        eventType:
+          type: string
+          enum: [call.admitted, call.rejected, call.leg.state_changed, call.answered, call.ended, call.lost]
+        schemaVersion: { type: integer, const: 1 }
+        occurredAt: { type: string, format: date-time, description: "Edge clock, ms precision." }
+        edgeNodeId: { type: string, format: uuid }
+        callSessionId: { type: string, format: uuid }
+        sequence: { type: integer, minimum: 1, description: "Strictly increasing per (callSessionId, edgeNodeId)." }
+        callLegId: { type: string, format: uuid }
+        sessionState:
+          type: string
+          enum: [RECEIVED, ADMITTING, REJECTED, ROUTING, PROCEEDING, ALERTING, ANSWERED, CANCELLED, FAILED, COMPLETED, TERMINATED, LOST]
+        legState:
+          type: string
+          enum: [CREATED, TRYING, EARLY, CONFIRMED, ENDED, FAILED]
+        legRole: { type: string, enum: [INGRESS, EGRESS] }
+        attemptIndex: { type: integer, minimum: 0, maximum: 20 }
+        sipCode: { type: integer, minimum: 100, maximum: 699 }
+        terminationCause:
+          type: string
+          enum: [NORMAL, CALLER_CANCEL, MAX_DURATION, KILL_SWITCH, REAUTH_DENIED, ALL_TARGETS_FAILED, EDGE_ERROR, NODE_LOST]
