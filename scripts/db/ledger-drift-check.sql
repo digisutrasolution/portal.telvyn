@@ -1056,6 +1056,14 @@ BEGIN
          'billing.bank_recon_exception_open(uuid,uuid,text,uuid,uuid,text)',
          'billing.bank_recon_exception_propose(uuid,uuid,uuid,uuid,uuid,text)',
          'billing.bank_recon_exception_decide(uuid,uuid,uuid,uuid,uuid,text,text,text)');
+    -- SEC-RLS-001 prototype (ADR-0030, Proposed; feat/ws-e-rls-prototype only): the RLS context
+    -- helpers (SECURITY INVOKER) and the three platform-actor definer readers; pinned below in
+    -- RLS_PROTOTYPE_DRIFT_OK.
+    CONTINUE WHEN NOT r.secdef AND r.who = 'telvyn_app' AND r.sig IN ('telvyn_rls.tenant_id()', 'telvyn_rls.user_id()');
+    CONTINUE WHEN r.secdef AND r.who = 'telvyn_app' AND r.sig IN (
+         'telvyn_rls.platform_sip_trunks(uuid[])',
+         'telvyn_rls.platform_routing_profiles(uuid[])',
+         'telvyn_rls.spend_reservations_due(timestamp without time zone,integer)');
     RAISE EXCEPTION 'DRIFT: % may execute % (security definer: %) - not on its allow-list (TB-R2)', r.who, r.sig, r.secdef;
   END LOOP;
   -- ... and the finance allow-list is complete (no silent loss either).
@@ -2161,3 +2169,77 @@ END
 $$;
 
 \echo 'BANK_RECON_DRIFT_OK: reconciliation definers (no ledger writes, actor hold, step-up), PLATFORM reads, table guards, deferred RC090, uniqueness, FA006 superset, policies and ACLs verified.'
+
+-- ---------------------------------------------------------------------------
+-- SEC-RLS-001 prototype (ADR-0030, Proposed). Pins the exact RLS state of the 8 step-1
+-- telecom / fraud tables and the telvyn_rls functions. Design facts pinned as-is (see
+-- docs/security/WS-E-RLS-PROTOTYPE.md R-2 / R-4): RLS is ENABLED and NOT FORCED, and the
+-- table owner is telvyn_migrator (deploy + fixture identity, never a runtime login).
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+  rls_tables constant text[] := ARRAY['DestinationRule','FraudEvent','LcrPolicy','RoutingProfile','SipTrunk','SpendLimit','SpendReservation','VelocityLimit'];
+  v_txt text;
+  n integer;
+  r record;
+BEGIN
+  -- RLS on exactly the 8 tables, all ENABLED / NOT FORCED / owned by telvyn_migrator.
+  SELECT string_agg(c.relname || ':' || c.relforcerowsecurity || ':' || pg_get_userbyid(c.relowner), ',' ORDER BY c.relname)
+    INTO v_txt FROM pg_class c WHERE c.relrowsecurity;
+  IF v_txt IS DISTINCT FROM (SELECT string_agg(t || ':false:telvyn_migrator', ',' ORDER BY t) FROM unnest(rls_tables) t) THEN
+    RAISE EXCEPTION 'DRIFT: RLS table set / FORCE / owner changed (SEC-RLS-001): %', coalesce(v_txt, '<none>');
+  END IF;
+  -- The policy set (33 policies) is pinned byte-for-byte.
+  SELECT md5(string_agg(tablename || '|' || policyname || '|' || cmd || '|' || array_to_string(roles, ',') || '|' ||
+                        coalesce(qual, '') || '|' || coalesce(with_check, ''), E'\n' ORDER BY tablename, policyname))
+    INTO v_txt FROM pg_policies WHERE schemaname = 'public';
+  IF v_txt IS DISTINCT FROM 'b5f6334bb5be42841c82fc825a1b4cbf' THEN
+    RAISE EXCEPTION 'DRIFT: RLS policy set changed (SEC-RLS-001): md5 %', coalesce(v_txt, '<none>');
+  END IF;
+  -- No role may bypass RLS except a superuser (environment bootstrap admin); no runtime or deploy
+  -- login is superuser or BYPASSRLS.
+  SELECT string_agg(rolname, ',') INTO v_txt FROM pg_roles WHERE rolbypassrls AND NOT rolsuper;
+  IF v_txt IS NOT NULL THEN RAISE EXCEPTION 'DRIFT: non-superuser role(s) with BYPASSRLS (SEC-RLS-001): %', v_txt; END IF;
+  SELECT string_agg(rolname, ',') INTO v_txt FROM pg_roles
+   WHERE rolname IN ('telvyn_app','telvyn_authn','telvyn_finance','telvyn_migrator','telvyn_rls_definer') AND (rolbypassrls OR rolsuper);
+  IF v_txt IS NOT NULL THEN RAISE EXCEPTION 'DRIFT: telvyn role(s) with BYPASSRLS / SUPERUSER (SEC-RLS-001): %', v_txt; END IF;
+  -- Definer owner: NOLOGIN, no members, no CREATE on any schema.
+  SELECT count(*) INTO n FROM pg_roles WHERE rolname = 'telvyn_rls_definer' AND NOT rolcanlogin AND NOT rolinherit;
+  IF n <> 1 THEN RAISE EXCEPTION 'DRIFT: telvyn_rls_definer missing or not NOLOGIN NOINHERIT (SEC-RLS-001)'; END IF;
+  SELECT count(*) INTO n FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE g.rolname = 'telvyn_rls_definer';
+  IF n <> 0 THEN RAISE EXCEPTION 'DRIFT: telvyn_rls_definer has % member(s) (SEC-RLS-001)', n; END IF;
+  IF has_schema_privilege('telvyn_rls_definer', 'telvyn_rls', 'CREATE') OR has_schema_privilege('telvyn_rls_definer', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_rls_definer holds CREATE on a schema (SEC-RLS-001)';
+  END IF;
+  -- Exactly six telvyn_rls functions; security mode, owner, search_path, ACL and body pinned.
+  FOR r IN
+    SELECT * FROM (VALUES
+      ('tenant_id',                 false, 'telvyn_migrator',    NULL::text,                         '{telvyn_migrator=X/telvyn_migrator,telvyn_app=X/telvyn_migrator,telvyn_rls_definer=X/telvyn_migrator}', 'ce02d0e64d21716dea24318eb9a47158'),
+      ('user_id',                   false, 'telvyn_migrator',    NULL::text,                         '{telvyn_migrator=X/telvyn_migrator,telvyn_app=X/telvyn_migrator,telvyn_rls_definer=X/telvyn_migrator}', '3da6184b659b64e4b07b8e5026085dc5'),
+      ('is_platform_actor',         true,  'telvyn_rls_definer', 'search_path=pg_catalog, public',   '{telvyn_rls_definer=X/telvyn_rls_definer}',                                                          '03b5dbc44bec4bc63616cd4d9eeffe0a'),
+      ('platform_sip_trunks',       true,  'telvyn_rls_definer', 'search_path=pg_catalog, public',   '{telvyn_rls_definer=X/telvyn_rls_definer,telvyn_app=X/telvyn_rls_definer}',                          'b997356537d629c0d498cc89cc2d8f12'),
+      ('platform_routing_profiles', true,  'telvyn_rls_definer', 'search_path=pg_catalog, public',   '{telvyn_rls_definer=X/telvyn_rls_definer,telvyn_app=X/telvyn_rls_definer}',                          '069ce6dccc59c78bd456e18214cb1931'),
+      ('spend_reservations_due',    true,  'telvyn_rls_definer', 'search_path=pg_catalog, public',   '{telvyn_rls_definer=X/telvyn_rls_definer,telvyn_app=X/telvyn_rls_definer}',                          '1831f4f55225ed310a927d1b047f0ab7')
+    ) AS e(fname, secdef, owner, cfg, acl, body)
+  LOOP
+    SELECT count(*) INTO n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+     WHERE s.nspname = 'telvyn_rls' AND p.proname = r.fname AND p.prosecdef = r.secdef
+       AND pg_get_userbyid(p.proowner) = r.owner
+       AND array_to_string(p.proconfig, ';') IS NOT DISTINCT FROM r.cfg
+       AND p.proacl::text = r.acl AND md5(p.prosrc) = r.body;
+    IF n <> 1 THEN RAISE EXCEPTION 'DRIFT: telvyn_rls.% security mode / owner / search_path / ACL / body changed (SEC-RLS-001)', r.fname; END IF;
+  END LOOP;
+  SELECT count(*) INTO n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace WHERE s.nspname = 'telvyn_rls';
+  IF n <> 6 THEN RAISE EXCEPTION 'DRIFT: telvyn_rls has % functions, expected 6 (SEC-RLS-001)', n; END IF;
+  -- No PUBLIC EXECUTE on any telvyn_rls function; authn / finance reach none of them nor the 8 tables.
+  SELECT count(*) INTO n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+   WHERE s.nspname = 'telvyn_rls' AND (has_function_privilege('public', p.oid, 'EXECUTE')
+      OR has_function_privilege('telvyn_authn', p.oid, 'EXECUTE') OR has_function_privilege('telvyn_finance', p.oid, 'EXECUTE'));
+  IF n <> 0 THEN RAISE EXCEPTION 'DRIFT: % telvyn_rls function(s) executable by PUBLIC / authn / finance (SEC-RLS-001)', n; END IF;
+  SELECT count(*) INTO n FROM information_schema.role_table_grants
+   WHERE table_schema = 'public' AND table_name = ANY (rls_tables) AND grantee IN ('telvyn_authn','telvyn_finance','PUBLIC');
+  IF n <> 0 THEN RAISE EXCEPTION 'DRIFT: authn / finance / PUBLIC hold % grant(s) on RLS tables (SEC-RLS-001)', n; END IF;
+END
+$$;
+
+\echo 'RLS_PROTOTYPE_DRIFT_OK: 8 RLS tables (enabled, not forced, migrator-owned), pinned policy set, no non-superuser BYPASSRLS, NOLOGIN definer owner, 6 telvyn_rls functions (mode, owner, search_path, ACL, body) and authn/finance/PUBLIC denials verified.'
