@@ -24,6 +24,16 @@
 
 ## Current phase
 
+> **Launch C0 (2026-12-04) — parallel-workstream foundation; not a product phase.** Branch
+> `chore/launch-c0-test-environments` (worktree `D:\Claude Dev\portal.telvyn-launch-control`) from `main`
+> `f32a378` (PR #50). No migration (47), no application code, nothing deployed; Commercial Beta NOT READY.
+> Adds the `ws-a` / `ws-e` E2E profiles and Compose environments, protects 5434/6381 (D9), retires
+> `local-isolated`, and adds the launch-control tooling (heavy-job lock, integration queue, shared-file
+> leases, migration allocation) and `.gitattributes` LF pinning for migrations — see
+> `docs/LAUNCH_CONTROL.md`. Wave 1 (WS-A 13-3F hardening, WS-E security baseline, WS-F production
+> architecture; WS-D queued) starts from C0's merge. ADR-0029 is not accepted: no reversal or refund
+> posting is implemented.
+
 **Phase 13-1B+C MERGED (`main`, PR #21) — atomic financial ledger foundation
 IMPLEMENTED + VERIFIED; NOT deployed to production.** Implements
 ADR-0022 (Accepted) / `LEDGER_FOUNDATION.md` (LF-01..LF-10, R1..R6). One additive migration
@@ -1436,6 +1446,7 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-12-02 | **Phase 13-3D — financial balances, history and statements IMPLEMENTED + VERIFIED** (ADR-0027 Accepted). Worktree `D:\Claude Dev\portal.telvyn-13-3d`, branch `feat/phase-13-3d-financial-statements` from `4eecc99`. Migrations 38 (policy + five read definers) and 39 (cursor resolution, platform transaction counts). Governed `billing.balance.read`; web Billing screens. Query plans at 1 / 2k / 20k transactions (acceptance §4F). PR #47 CI ids recorded. Full E2E 609 (606 / 3 skipped), unit 909, web 270, builds green. Security review: no critical / high / medium. Not deployed. |
 | 2026-12-03 | **Phase 13-3E — bank reconciliation and financial exception management IMPLEMENTED + VERIFIED** (ADR-0028 Accepted, FUND-RECON-001). Worktree `D:\Claude Dev\portal.telvyn-13-3e`, branch `feat/phase-13-3e-bank-reconciliation` from `34660f1`. Migrations 40–47 (tables, governed PLATFORM keys, definers; set-based import, SoD, readers without JIT, 2,000-row cap, by-id account read). PR #48 CI ids recorded (acceptance §4G). Full E2E 635 (632 / 3 skipped), unit 976, web 284, builds green, scratch 22 replay 47/47. Security review 0 critical / 0 high; medium SoD fixed; RECON-LOCK-001 / RATE / OWNER deferred. Browser OBSERVED; axe NOT RUN. Not deployed. |
 | 2026-12-03 | **Phase 13-3E acceptance closure** (ADR-0028 A11, acceptance §4H). Branch `feat/phase-13-3e-acceptance-closure` from `32094dd`; no migration. E2E C9 (DB-boundary SoD), JIT-scope drift rule with before / after plans, staffing minimum, responsive fixes, browser re-check, PR #49 CI ids (incl. post-merge flake). Full E2E 636 (633 / 3 skipped), unit 976, web 284. Evidence synthetic; not deployed. |
+| 2026-12-04 | **Launch C0 — test environments and launch control.** PR #50 release verified (`main` `f32a378`; post-merge CI 144966532458 + audit 144966531931 green). Branch `chore/launch-c0-test-environments`: guard protects 5434/6381, retires `local-isolated`, adds `ws-a`/`ws-e` profiles + Compose files + `ws-env.ps1`; `heavy-job.ps1`, `queue.ps1`, `lease.ps1`, `migration.ps1`; `.gitattributes` LF for migrations. EXECUTED: guard unit 78/78, static safety 106/106, API typecheck + lint; tooling self-test 33/33; live guard negatives 16/16 + Gate B MISSING_DB_MARKER on unmarked ws-a; ws-e bootstrapped from empty (47 migrations, checksums 47/47 vs LF blobs, drift 18/18 sections, privilege 5/5), focused E2E 20/20. `telvyn_ws_a` was migrated from a CRLF checkout before the fix (drift R15 fails there) — rebuild needs owner authorization. Full regression NOT RUN (free memory below the 2,500 MB floor). Not deployed. |
 
 ## Launch Wave 1 — WS-E security baseline (2026-12-04)
 
