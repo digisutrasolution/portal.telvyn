@@ -1,7 +1,8 @@
 # ADR-0030 — PostgreSQL Row-Level Security for tenant isolation (data-layer enforcement)
 
-- **Status:** Proposed — **NOT accepted.** Design only. Nothing in this ADR is active in any
-  environment; production RLS activation is a separate owner decision after the prototype (§9).
+- **Status:** Proposed — **NOT accepted.** Not active in any environment except the experimental
+  prototype on profile `ws-e` (§9.1, WS-E Step 6, owner-approved; see `docs/security/WS-E-RLS-PROTOTYPE.md`);
+  production RLS activation is a separate owner decision after the prototype (§9).
 - **Date:** 2026-12-04
 - **Deciders:** Owner (pending). Author: WS-E security baseline (launch Wave 1).
 - **Supersedes (when accepted):** ADR-0005 (RLS deferral). **Refines:** ADR-0004 layer 3.
@@ -151,3 +152,32 @@ statement (InitPlan), keeping the existing `tenantId` indexes usable.
   interactive transaction?
 - Q2: denormalise `tenantId` onto join tables vs `EXISTS` policies?
 - Q3: is a break-glass support path wanted at all before Commercial Beta?
+
+## 11. Proposed amendment A1 — owner identity, FORCE, threat-model scope (WS-E Step 6, 2026-12-04)
+
+**Status: Proposed.** This is an owner decision. It is not implemented anywhere, and the ADR as a
+whole stays Proposed. Evidence: `docs/security/WS-E-RLS-PROTOTYPE.md` (Step 6, Threat model).
+
+1. **Scope statement.** As prototyped, RLS protects against **application query bugs only**: missing or
+   wrong tenant scoping, cross-tenant writes, and context leakage across pooled connections. It does
+   **not** protect against:
+   - a compromised API process or a stolen `telvyn_app` credential: the caller sets `app.tenant_id`
+     itself and can forge it;
+   - the table owner `telvyn_migrator`: a LOGIN role, and the table is not FORCED (R-2, R-4);
+   - the bootstrap superuser.
+   §8 "Positive" is read with this limit.
+2. **NOLOGIN owner.** Protected tables are owned by a NOLOGIN role. The deploy login joins it
+   `WITH INHERIT FALSE, SET TRUE` only during a migration, the same pattern as `telvyn_ledger_fn`,
+   `telvyn_fin_gov` and `telvyn_rls_definer`. This replaces the §7.4 wording "no LOGIN role owns a
+   protected table", which is false today.
+3. **FORCE ROW LEVEL SECURITY** on the protected tables once (2) is in place.
+4. **E2E fixtures move to a non-owner identity**: a dedicated test-profile-only LOGIN role with
+   per-table grants and narrowly scoped policies. Today the fixtures run as the owner, which is
+   what prevents FORCE.
+5. **Migration safety.** A definer-owner transfer grants CREATE on the schema to the new owner only
+   around `ALTER … OWNER` and revokes it in the same migration. Every RLS migration is dry-run as the
+   migrator in a rolled-back transaction first. A production migration must never need a manual
+   `migrate resolve`.
+6. **Follow-up ADR (not part of A1).** A signed or session-bound context setter: a SECURITY DEFINER
+   function that verifies a token signed outside the API process. This is required before any claim
+   of database-enforced isolation against a compromised API.

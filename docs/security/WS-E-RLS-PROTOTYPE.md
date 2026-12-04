@@ -76,7 +76,124 @@ policy effect. Re-measure at volume (gate 7.6).
   cover the scoped client, but not (b). The choices are a request-scoped interactive transaction, or an
   explicit `rls.tx(ctx, fn)` helper used by (a) and (b).
 
-## Not done (needs a controller / owner decision)
+
+## Step 6 — persistent prototype on ws-e (owner-approved; 2026-12-04)
+
+Environment, checksums, reproduction and cleanup: `portal.telvyn-launch/evidence/ws-e/rls/ENVIRONMENT.md`.
+ws-e is now an **experimental RLS environment**; no other database has the policies; ADR-0030 stays Proposed.
+
+**Data path (R-1 / R-3 resolved on this branch).**
+- **Scoped client.** Inside a request, every scoped operation runs as one batch transaction
+  `[set_config(app.tenant_id, app.user_id, true), query]`. The app-layer `tenantId` scoping is
+  unchanged.
+- **`prisma.rls`.** By-id writes after the ownership proof use `prisma.rls`, which carries the
+  context and refuses outside a request.
+- **Interactive units.** `withRls(actor, fn)` sets the context as the first statement of the same
+  transaction.
+- **Cross-tenant paths.** These go only through three named SECURITY DEFINER readers, each of which
+  re-checks a PLATFORM membership in the database:
+  - `platform_sip_trunks` and `platform_routing_profiles`, used by engine assignments;
+  - `spend_reservations_due`, used by the expiry sweep, which then writes per tenant.
+
+**R-4 (new).** RLS is ENABLED, **not FORCED**. The owner `telvyn_migrator` is also the E2E fixture
+identity, so FORCE would break the fixtures. FORCE would also not stop an owner, who can run
+`NO FORCE`. See the threat model below.
+
+| Gate | Result | Evidence |
+|---|---|---|
+| Apply (additive, `prisma migrate deploy`) | EXECUTED. 49 applied; the 47 originals' checksums equal their LF blobs. The first attempt of 000100 failed (42501, owner transfer needs CREATE on the schema) and rolled back fully; the fixed migration applied. | ENVIRONMENT.md |
+| Existing drift / privilege checks | EXECUTED. Drift **19/19 OK** (18 unchanged + new `RLS_PROTOTYPE_DRIFT_OK`, under a controller lease). Privilege **5/5 OK**. | checks-after-apply.txt |
+| Drift section catches regressions | EXECUTED. 5 of 5 mutations caught, each in a rolled-back transaction: FORCE, a USING(true) policy, a grant on `is_platform_actor`, a reset search_path, RLS on a 9th table. | — |
+| `rls-checks.sql` invariants | EXECUTED. `RLS_CHECK_OK`, policy_md5 `b5f6334b…`. | — |
+| 7.1–7.3, persistent mode | EXECUTED. `RLS_GATES_OK` on 8/8 tables; state after rollback as expected. | heavy log |
+| 7.4 full E2E with RLS; RLS E2E suite (`test/rls-prototype.e2e.test.ts`) | **NOT RUN.** E2E target guard B refuses (`MIGRATION_INCOMPLETE`) because of the hand-resolved rolled-back row of the failed attempt. Deleting it is not authorized; the owner chooses between (A) deleting the row and (B) a controlled rebuild. | — |
+| 7.5 platform / worker / finance paths | Unit-tested (fakes) and DB-level (gates and dry runs). **NOT RUN** end-to-end; blocked by guard B. | — |
+| 7.6 performance, DB level | EXECUTED (rolled back; 50 tenants, 50k FraudEvent rows). Owner path without RLS **99.8 µs**, `telvyn_app` with RLS **142–143 µs** per iteration of 2 indexed statements: about +21 µs per statement. The plan is the same index scan plus a one-time filter. One `set_config` pair costs **2.7 µs**. | perf-sql.txt |
+| 7.6 app round trip / pool overhead | **NOT RUN.** It is in the RLS E2E suite (`RLS_BENCH`), which is blocked by guard B. Expected cost: the batch transaction adds BEGIN, set_config and COMMIT round trips per operation. | — |
+| Unit tests | EXECUTED. `src/infra src/fraud src/telecom`: 317/317, plus 3 new `withRls` tests (`rls-context.test.ts` 13/13). typecheck and eslint clean. | — |
+
+## Threat model (Step 6) — what this RLS design does and does NOT protect
+
+**Can a compromised app or a stolen `telvyn_app` credential forge the tenant context? YES.**
+`app.tenant_id` / `app.user_id` are plain custom GUCs. Any session logged in as `telvyn_app` can run
+`SELECT set_config('app.tenant_id', '<any tenant uuid>', true)` and then read or write that tenant's rows
+on the 8 tables. **RLS in this design does NOT protect against a compromised API process, remote code
+execution in the API, or a leaked `telvyn_app` password/URL.** It is not an authentication boundary.
+
+What it DOES protect against (verified by the E2E and gates on ws-e):
+- application-layer scoping bugs: a query that forgets `where: { tenantId }`, a wrong include, a
+  `findUnique` by a guessed id, a new endpoint that skips the scoped client — the database returns
+  0 rows / refuses the write instead of leaking (fail closed, including no context and an empty context);
+- cross-tenant writes from a correct-context request (`WITH CHECK` refuses inserting for, or moving a row
+  to, another tenant);
+- context leakage between requests on pooled connections (transaction-local `set_config`; a session-level
+  setting is banned by a source test);
+- worker / admin over-reach: there is no BYPASSRLS runtime role and no blanket admin policy; cross-tenant
+  reads go only through 3 named SECURITY DEFINER readers that re-check, inside the database, that the
+  context user is an ACTIVE member of an ACTIVE PLATFORM tenant;
+- `telvyn_authn` / `telvyn_finance` gain no access to these tables (no grants, no policies).
+
+Residual limitations (first-class; together they mean RLS here protects against **application query
+bugs only**):
+- **R-4 — owner bypass.** RLS is ENABLED, not FORCED, so the table owner `telvyn_migrator` (a LOGIN
+  role: deploy identity and E2E fixture identity) reads and writes every row. A stolen migrator
+  credential is not stopped by RLS.
+- **R-2 — LOGIN owner.** The owner is a LOGIN role (ADR-0030 §7.4 "no LOGIN role owns a protected
+  table" is false today); even FORCE would not bind it, because an owner can `ALTER TABLE … NO FORCE`.
+- **Superuser.** The environment bootstrap superuser `telvyn` holds SUPERUSER (hence BYPASSRLS). A
+  stolen superuser credential is not stopped by RLS (nor by anything else in the database).
+- **Context forging** (above). The definer readers raise the bar only slightly: forging a platform call
+  needs a real (tenant, user) pair with an ACTIVE PLATFORM membership — ids an attacker who controls the
+  app process can read from the `Membership`/`Tenant` tables the app already has access to.
+- **Table owner is not bound** (R-4): RLS is ENABLED, not FORCED. `telvyn_migrator` (LOGIN, owner, also
+  the E2E fixture identity) sees everything; FORCE would not help because an owner can `ALTER TABLE …
+  NO FORCE`. The migrator credential must stay out of every runtime.
+- Only 8 tables are covered. Identity, DID inventory, CDR/usage and financial tables are still protected
+  by the app layer only.
+- `SECURITY DEFINER` functions are a privileged surface (pinned `search_path`, no PUBLIC EXECUTE,
+  hardened and pinned by `rls-checks.sql`, but every new one needs review).
+- Policies cost a per-statement InitPlan and every scoped operation becomes a 2-statement transaction
+  (measured below).
+
+Stronger designs (not prototyped; each needs its own ADR decision):
+1. **Signed context setter.** Replace raw `set_config` with `telvyn_rls.set_context(token)`, a SECURITY
+   DEFINER function that verifies an HMAC/Ed25519-signed, short-lived (tenant, user, session, expiry) token
+   with a key the `telvyn_app` role cannot read (held by a NOLOGIN owner, or in a pg extension / external
+   KMS), and REVOKE direct writes to `app.*` (policies read a definer-maintained value, e.g. a
+   `pg_temp`/backend-local table owned by the definer). A stolen DB credential alone then no longer
+   suffices; the signing key must also be stolen — but if the signer lives in the same API process, a
+   process compromise still forges it. Real gain only when the signer is outside the API (e.g. the
+   auth service / gateway signs, the API only forwards).
+2. **Session-bound context.** The setter checks the token against a server-side session row
+   (`Session` id, not revoked, not expired) so a forged context needs a live session of that tenant.
+3. **Per-tenant DB roles** (`SET ROLE tenant_<id>` from a NOINHERIT login): isolation by grants rather
+   than GUCs; strongest DB-side separation but role-count, pooling and migration cost grow with tenants.
+   Same caveat: the login that can `SET ROLE` to every tenant role can still pick any tenant.
+4. **Separate runtime credentials per trust zone** (public API vs worker vs platform admin), so a leak
+   of the public API credential cannot reach the definer readers.
+
+**Proposed ADR-0030 amendment (Status: Proposed — owner decision, not implemented).**
+1. Move ownership of every RLS-protected table to a **NOLOGIN owner role** (e.g. `telvyn_schema_owner`);
+   the deploy login joins it `WITH INHERIT FALSE, SET TRUE` only for the duration of a migration (the
+   same pattern already used for `telvyn_ledger_fn` / `telvyn_fin_gov` / `telvyn_rls_definer`).
+2. **FORCE ROW LEVEL SECURITY** on the protected tables, so even the owner role is bound outside
+   explicit, reviewed definer paths.
+3. **Move E2E fixtures to a non-owner identity** (a dedicated `telvyn_fixture` LOGIN role with
+   per-table grants and its own narrowly-scoped policies, test profiles only) so FORCE does not break
+   fixtures and no runtime or test login owns a protected table.
+4. Keep the bootstrap superuser out of every application and CI path except environment bootstrap;
+   document it as outside the RLS threat model.
+
+**ADR-0030 acceptance recommendation.** Accept ADR-0030 **as defense-in-depth against application
+scoping bugs only**, with the wording changed to say explicitly that it does not defend against a
+compromised app or a stolen `telvyn_app` credential, and with: (a) the amendment above (NOLOGIN owner, FORCE, non-owner fixtures) as a precondition for any
+claim beyond "application query bugs"; (b) `rls-checks.sql` promoted into CI next to the existing
+drift and privilege checks (lease needed); (c) the per-operation transaction cost accepted (Q1) based on
+the measurement below; (d) rollout table family by table family, each with the same E2E pattern. Treat
+signed / session-bound context (designs 1-2) as a separate follow-up ADR before any claim of
+"database-enforced isolation against a compromised API". App-layer scoping stays mandatory and unchanged.
+
+## Not done (needs a controller / owner decision) — step 1 text, superseded by Step 6 above
 
 Gates 7.4 (full E2E with RLS on), 7.5 (platform, worker and finance paths) and 7.6 (latency) need the
 policies applied **persistently** plus the data-path refactor of R-1. Applying them to ws-e before the
