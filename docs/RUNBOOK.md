@@ -348,8 +348,8 @@ node -r @swc-node/register scripts/probe-live-engine.ts "<dir with client.crt/cl
 ```
 Or the opt-in integration test:
 ```bash
-# INC-DB-001B: E2E files run only through the guarded lane. Set the isolated
-# local-isolated profile variables first (docs/DEVOPS.md, "Isolated E2E regression").
+# INC-DB-001B: E2E files run only through the guarded lane. Set an approved profile's
+# variables first, e.g. ws-a (docs/DEVOPS.md, "Guarded E2E regression"); local-isolated is retired.
 ENGINE_LIVE_MTLS_DIR="<dir>" corepack pnpm test:e2e test/telecom-engine-live.e2e.test.ts
 ```
 To wire the running API to the live engine, set in `apps/api/.env`:

@@ -1,0 +1,66 @@
+# Telvyn — DISPOSABLE launch workstream data plane (E2E profile `ws-e`, launch C0).
+#
+# One environment per launch workstream (WS-E); never shared with another
+# workstream, never a production or staging database. DEDICATED, NON-PRODUCTION,
+# loopback-only: its own Compose project, containers, network and named volume.
+# Never the protected native PostgreSQL/Redis (5432/6379), FMC (5433/6380) or
+# telvyn-ledger-dev (5434/6381), nor local-verify (5435/6382) or verify-clean
+# (5436/6383).
+#
+# Provision ONLY through scripts/launch/ws-env.ps1 (docs/LAUNCH_CONTROL.md), which
+# generates the gitignored .env.ws-e (random per-environment secrets, never printed)
+# and verifies container identity before any bootstrap:
+#   powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action up
+#
+# Images match the approved isolated environments: postgres:18-alpine, redis:7-alpine.
+name: telvyn-ws-e
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: telvyn-ws-e-pg
+    restart: "no"
+    environment:
+      # Fixed identity: the bootstrap superuser mirrors the CI service (`telvyn`), so the
+      # unmodified CI bootstrap / grant / privilege-check scripts apply as-is.
+      POSTGRES_USER: telvyn
+      POSTGRES_DB: telvyn_ws_e
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env.ws-e}
+    ports:
+      - "127.0.0.1:5438:5432"            # loopback only; never 0.0.0.0
+    volumes:
+      - telvyn_ws_e_pgdata:/var/lib/postgresql
+    networks:
+      - ws_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U telvyn -d telvyn_ws_e"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    # Hardening: no host networking, no privileged mode, no docker socket mount.
+
+  redis:
+    image: redis:7-alpine
+    container_name: telvyn-ws-e-redis
+    restart: "no"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6385:6379"            # loopback only; never 0.0.0.0
+    networks:
+      - ws_net
+    # No volume: disposable, intentionally non-persistent test state.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+networks:
+  ws_net:
+    name: telvyn-ws-e_net
+
+volumes:
+  telvyn_ws_e_pgdata:
+    name: telvyn_ws_e_pgdata

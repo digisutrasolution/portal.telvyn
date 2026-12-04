@@ -1107,8 +1107,10 @@ privileged or malicious operator.
   Prisma's `.env` auto-load nor `dotenv/config` can supply a real target. `pnpm test`
   is this lane; `pnpm test:e2e` is the only E2E lane.
 - **Gate A (pre-connection, pure):** `test/e2e-target-guard.ts` `validateGateA`.
-  - Requires `TELVYN_E2E_PROFILE` (`local-isolated` | `local-verify` | `ci-ephemeral`;
-    no default, no automatic selection). Each profile pins fixed hosts, ports, database,
+  - Requires `TELVYN_E2E_PROFILE` (`local-verify` | `verify-clean` | `ws-a` | `ws-e` |
+    `ci-ephemeral`; no default, no automatic selection; the retired `local-isolated` is refused
+    with `RETIRED_PROFILE`). Ports 5432/5433/5434 and 6379/6380/6381 are refused in every
+    profile (`PROTECTED_PORT`; 5434/6381 since launch C0, owner decision D9). Each profile pins fixed hosts, ports, database,
     roles and Redis DB; there is no host/port/database override and no wildcard name.
   - `local-verify` (INC-DB-001B-PRE2): `127.0.0.1:5435` / `telvyn_safety_verify`,
     Redis `127.0.0.1:6382` DB 0, marker `telvyn-inc-db-001b-local-verify` — the
