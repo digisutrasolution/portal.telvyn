@@ -1990,6 +1990,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/platform/bank-reconciliation/receiving-accounts/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search receiving bank accounts (keyset pages, hints only)
+         * @description Phase 13-3F (WS-A; ADR-0028 R9 / R15). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function `billing.bank_recon_accounts_search`. Searches every receiving account (the list endpoint is bounded at 200): `q` is a plain case-insensitive substring of the label or of the four-character hint (`%` and `_` are ordinary characters). Newest first; `nextCursor` is the last id of the page. Read-only; every read is audited (the query text is not logged, only its length).
+         */
+        get: operations["searchBankReceivingAccounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/platform/bank-reconciliation/receiving-accounts/{id}": {
         parameters: {
             query?: never;
@@ -4493,6 +4513,26 @@ export interface components {
         };
         BankReceivingAccountList: {
             items: components["schemas"]["BankReceivingAccount"][];
+        };
+        BankReceivingAccountSearchItem: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "PENDING" | "ACTIVE" | "REJECTED";
+            /** @enum {string} */
+            currency: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+            label: string;
+            /** @description Last four characters of the identifier */
+            accountHint: string;
+            ledgerAccountCode: string;
+            valueDateWindowDays: number;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        BankReceivingAccountSearchPage: {
+            items: components["schemas"]["BankReceivingAccountSearchItem"][];
+            /** Format: uuid */
+            nextCursor: string | null;
         };
         BankStatementImport: {
             /** Format: uuid */
@@ -8314,6 +8354,38 @@ export interface operations {
             409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
             500: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    searchBankReceivingAccounts: {
+        parameters: {
+            query?: {
+                /** @description 1-64 printable characters, no surrounding spaces, no leading = + - @. */
+                q?: string;
+                currency?: "USD" | "EUR" | "GBP" | "INR" | "AUD" | "CAD" | "JPY";
+                status?: "PENDING" | "ACTIVE" | "REJECTED";
+                limit?: number;
+                /** @description nextCursor from a prior page. Confers no authority. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReceivingAccountSearchPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

@@ -98,6 +98,7 @@ DECLARE
     --  exercised here; telvyn_app's NOCREATEDB is asserted via pg_roles above.)
     'SET ROLE telvyn_migrator',
     'SET ROLE telvyn_ledger_fn',
+    'SET ROLE telvyn_recon_fn',
     'SET ROLE telvyn'
   ];
 BEGIN
@@ -735,7 +736,9 @@ DECLARE
     'SELECT billing.bank_recon_actor_hold(uuidv7(),uuidv7(),''billing.recon.read'',''ACTOR'')',
     'SELECT billing.bank_recon_classify(uuidv7(),uuidv7())',
     'SELECT billing.bank_recon_verified_posting(uuidv7())',
-    'SELECT billing.bank_recon_audit(''bank_recon.x'',NULL,''X_X'',uuidv7(),uuidv7(),NULL,uuidv7(),NULL,''OPEN'',NULL,NULL)'
+    'SELECT billing.bank_recon_audit(''bank_recon.x'',NULL,''X_X'',uuidv7(),uuidv7(),NULL,uuidv7(),NULL,''OPEN'',NULL,NULL)',
+    -- 13-3F RECON-OWNER-001: the reconciliation definer owner cannot be assumed.
+    'SET ROLE telvyn_recon_fn'
   ];
 BEGIN
   IF to_regclass('public."BankTransaction"') IS NULL OR to_regclass('public."ReconciliationMatch"') IS NULL THEN
@@ -755,6 +758,12 @@ BEGIN
   BEGIN
     PERFORM * FROM billing.bank_recon_summary_read(uuidv7(), uuidv7());
     RAISE EXCEPTION 'PRIV_FAIL: bank_recon_summary_read answered an unauthorized actor';
+  EXCEPTION WHEN SQLSTATE 'RD001' THEN NULL;
+  END;
+  -- 13-3F: the keyset account search likewise (RD001).
+  BEGIN
+    PERFORM * FROM billing.bank_recon_accounts_search(uuidv7(), uuidv7(), NULL, NULL, NULL, NULL, 26);
+    RAISE EXCEPTION 'PRIV_FAIL: bank_recon_accounts_search answered an unauthorized actor';
   EXCEPTION WHEN SQLSTATE 'RD001' THEN NULL;
   END;
 END

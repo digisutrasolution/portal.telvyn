@@ -743,7 +743,8 @@ BEGIN
   END IF;
 
   -- ACLs: transition = owner + telvyn_finance (ADR-0023 TB-R2); lock_ordered = owner + telvyn_migrator (E2E);
-  -- complete / helpers = owner only; no PUBLIC anywhere.
+  -- complete / helpers = owner only (+ telvyn_recon_fn for the INVOKER helper
+  -- billing_account_actor_has_permission, 13-3F RECON-OWNER-001); no PUBLIC anywhere.
   SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
     FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type='EXECUTE';
   IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_ledger_fn' THEN
@@ -757,7 +758,8 @@ BEGIN
   FOR v_txt IN SELECT unnest(ARRAY['billing_account_transition_complete','billing_account_edge_permission','billing_account_actor_has_permission']) LOOP
     IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace, aclexplode(p.proacl) a
                 WHERE n.nspname='billing' AND p.proname=v_txt AND a.privilege_type='EXECUTE'
-                  AND pg_get_userbyid(a.grantee) <> 'telvyn_ledger_fn') THEN
+                  AND pg_get_userbyid(a.grantee) <> 'telvyn_ledger_fn'
+                  AND NOT (v_txt = 'billing_account_actor_has_permission' AND pg_get_userbyid(a.grantee) = 'telvyn_recon_fn')) THEN
       RAISE EXCEPTION 'DRIFT: % must be EXECUTE-able by its owner only', v_txt;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
@@ -834,7 +836,8 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Helpers: SECURITY INVOKER, owner-only EXECUTE (no PUBLIC, no runtime).
+  -- Helpers: SECURITY INVOKER, owner-only EXECUTE (no PUBLIC, no runtime); the
+  -- reconciliation owner telvyn_recon_fn may also execute them (13-3F RECON-OWNER-001).
   FOREACH v_sig IN ARRAY v_helper LOOP
     IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
     SELECT count(*) INTO v FROM pg_proc p
@@ -844,8 +847,8 @@ BEGIN
     IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY INVOKER, owned by telvyn_ledger_fn, hardened, explicit ACL', v_sig; END IF;
     IF EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a
                 WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE'
-                  AND pg_get_userbyid(a.grantee) <> 'telvyn_ledger_fn') THEN
-      RAISE EXCEPTION 'DRIFT: % must be EXECUTE-able by its owner only', v_sig;
+                  AND pg_get_userbyid(a.grantee) NOT IN ('telvyn_ledger_fn', 'telvyn_recon_fn')) THEN
+      RAISE EXCEPTION 'DRIFT: % must be EXECUTE-able by its owner (and telvyn_recon_fn) only', v_sig;
     END IF;
   END LOOP;
 
@@ -1020,6 +1023,8 @@ BEGIN
          -- Phase 13-3E (ADR-0028): bank reconciliation reads.
          'billing.bank_recon_accounts_read(uuid,uuid)',
          'billing.bank_recon_account_read(uuid,uuid,uuid)',
+         -- Phase 13-3F (WS-A): keyset receiving-account search.
+         'billing.bank_recon_accounts_search(uuid,uuid,text,"Currency",text,uuid,integer)',
          'billing.bank_recon_imports_read(uuid,uuid,uuid,uuid,uuid,integer)',
          'billing.bank_recon_transactions_read(uuid,uuid,uuid,"Currency",uuid,text,uuid,uuid,integer)',
          'billing.bank_recon_fundings_read(uuid,uuid,"Currency",text,uuid,uuid,integer)',
@@ -1076,7 +1081,7 @@ BEGIN
       ('MfaRecoveryCode',          'mfa_recovery_code_writer_guard',     'trust_writer_guard',                 28, 'telvyn_authn'),
       ('StepUpGrant',              'step_up_grant_issuer_guard',         'trust_writer_guard',                  4, 'telvyn_authn'),
       ('StepUpGrant',              'step_up_grant_consumer_guard',       'trust_writer_guard',                 16, 'telvyn_finance'),
-      ('FinancialAuditEvent',      'financial_audit_event_writer_guard', 'trust_writer_guard',                  4, 'telvyn_finance\000telvyn_ledger_fn'),
+      ('FinancialAuditEvent',      'financial_audit_event_writer_guard', 'trust_writer_guard',                  4, 'telvyn_finance\000telvyn_ledger_fn\000telvyn_recon_fn'),
       ('FinancialOperation',       'financial_operation_writer_guard',   'trust_writer_guard',                 28, ''),
       ('LedgerPostingAuthorization','ledger_posting_authorization_guard','ledger_posting_authorization_guard', 28, '')
     ) AS t(tbl, tg, fn, events, arg) LOOP
@@ -1374,8 +1379,9 @@ BEGIN
              CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
             WHERE n.nspname = 'billing' AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND a.privilege_type = 'EXECUTE' LOOP
     CONTINUE WHEN r.grantee = 'telvyn_fin_gov'::regrole;
-    CONTINUE WHEN r.grantee = 'telvyn_ledger_fn'::regrole AND r.proname IN ('funding_actor_hold', 'funding_actor_eligible',
-                                                                            'bank_recon_actor_hold');
+    CONTINUE WHEN r.grantee = 'telvyn_ledger_fn'::regrole AND r.proname IN ('funding_actor_hold', 'funding_actor_eligible');
+    -- 13-3F RECON-OWNER-001: the reconciliation actor hold belongs to the reconciliation owner only.
+    CONTINUE WHEN r.grantee = 'telvyn_recon_fn'::regrole AND r.proname = 'bank_recon_actor_hold';
     CONTINUE WHEN r.grantee = 'telvyn_finance'::regrole AND r.proname IN
       ('fin_gov_request_create','fin_gov_request_approve','fin_gov_request_reject','fin_gov_request_cancel',
        'fin_gov_assignment_revoke','fin_gov_expire_due');
@@ -1986,7 +1992,7 @@ $$;
 -- =============================================================================
 -- BANK RECONCILIATION (Phase 13-3E; ADR-0028; migration 20261204090000).
 -- Evidence and decisions only: no reconciliation function writes a ledger, funding or
--- balance row. Writers: SECURITY DEFINER, owner telvyn_ledger_fn, hardened, EXECUTE
+-- balance row. Writers: SECURITY DEFINER, owner telvyn_recon_fn (13-3F RECON-OWNER-001), hardened, EXECUTE
 -- telvyn_finance only. Readers: STABLE, authorized through billing.recon.read with
 -- PLATFORM scope, EXECUTE telvyn_app only. Tables: guards, writer guard, no truncate,
 -- deferred RC090 audit; no runtime table privilege.
@@ -2008,6 +2014,7 @@ DECLARE
   v_read text[] := ARRAY[
     'billing.bank_recon_accounts_read(uuid,uuid)',
     'billing.bank_recon_account_read(uuid,uuid,uuid)',
+    'billing.bank_recon_accounts_search(uuid,uuid,text,"Currency",text,uuid,integer)',
     'billing.bank_recon_imports_read(uuid,uuid,uuid,uuid,uuid,integer)',
     'billing.bank_recon_transactions_read(uuid,uuid,uuid,"Currency",uuid,text,uuid,uuid,integer)',
     'billing.bank_recon_fundings_read(uuid,uuid,"Currency",text,uuid,uuid,integer)',
@@ -2021,9 +2028,9 @@ BEGIN
     IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
     SELECT count(*) INTO v FROM pg_proc p
      WHERE p.oid = to_regprocedure(v_sig) AND p.prosecdef AND p.provolatile = 'v'
-       AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+       AND pg_get_userbyid(p.proowner) = 'telvyn_recon_fn'
        AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig) AND 'lock_timeout=2s' = ANY(p.proconfig);
-    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, owned by telvyn_ledger_fn, hardened, lock_timeout 2s', v_sig; END IF;
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, owned by telvyn_recon_fn, hardened, lock_timeout 2s', v_sig; END IF;
     SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
     IF v_txt NOT LIKE '%bank_recon_actor_hold%' OR v_txt ILIKE '%EXECUTE %'
        OR v_txt ~* '"(LedgerTransaction|LedgerLeg|LedgerPostingAuthorization|IdempotencyKey)"\s*(\(|SET|WHERE)'
@@ -2038,7 +2045,7 @@ BEGIN
     SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
       FROM pg_proc p, aclexplode(p.proacl) a
      WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
-    IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_ledger_fn' THEN
+    IF v_txt IS DISTINCT FROM 'telvyn_finance,telvyn_recon_fn' THEN
       RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
     END IF;
   END LOOP;
@@ -2046,9 +2053,9 @@ BEGIN
     IF to_regprocedure(v_sig) IS NULL THEN RAISE EXCEPTION 'DRIFT: % missing', v_sig; END IF;
     SELECT count(*) INTO v FROM pg_proc p
      WHERE p.oid = to_regprocedure(v_sig) AND p.prosecdef AND p.provolatile = 's'
-       AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+       AND pg_get_userbyid(p.proowner) = 'telvyn_recon_fn'
        AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig);
-    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, STABLE, owned by telvyn_ledger_fn, hardened', v_sig; END IF;
+    IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: % must be SECURITY DEFINER, STABLE, owned by telvyn_recon_fn, hardened', v_sig; END IF;
     SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure(v_sig);
     IF v_txt NOT LIKE '%financial_read_authorize%''billing.recon.read'', ''PLATFORM''%' OR v_txt ILIKE '%EXECUTE %'
        OR v_txt ~* '\m(INSERT|UPDATE|DELETE|TRUNCATE)\M' THEN
@@ -2057,25 +2064,25 @@ BEGIN
     SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
       FROM pg_proc p, aclexplode(p.proacl) a
      WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
-    IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+    IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_recon_fn' THEN
       RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
     END IF;
   END LOOP;
-  -- Actor hold: governance owner, ledger owner only.
+  -- Actor hold: governance owner, reconciliation owner only.
   SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
     FROM pg_proc p, aclexplode(p.proacl) a
    WHERE p.oid = to_regprocedure('billing.bank_recon_actor_hold(uuid,uuid,text,text)') AND a.privilege_type = 'EXECUTE'
      AND pg_get_userbyid(p.proowner) = 'telvyn_fin_gov' AND p.prosecdef;
-  IF v_txt IS DISTINCT FROM 'telvyn_fin_gov,telvyn_ledger_fn' THEN
+  IF v_txt IS DISTINCT FROM 'telvyn_fin_gov,telvyn_recon_fn' THEN
     RAISE EXCEPTION 'DRIFT: bank_recon_actor_hold owner or EXECUTE changed: %', coalesce(v_txt, '<none>');
   END IF;
-  -- Tables: four triggers each, RC090 deferred, writer guard = telvyn_ledger_fn; no runtime privilege.
+  -- Tables: four triggers each, RC090 deferred, writer guard = telvyn_recon_fn; no runtime privilege.
   FOREACH v_t IN ARRAY ARRAY['BankReceivingAccount', 'BankStatementImport', 'BankTransaction', 'ReconciliationMatch',
                              'ReconciliationException'] LOOP
     SELECT count(*) INTO v FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
      WHERE t.tgrelid = format('public.%I', v_t)::regclass AND t.tgenabled = 'O' AND NOT t.tgisinternal
        AND ((t.tgname LIKE '%\_writer\_guard' AND p.proname = 'trust_writer_guard'
-             AND encode(t.tgargs, 'escape') = 'telvyn_ledger_fn\000')
+             AND encode(t.tgargs, 'escape') = 'telvyn_recon_fn\000')
          OR (t.tgname LIKE '%\_no\_truncate' AND (t.tgtype & 32) = 32)
          OR (t.tgname LIKE '%\_audit\_required' AND t.tgdeferrable AND t.tginitdeferred AND p.prosecdef
              AND p.proname = 'bank_recon_audit_required')
@@ -2161,3 +2168,174 @@ END
 $$;
 
 \echo 'BANK_RECON_DRIFT_OK: reconciliation definers (no ledger writes, actor hold, step-up), PLATFORM reads, table guards, deferred RC090, uniqueness, FA006 superset, policies and ACLs verified.'
+
+-- =============================================================================
+-- RECONCILIATION OWNER (Phase 13-3F RECON-OWNER-001; migration 20261210000000).
+-- The 22 reconciliation definers (10 writers, 11 readers incl. the 13-3F account search, RC090) are owned by the NOLOGIN role telvyn_recon_fn, which
+-- holds no write privilege on the ledger, funding, billing-account, identity or
+-- authority tables (R1 by privilege), INSERT-only on FinancialAuditEvent, and executes
+-- only the SECURITY INVOKER helpers listed below plus bank_recon_actor_hold.
+-- telvyn_ledger_fn holds nothing on the reconciliation tables. FA006 is split per owner.
+-- =============================================================================
+DO $$
+DECLARE
+  v int; v_txt text; v_t text;
+BEGIN
+  SELECT count(*) INTO v FROM pg_roles
+   WHERE rolname = 'telvyn_recon_fn' AND NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
+     AND NOT rolbypassrls AND NOT rolreplication AND NOT rolinherit;
+  IF v <> 1 THEN RAISE EXCEPTION 'DRIFT: telvyn_recon_fn must exist NOLOGIN / NOINHERIT / unelevated'; END IF;
+  IF EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = 'telvyn_recon_fn'::regrole OR m.roleid = 'telvyn_recon_fn'::regrole) THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_recon_fn has a role membership (temporary migrator membership still present?)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_class WHERE relowner = 'telvyn_recon_fn'::regrole)
+     OR has_schema_privilege('telvyn_recon_fn', 'billing', 'CREATE') OR has_schema_privilege('telvyn_recon_fn', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_recon_fn owns a relation or may create objects';
+  END IF;
+  -- Exactly the 22 reconciliation definers (10 writers, 11 readers, RC090).
+  SELECT count(*) INTO v FROM pg_proc p
+   WHERE p.proowner = 'telvyn_recon_fn'::regrole AND p.prosecdef AND p.pronamespace = 'billing'::regnamespace
+     AND p.proname LIKE 'bank\_recon\_%';
+  IF v <> 22 OR (SELECT count(*) FROM pg_proc WHERE proowner = 'telvyn_recon_fn'::regrole) <> 22 THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_recon_fn must own exactly the 22 reconciliation definers (found %)', v;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosecdef AND p.proname LIKE 'bank\_recon\_%'
+               AND p.proowner NOT IN ('telvyn_recon_fn'::regrole, 'telvyn_fin_gov'::regrole)) THEN
+    RAISE EXCEPTION 'DRIFT: a reconciliation definer is owned by another role';
+  END IF;
+  -- R1 by privilege.
+  FOREACH v_t IN ARRAY ARRAY['LedgerTransaction', 'LedgerLeg', 'LedgerAccount', 'LedgerPostingAuthorization',
+                             'PrepaidFundingRequest', 'BillingAccount', 'BillingAccountTransition', 'IdempotencyKey',
+                             'StepUpGrant', 'StepUpConfirmation', 'Session', 'User', 'Membership', 'MembershipRole',
+                             'Role', 'RolePermission', 'Permission', 'Tenant', 'FinancialPermissionAssignment',
+                             'FinancialPermissionPolicy', 'FinancialOperation', 'MfaRecoveryCode'] LOOP
+    IF has_table_privilege('telvyn_recon_fn', format('public.%I', v_t), 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege('telvyn_recon_fn', format('public.%I', v_t), 'INSERT,UPDATE,REFERENCES') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_recon_fn may write % (R1)', v_t;
+    END IF;
+  END LOOP;
+  IF has_column_privilege('telvyn_recon_fn', 'public."User"', 'passwordHash', 'SELECT')
+     OR has_column_privilege('telvyn_recon_fn', 'public."User"', 'mfaSecretEnc', 'SELECT')
+     OR has_table_privilege('telvyn_recon_fn', 'public."MfaRecoveryCode"', 'SELECT')
+     OR has_any_column_privilege('telvyn_recon_fn', 'public."MfaRecoveryCode"', 'SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_recon_fn may read credential material';
+  END IF;
+  IF has_table_privilege('telvyn_recon_fn', 'public."FinancialAuditEvent"', 'UPDATE,DELETE,TRUNCATE')
+     OR has_any_column_privilege('telvyn_recon_fn', 'public."FinancialAuditEvent"', 'UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_recon_fn may change audit rows';
+  END IF;
+  -- Reconciliation tables: telvyn_ledger_fn holds nothing; telvyn_recon_fn never DELETE / TRUNCATE.
+  FOREACH v_t IN ARRAY ARRAY['BankReceivingAccount', 'BankStatementImport', 'BankTransaction', 'ReconciliationMatch',
+                             'ReconciliationException'] LOOP
+    IF has_table_privilege('telvyn_ledger_fn', format('public.%I', v_t), 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+       OR has_any_column_privilege('telvyn_ledger_fn', format('public.%I', v_t), 'SELECT,INSERT,UPDATE') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn holds a privilege on % (RECON-OWNER-001)', v_t;
+    END IF;
+    IF has_table_privilege('telvyn_recon_fn', format('public.%I', v_t), 'DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_recon_fn may delete / truncate %', v_t;
+    END IF;
+  END LOOP;
+  IF has_any_column_privilege('telvyn_recon_fn', 'public."BankStatementImport"', 'UPDATE')
+     OR has_any_column_privilege('telvyn_recon_fn', 'public."BankTransaction"', 'UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_recon_fn may update immutable evidence (R4)';
+  END IF;
+  -- Functions it may execute: the INVOKER helpers below and bank_recon_actor_hold; no
+  -- other SECURITY DEFINER function (in particular nothing that posts or funds).
+  SELECT string_agg(p.oid::regprocedure::text, ',' ORDER BY p.oid::regprocedure::text) INTO v_txt
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'billing' AND p.proowner <> 'telvyn_recon_fn'::regrole
+     AND has_function_privilege('telvyn_recon_fn', p.oid, 'EXECUTE')
+     AND (p.prosecdef OR p.proname NOT LIKE 'bank\_recon\_%')
+     AND NOT has_function_privilege('public', p.oid, 'EXECUTE');
+  IF v_txt IS DISTINCT FROM 'billing.bank_recon_actor_hold(uuid,uuid,text,text),billing.billing_account_actor_has_permission(uuid,uuid,text),billing.canonical_json(jsonb),billing.currency_minor_digits("Currency"),billing.financial_read_actor_scope(uuid,uuid,text),billing.financial_read_authorize(uuid,uuid,text,text,integer),billing.funding_step_up_ok(uuid,uuid,uuid,uuid,text,jsonb),billing.operation_digest(text,jsonb),billing.step_up_requires_confirmation(text)' THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_recon_fn executable non-reconciliation functions changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosecdef AND p.proowner = 'telvyn_ledger_fn'::regrole
+               AND has_function_privilege('telvyn_recon_fn', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_recon_fn may execute a telvyn_ledger_fn definer';
+  END IF;
+  -- FA006 split.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.financial_audit_funding_guard()'::regprocedure;
+  IF v_txt NOT LIKE '%(starts_with(NEW."operation", ''prepaid.funding.'') AND current_user <> ''telvyn_ledger_fn'')%'
+     OR v_txt NOT LIKE '%(starts_with(NEW."operation", ''bank_recon.'') AND current_user <> ''telvyn_recon_fn'')%'
+     OR v_txt NOT LIKE '%current_user = ''telvyn_ledger_fn'' AND NOT starts_with(NEW."operation", ''prepaid.funding.'')%'
+     OR v_txt NOT LIKE '%current_user = ''telvyn_recon_fn'' AND NOT starts_with(NEW."operation", ''bank_recon.'')%' THEN
+    RAISE EXCEPTION 'DRIFT: FA006 per-owner split changed (RECON-OWNER-001)';
+  END IF;
+  IF NOT has_function_privilege('telvyn_migrator', 'billing.bank_recon_audit_required()', 'EXECUTE')
+     OR has_function_privilege('telvyn_finance', 'billing.bank_recon_audit_required()', 'EXECUTE')
+     OR has_function_privilege('telvyn_app', 'billing.bank_recon_audit_required()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'DRIFT: bank_recon_audit_required EXECUTE changed';
+  END IF;
+END
+$$;
+\echo 'RECON_OWNER_DRIFT_OK: telvyn_recon_fn owns the 22 reconciliation definers, holds no ledger / funding / identity write, telvyn_ledger_fn holds nothing on reconciliation tables, FA006 split per owner.'
+
+-- -----------------------------------------------------------------------------
+-- FINANCIAL AUDIT CONTENT BINDING (Phase 13-3F / WS-A RR-2-AUD-META; migrations
+-- 20261210000200 / 20261210000300): FA008 operation allow-list for telvyn_finance and
+-- FA009 deferred content binding of ALLOWED provision / transition / mint rows.
+-- -----------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_txt text;
+BEGIN
+  IF to_regprocedure('billing.financial_audit_finance_allowlist()') IS NOT NULL THEN
+    RAISE EXCEPTION 'DRIFT: the superseded 000200 allow-list function exists again';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'billing.financial_audit_operation_allowlist()'::regprocedure
+                   AND NOT p.prosecdef AND p.proowner = 'telvyn_migrator'::regrole
+                   AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)) THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_operation_allowlist must be SECURITY INVOKER, owner telvyn_migrator, pinned search_path';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.financial_audit_operation_allowlist()'::regprocedure;
+  IF v_txt NOT LIKE '%current_user = ''telvyn_finance''%'
+     OR v_txt NOT LIKE '%NOT IN (''billing_account.provision'', ''billing_account.transition'', ''ledger_context.mint'')%'
+     OR v_txt NOT LIKE '%NOT starts_with(NEW."operation", ''test_only.'')%' OR v_txt NOT LIKE '%FA008%' THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_operation_allowlist lost its allow-list (FA008)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'billing.financial_audit_content_bound()'::regprocedure
+                   AND p.prosecdef AND p.proowner = 'telvyn_ledger_fn'::regrole
+                   AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)) THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_content_bound must be SECURITY DEFINER, owner telvyn_ledger_fn, pinned search_path';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.financial_audit_content_bound()'::regprocedure;
+  IF v_txt NOT LIKE '%FA009%' OR v_txt NOT LIKE '%"StepUpGrant"%' OR v_txt NOT LIKE '%"BillingAccountTransition"%'
+     OR v_txt NOT LIKE '%"LedgerPostingAuthorization"%' OR v_txt NOT LIKE '%billing_account_edge_permission%'
+     OR v_txt NOT LIKE '%transaction_timestamp()%' THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_content_bound lost its content binding (FA009)';
+  END IF;
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a
+   WHERE p.oid = 'billing.financial_audit_content_bound()'::regprocedure AND a.privilege_type = 'EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_ledger_fn,telvyn_migrator' THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_content_bound EXECUTE grantees changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a
+              WHERE p.oid = 'billing.financial_audit_operation_allowlist()'::regprocedure AND a.privilege_type = 'EXECUTE'
+                AND a.grantee <> p.proowner) THEN
+    RAISE EXCEPTION 'DRIFT: financial_audit_operation_allowlist must be EXECUTE-able by its owner only';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'financial_audit_content_bound'
+                   AND tgrelid = 'public."FinancialAuditEvent"'::regclass AND tgdeferrable AND tginitdeferred AND tgenabled = 'O')
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'financial_audit_operation_allowlist'
+                      AND tgrelid = 'public."FinancialAuditEvent"'::regclass AND (tgtype & 7) = 7 AND tgenabled = 'O') THEN
+    RAISE EXCEPTION 'DRIFT: FA008 (BEFORE INSERT ROW) / FA009 (deferred) triggers missing or disabled';
+  END IF;
+  -- FA006 (funding guard) and the writer guard must decide before FA008 (name order).
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public."FinancialAuditEvent"'::regclass AND NOT tgisinternal
+                AND (tgtype & 7) = 7 AND tgname::text COLLATE "C" > 'financial_audit_operation_allowlist'
+                AND tgname IN ('financial_audit_event_writer_guard', 'financial_audit_funding_guard')) THEN
+    RAISE EXCEPTION 'DRIFT: FA008 must fire after the writer guard and FA006';
+  END IF;
+  -- Committed history: every ALLOWED provision / transition / mint row carries no network data
+  -- and no ledger transaction (FA009 never describes rows it would refuse).
+  IF EXISTS (SELECT 1 FROM public."FinancialAuditEvent" e
+              WHERE e."decision" = 'ALLOWED'::public."FinancialAuditDecision"
+                AND e."operation" IN ('billing_account.provision', 'billing_account.transition', 'ledger_context.mint')
+                AND e."ledgerTransactionId" IS NOT NULL) THEN
+    RAISE EXCEPTION 'DRIFT: an ALLOWED provision / transition / mint audit row names a ledger transaction';
+  END IF;
+END
+$$;
+\echo 'AUDIT_CONTENT_DRIFT_OK: FA008 finance ALLOWED-operation allow-list (after FA006) and FA009 deferred content binding of provision / transition / mint rows verified.'
