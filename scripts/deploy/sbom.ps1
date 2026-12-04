@@ -67,7 +67,9 @@ try {
   Invoke-Trivy (@('fs') + $common + @('.')) (Join-Path $OutDir 'source-runtime.cdx.json')
   Invoke-Trivy (@('fs') + $common + @('--include-dev-deps', '.')) (Join-Path $OutDir 'source-all.cdx.json')
 
-  foreach ($img in $Image) {
+  # `powershell -File` passes a comma list as ONE string: split it here.
+  $imageRefs = @($Image | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  foreach ($img in $imageRefs) {
     if ($img -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$') {
       throw "SBOM_BAD_IMAGE_REF: $img"
     }

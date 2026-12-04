@@ -98,8 +98,8 @@ Reproducibility: the **component set** is deterministic per commit / image diges
 
 Evidence (2026-12-04, commit base `f32a378` + WS-F changes): EXECUTED — `source-runtime` 319
 components, `source-all` 731 components; files and hashes in
-`D:\Claude Dev\portal.telvyn-launch\evidence\ws-f\20261204-sbom\`. Image SBOMs: NOT RUN (no image could
-be built — see §6).
+`D:\Claude Dev\portal.telvyn-launch\evidence\ws-f\20261204-sbom\`. Image SBOMs: EXECUTED later the same day — 241 components per API image
+(`IMAGE_REVIEW.md` §SBOM).
 
 **IMG-PRUNE-001 (closed in this branch, pending image verification):** the API image no longer
 transpiles at run time. `scripts/deploy/compile-api.cjs` compiles `src` → `dist` with
@@ -167,5 +167,5 @@ EXECUTED 2026-12-04: `trivy config --skip-check-update` on `apps/api/Dockerfile`
 
 ## 6. Build evidence
 
-See the WS-F evidence folder and `docs/deploy/README.md` §Evidence for the exact outcome of each
-heavy-job attempt (memory-gated on the shared workstation).
+API images: built, smoke-tested (31/0), scanned and SBOM'd — `IMAGE_REVIEW.md`. Smoke test:
+`powershell -File scripts/deploy/image-smoke.ps1 -Tag <tag> [-WebImage <ref>] -EvidenceFile <file>`.

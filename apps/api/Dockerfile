@@ -73,7 +73,7 @@ FROM deps AS build
 COPY apps/api/tsconfig.json apps/api/tsconfig.json
 COPY apps/api/prisma/schema.prisma apps/api/prisma/schema.prisma
 COPY apps/api/src apps/api/src
-COPY scripts/deploy/compile-api.cjs scripts/deploy/compile-api.cjs
+COPY scripts/deploy/compile-api.cjs scripts/deploy/prune-runtime.cjs scripts/deploy/
 # 1. Ahead-of-time compile (fails closed; see header).
 RUN node scripts/deploy/compile-api.cjs
 COPY --from=prod-deps /prod /prod
@@ -81,7 +81,10 @@ COPY --from=prod-deps /prod /prod
 #    devDependency and is not shipped). Prisma resolves @prisma/client from the schema's
 #    directory, so the client and the debian-openssl-3.0.x query engine land in /prod.
 RUN cp apps/api/prisma/schema.prisma /prod/apps/api/schema.prisma  && pnpm --filter @telvyn/api exec prisma generate --schema /prod/apps/api/schema.prisma  && rm /prod/apps/api/schema.prisma  && cp -a apps/api/dist /prod/apps/api/dist
-# 3. Fail closed on the assembled runtime tree.
+# 3. Drop the optional peers `prisma` (CLI) and `typescript` that the lockfile attaches to
+#    @prisma/client, and everything reachable only through them (scripts/deploy/prune-runtime.cjs).
+RUN node scripts/deploy/prune-runtime.cjs /prod
+# 4. Fail closed on the assembled runtime tree.
 RUN set -e; cd /prod;     test -f apps/api/dist/main.js; test -f apps/api/dist/authn/main.js; test -f apps/api/dist/finance/main.js;     if ls node_modules/.pnpm | grep -qE '^(@swc|@swc-node|typescript@|prisma@|vitest@|tsx@|@vitest|supertest@)'; then       echo "DEV_DEPENDENCY_IN_RUNTIME_TREE" >&2; ls node_modules/.pnpm | grep -E '^(@swc|typescript@|prisma@|vitest@|tsx@|@vitest|supertest@)' >&2; exit 1; fi;     find node_modules/.pnpm -path '*/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node' | grep -q .       || { echo "PRISMA_ENGINE_MISSING_IN_RUNTIME_TREE" >&2; exit 1; };     if find . -name '*.map' -path './apps/*' | grep -q .; then echo "SOURCE_MAP_IN_DIST" >&2; exit 1; fi
 
 # ---------------------------------------------------------------------------------------------
@@ -93,9 +96,11 @@ LABEL org.opencontainers.image.title="telvyn-control-plane" \
       org.opencontainers.image.vendor="Telvyn" \
       org.opencontainers.image.description="Telvyn DID Portal control plane (api / authn / finance, ADR-0025)"
 ENV NODE_ENV=production
-# Package managers are not needed at run time: remove them (smaller attack surface; nothing
-# in the runtime path invokes npm, npx, corepack or yarn).
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+# Shipped OS packages get the current bookworm security updates (the pinned base snapshot lags
+# them; Trivy 2026-12-04 found fixable HIGH/CRITICAL in libpam, libzstd, zlib1g). Build stages are
+# not upgraded, so they stay cached. Package managers are not needed at run time: remove them
+# (smaller attack surface; nothing in the runtime path invokes npm, npx, corepack or yarn).
+RUN apt-get update  && apt-get -y upgrade --no-install-recommends  && rm -rf /var/lib/apt/lists/*  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
            /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 WORKDIR /app

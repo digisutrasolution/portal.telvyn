@@ -33,7 +33,20 @@ Shared files **not** edited (controller lease required): `docs/CHANGELOG.md`, `d
 `.github/workflows/ci.yml` (images/SBOM job, proposal in `IMAGES.md` §4). Lease requests were
 submitted to the launch queue; proposed text is in the WS-F hand-over note.
 
-## Evidence (2026-12-04)
+## Evidence — Step 5 (2026-12-04, supersedes the first table where they differ)
+
+Full detail: [`IMAGE_REVIEW.md`](IMAGE_REVIEW.md).
+
+| Check | Result | Label |
+|---|---|---|
+| API images api / authn / finance built (heavy-job `20261204T140928Z`, `…141213Z`, `…141436Z`) | built; guards passed; 548 MB each | EXECUTED |
+| AOT compile parity vs runtime register hook | 185/185 byte-identical | EXECUTED |
+| Image smoke (`image-smoke.ps1`) | 31 PASS / 0 FAIL (UID 1000, contents, fail-fast, healthy + `/readyz` 200 on read-only FS) | EXECUTED |
+| Trivy image scan | final: 2 C / 37 H; fixable 1 C / 5 H — all npm (`proxy-addr`, `body-parser`, `multer`) pending WS-E lockfile lease; 0 secrets | EXECUTED |
+| Image SBOMs | 241 components each (91 deb + 149 npm + OS) | EXECUTED |
+| Web image | see the line added below when the memory-gated build completes | — |
+
+## Evidence (2026-12-04, first pass)
 
 | Check | Result | Label |
 |---|---|---|

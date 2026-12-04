@@ -12,10 +12,10 @@
 | 4 | Image contents: no secrets, no `.env`, no tests, no dev deps, no source maps | **FAIL** — full dev tree (vitest, typescript, prisma CLI, swc) and TS sources shipped | runtime = `/app/{package.json, pnpm-workspace.yaml, pnpm-lock.yaml, node_modules (prod), apps/api/{package.json, node_modules, dist}}`; no `src`, no tests, no migrations, no seed, no prisma CLI; build fails closed on dev packages / source maps / missing engine | SOURCE-INSPECTED; final-layer listing see §Layer contents |
 | 5 | Dependency isolation (prod-only) | **FAIL** | `pnpm install --frozen-lockfile --prod` stage (`pnpm deploy` rejected: pnpm 9 ignores the workspace lockfile there) | SOURCE-INSPECTED; prod-deps stage built (OBSERVED, heavy-job log `20261204T131155Z`) |
 | 6 | Secret isolation (nothing baked; runtime-injected only) | PASS | unchanged: `.dockerignore` / `Dockerfile.dockerignore` exclude `.env*`, `.secrets/`, `.git/`; no ARG/ENV credential; `<NAME>_FILE` injection | SOURCE-INSPECTED; Trivy secret scan of images see §Scan |
-| 7 | SBOM completeness (both images, transitive deps, base OS packages) | source SBOM only | `sbom.ps1 -Image …` (Trivy image = OS packages + node_modules, transitive) | source: EXECUTED (319/731); images: see §SBOM |
+| 7 | SBOM completeness (both images, transitive deps, base OS packages) | source SBOM only | `sbom.ps1 -Image …` (Trivy image = OS packages + node_modules, transitive) | API images EXECUTED (241 each); web image see README |
 | 8 | Health checks | PASS (targets) | unchanged; compiled paths | SOURCE-INSPECTED |
 | 9 | Startup: fail-fast on missing env; migrations not run by the app | PASS by design | EXECUTED locally on compiled `dist`: api refuses (`DATABASE_URL, REDIS_URL, JWT_ACCESS_SECRET, APP_ENCRYPTION_KEY`), authn refuses (`AUTHN_DATABASE_URL, MFA_ENCRYPTION_KEY, ATTESTATION_SIGNING_KEY, ATTESTATION_KEY_ID, API_CALLER_PUBLIC_KEY`), finance refuses (`FINANCE_DATABASE_URL, API_CALLER_PUBLIC_KEY`), each exit 1, names only; finance with an authn secret present → "refusing to start, secrets of another service are present: MFA_ENCRYPTION_KEY". The image ships no prisma CLI or migrations, so it **cannot** migrate. | EXECUTED (host Node 24, compiled dist); in-container see §Smoke |
-| 10 | Image vulnerability scan | not run | Trivy image scan per image | see §Scan |
+| 10 | Image vulnerability scan | not run | Trivy image scan per image; OS fixes applied in runtime stage | EXECUTED — see §Scan (R2 blocked on WS-E lockfile) |
 | 11 | Deployment / rollback safety | PASS (design) | `STAGING_AND_RELEASE.md` §3.3, `BACKUP_RECOVERY.md` §4: app rollback ≠ DB recovery; never auto-reverse; never restore over newer financial transactions | SOURCE-INSPECTED |
 | 12 | Trusted proxy boundary (F-07) | absent | `TRUSTED_PROXY.md` (boundary + config contract proposed to WS-E) — docs alone do not close F-07 | SOURCE-INSPECTED |
 | 13 | Pre-existing defect: no libssl for Prisma | found | `os-base` installs `openssl` + `ca-certificates`; the libssl warning no longer appears in the build log | OBSERVED (`20261204T122458Z` warned; `20261204T131155Z` did not) |
@@ -29,5 +29,65 @@
 | 20261204T131155Z | 2,789 | STOPPED_MEMORY at 453 MB; `prod-deps` stage completed and cached (two parallel installs) |
 | refused 2026-12-04 ~13:14Z | 1,367 | REFUSED_MEMORY |
 | 20261204T131533Z | 1,627 | STOPPED_MEMORY at 575 MB while exporting an intermediate stage; `deps` cached |
+| refused ~13:35Z | 710 | REFUSED_MEMORY; heavy-slot request `6ce32ee665` queued |
+| 20261204T140305Z | 1,727 | **build ran; FAILED by the WS-F guard** (`DEV_DEPENDENCY_IN_RUNTIME_TREE`: `prisma@6.19.3`, `typescript@5.9.3`). Cause: the frozen lockfile resolves both as optional peers of `@prisma/client` (`autoInstallPeers`), so `--prod` installs them. `--no-optional` rejected (it would also drop `@nestjs/platform-express`, an optional peer of `@nestjs/core` loaded at run time). Fix: `scripts/deploy/prune-runtime.cjs` — reachability prune that skips only those two links. `COMPILE_API_OK files=185` inside the build (EXECUTED); Prisma client generated into the production tree (EXECUTED). |
 
-Further attempts and results are appended to `docs/deploy/README.md` §Evidence.
+| 20261204T140928Z | 1,697 | **API build SUCCEEDED** (all three targets): `COMPILE_API_OK files=185`, `PRUNE_OK kept=146 removed=34 dangling_links_removed=36`, all fail-closed guards passed. Tagging defect in my own heavy-job command (PowerShell read `$t:ws` as a scoped variable → all three tagged `telvyn--f-local`); corrected by a cached rebuild `20261204T141213Z` |
+| 20261204T141436Z | 1,349 | rebuild with runtime-stage `apt-get upgrade` (OS security fixes) — SUCCEEDED; digests below |
+
+## Built images (EXECUTED 2026-12-04, local only, not pushed)
+
+| Image | Image id | Size |
+|---|---|---|
+| `telvyn-api:ws-f-local` | `sha256:8f26d27d70b8a0e6…ee7` | 548 MB |
+| `telvyn-authn:ws-f-local` | `sha256:41f9e38cb7b35b0f…058f` | 548 MB |
+| `telvyn-finance:ws-f-local` | `sha256:0879cc8f0f8836e2…16a3` | 548 MB |
+
+The three targets share every layer except their config (CMD / EXPOSE / HEALTHCHECK).
+
+## Layer contents (EXECUTED, `image-smoke.ps1` static checks, identical for the three images)
+
+- `/app`: `apps/`, `node_modules/`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`
+- `/app/apps/api`: `dist/` (185 `.js` files), `node_modules/` (links), `package.json`
+- pnpm store entries: 148 (production closure after prune); dev packages: **0**
+  (`@swc*`, `typescript@`, `prisma@`, `vitest@`, `tsx@`, `supertest@`, `esbuild@`)
+- TypeScript sources 0, tests 0, source maps 0, `.env*` files 0, migrations 0, `npm` absent
+- Prisma query engine `libquery_engine-debian-openssl-3.0.x.so.node`: present (1)
+
+## Smoke (EXECUTED, `scripts/deploy/image-smoke.ps1`, run `c8b5bb` on the final images)
+
+**31 PASS / 0 FAIL** (`evidence\ws-f61204-image-smoke-v2.txt`; first run on the pre-upgrade
+images `bc7cf2`: 31 / 0):
+- uid:gid `1000:1000` for all three; running processes uid 1000; `/app` not writable;
+- empty environment → exit 1 naming only variables: api `APP_ENCRYPTION_KEY, DATABASE_URL,
+  JWT_ACCESS_SECRET, REDIS_URL`; authn `API_CALLER_PUBLIC_KEY, ATTESTATION_KEY_ID,
+  ATTESTATION_SIGNING_KEY, AUTHN_DATABASE_URL, MFA_ENCRYPTION_KEY`; finance `API_CALLER_PUBLIC_KEY,
+  FINANCE_DATABASE_URL`;
+- on an internal Docker network (no published port) with throwaway `postgres:18-alpine` (empty DB) and
+  `redis:7-alpine`, throwaway keys: finance, authn, api reach `healthy` under `--read-only`,
+  `tmpfs /tmp`, `--cap-drop ALL`, `no-new-privileges`, `--init`; api `GET /healthz` 200;
+  authn and finance `GET /readyz` 200 (a real `SELECT 1` through the Prisma engine — **confirms the
+  OpenSSL fix**). Cleanup verified: 0 containers, 0 networks left (one network leaked in run
+  `bc7cf2` was removed by hand and the cleanup made retrying).
+- Not covered (honest): no Telvyn schema/migrations, so no business route or financial path was
+  exercised; that is the job of the E2E lanes, not of an image smoke.
+
+## Scan (EXECUTED, Trivy 0.76.2, DB 2026-12-02, `--skip-db-update`)
+
+| Image | CRITICAL | HIGH | MEDIUM | LOW | UNKNOWN | fixable C/H | secrets |
+|---|---:|---:|---:|---:|---:|---|---:|
+| api / authn / finance before OS upgrade | 2 | 43 | 123 | 100 | 11 | 1 / 11 | 0 |
+| api / authn / finance **final** | 2 | 37 | 118 | 100 | 11 | **1 / 5** | 0 |
+
+Remaining **fixable** HIGH/CRITICAL are all npm packages in the lockfile, owned by WS-E's in-range
+remediation under its lockfile lease (F-03/F-05): `proxy-addr` 2.0.7 → 2.0.8 (CRITICAL
+CVE-2026-90711), `body-parser` 2.3.0 → 2.4.0, `multer` 2.2.0 → 2.3.0/2.5.0 (4 HIGH). Release gate
+R2 ("no fixable CRITICAL") therefore **fails today** and passes only after WS-E's lockfile change
+merges and the images are rebuilt. Unfixed OS findings (e.g. `zlib1g` CVE-2023-45853, util-linux
+family) have no Debian fix; tracked by the monthly rebuild rule.
+
+## SBOM (EXECUTED, `scripts/deploy/sbom.ps1`)
+
+Per API image: 241 components = 1 operating system + 91 Debian packages + 149 npm packages
+(transitive, production closure). Source: 319 runtime / 731 with dev. Files and SHA256SUMS:
+`evidence\ws-f61204-sbom-images\`.

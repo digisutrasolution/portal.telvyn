@@ -51,8 +51,12 @@ function Redact([string]$s) {
   return $s
 }
 function Docker-Out([string[]]$a) {
-  $out = & docker @a 2>&1 | ForEach-Object { "$_" }
-  return @{ code = $LASTEXITCODE; out = (Redact (($out -join "`n"))) }
+  # Windows PowerShell 5.1 turns redirected native stderr into ErrorRecords; with
+  # ErrorActionPreference=Stop that would abort the script, so relax it for docker calls only.
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { $out = & docker @a 2>&1 | ForEach-Object { "$_" }; $code = $LASTEXITCODE }
+  finally { $ErrorActionPreference = $prev }
+  return @{ code = $code; out = (Redact (($out -join "`n"))) }
 }
 
 $images = @{ api = "telvyn-api:$Tag"; authn = "telvyn-authn:$Tag"; finance = "telvyn-finance:$Tag" }
@@ -87,7 +91,9 @@ try {
     $g = Docker-Out @('run', '--rm', '--network', 'none', '--entrypoint', 'id', $img, '-g')
     Check "$k uid:gid = 1000:1000" (($u.out.Trim() -eq '1000') -and ($g.out.Trim() -eq '1000')) "$($u.out.Trim()):$($g.out.Trim())"
 
-    $c = Docker-Out (@('run', '--rm', '--network', 'none') + $hard + @('--entrypoint', 'sh', $img, '-c', $contentScript))
+    # Passed as base64: Windows PowerShell 5.1 mangles embedded double quotes in native arguments.
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(($contentScript -replace "`r", '')))
+    $c = Docker-Out (@('run', '--rm', '--network', 'none') + $hard + @('--entrypoint', 'sh', $img, '-c', "echo $b64 | base64 -d | sh"))
     foreach ($l in ($c.out -split "`n")) { if ($l) { Log "  $k $l" } }
     $kv = @{}; foreach ($l in ($c.out -split "`n")) { if ($l -match '^([a-z_]+)=(.*)$') { $kv[$matches[1]] = $matches[2].Trim() } }
     Check "$k no devDependencies" ($kv['dev_packages'] -eq '0')
@@ -123,7 +129,7 @@ w("finance", "finance_database_url", db); w("finance", "attestation_public_key",
 '@
   $genFile = Join-Path $tmp 'gen.cjs'
   Set-Content -LiteralPath $genFile -Value $gen -Encoding ascii
-  & node $genFile $tmp $prefix
+  $ErrorActionPreference = 'Continue'; & node $genFile $tmp $prefix; $ErrorActionPreference = 'Stop'
   if ($LASTEXITCODE -ne 0) { throw 'SMOKE_KEYGEN_FAILED' }
   Remove-Item -LiteralPath $genFile
   $script:pgPassword = (Get-Content -LiteralPath (Join-Path $tmp 'pg\pg_password') -Raw).Trim()
@@ -193,9 +199,16 @@ w("finance", "finance_database_url", db); w("finance", "attestation_public_key",
   }
 }
 finally {
-  $ids = & docker ps -aq --filter "label=telvyn.smoke=$runId"
-  if ($ids) { & docker rm -f @ids *> $null }
-  & docker network rm "$prefix-net" *> $null
+  $ErrorActionPreference = 'Continue'
+  $ids = & docker ps -aq --filter "label=telvyn.smoke=$runId" 2>$null
+  if ($ids) { & docker rm -f @ids 2>$null | Out-Null }
+  for ($i = 0; $i -lt 5; $i++) {
+    $nets = & docker network ls -q --filter "label=telvyn.smoke=$runId" 2>$null
+    if (-not $nets) { break }
+    & docker network rm @nets 2>$null | Out-Null
+    Start-Sleep -Seconds 2
+  }
+  if (& docker network ls -q --filter "label=telvyn.smoke=$runId" 2>$null) { Log "WARN cleanup: network $prefix-net still present" }
   if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
   Log "cleanup: removed containers/network with label telvyn.smoke=$runId and the temp key folder"
   Log ("SMOKE_RESULT fails={0}" -f $fails)
