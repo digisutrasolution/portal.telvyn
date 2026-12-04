@@ -44,6 +44,9 @@ BEGIN
   IF n <> 1 THEN RAISE EXCEPTION 'RLS_CHECK: telvyn_rls_definer missing or not a restricted NOLOGIN role'; END IF;
   SELECT count(*) INTO n FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE g.rolname = 'telvyn_rls_definer';
   IF n <> 0 THEN RAISE EXCEPTION 'RLS_CHECK: telvyn_rls_definer has % member(s)', n; END IF;
+  IF has_schema_privilege('telvyn_rls_definer', 'telvyn_rls', 'CREATE') OR has_schema_privilege('telvyn_rls_definer', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'RLS_CHECK: telvyn_rls_definer holds CREATE on a schema (ownership-transfer grant not revoked)';
+  END IF;
 
   -- Definer functions: SECURITY DEFINER, owned by the NOLOGIN role, pinned search_path, no PUBLIC EXECUTE.
   SELECT count(*) INTO n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace

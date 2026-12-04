@@ -80,11 +80,8 @@ CREATE FUNCTION telvyn_rls.spend_reservations_due(p_now timestamp, p_limit integ
                   ORDER BY r."expiresAt", r."id" LIMIT p_limit;
   END $$;
 
-ALTER FUNCTION telvyn_rls.is_platform_actor() OWNER TO telvyn_rls_definer;
-ALTER FUNCTION telvyn_rls.platform_sip_trunks(uuid[]) OWNER TO telvyn_rls_definer;
-ALTER FUNCTION telvyn_rls.platform_routing_profiles(uuid[]) OWNER TO telvyn_rls_definer;
-ALTER FUNCTION telvyn_rls.spend_reservations_due(timestamp, integer) OWNER TO telvyn_rls_definer;
-
+-- ACL first, while telvyn_migrator still owns the functions (its membership in the definer role is
+-- SET-only, INHERIT FALSE, so it cannot GRANT/REVOKE afterwards); ALTER OWNER carries the ACL over.
 REVOKE ALL ON FUNCTION telvyn_rls.is_platform_actor() FROM PUBLIC;
 REVOKE ALL ON FUNCTION telvyn_rls.platform_sip_trunks(uuid[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION telvyn_rls.platform_routing_profiles(uuid[]) FROM PUBLIC;
@@ -92,3 +89,11 @@ REVOKE ALL ON FUNCTION telvyn_rls.spend_reservations_due(timestamp, integer) FRO
 GRANT EXECUTE ON FUNCTION telvyn_rls.platform_sip_trunks(uuid[]) TO telvyn_app;
 GRANT EXECUTE ON FUNCTION telvyn_rls.platform_routing_profiles(uuid[]) TO telvyn_app;
 GRANT EXECUTE ON FUNCTION telvyn_rls.spend_reservations_due(timestamp, integer) TO telvyn_app;
+-- ALTER ... OWNER TO requires the new owner to hold CREATE on the schema: granted only for the
+-- ownership transfer and revoked in the same migration (verified by rls-checks.sql).
+GRANT CREATE ON SCHEMA telvyn_rls TO telvyn_rls_definer;
+ALTER FUNCTION telvyn_rls.is_platform_actor() OWNER TO telvyn_rls_definer;
+ALTER FUNCTION telvyn_rls.platform_sip_trunks(uuid[]) OWNER TO telvyn_rls_definer;
+ALTER FUNCTION telvyn_rls.platform_routing_profiles(uuid[]) OWNER TO telvyn_rls_definer;
+ALTER FUNCTION telvyn_rls.spend_reservations_due(timestamp, integer) OWNER TO telvyn_rls_definer;
+REVOKE CREATE ON SCHEMA telvyn_rls FROM telvyn_rls_definer;
