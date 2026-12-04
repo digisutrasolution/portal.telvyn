@@ -34,8 +34,9 @@ rotated the token could drop the new `Set-Cookie`, leaving a consumed token for 
 **Tests.** `dto.test.ts` (5, EXECUTED, pass); session loader (+3: shared in-flight exchange, aborted
 caller, fresh exchange after settle; EXECUTED, pass); `apps/api/test/auth.e2e.test.ts` +3 E2E
 (cookie-only refresh restores the session and rotates the cookie, replay of the consumed cookie →
-401, invalid present body → 400, no cookie → 401) — **NOT RUN** (needs a controller-allocated DB
-environment; heavy-slot queued).
+401, invalid present body → 400, no cookie → 401) — **EXECUTED** on profile ws-e (heavy slot
+`30c24b9165`): `auth.e2e` 15/15. The in-browser reload check is **NOT RUN** (owner item; see
+`WS-D-PLAYWRIGHT-LANE.md`).
 
 ## 2. SHELL-TENANT-001 — static "Telvyn Platform" label for every tenant
 
@@ -53,7 +54,8 @@ name of the server-derived tenant (`ctx.tenantId`, ADR-0004 — never the reques
 roles; web types regenerated with `gen:contracts` (only the new field changes). The shell label is the
 tenant's name (falls back to the workspace type if the name is blank); the menu shows name, type and
 id. Tests: `tenant-selector.test.tsx` (5, EXECUTED), `tenancy.service.test.ts` (2, EXECUTED), test
-fixtures gained `tenantName`; `authz.e2e.test.ts` asserts the name — **NOT RUN**.
+fixtures gained `tenantName`; `authz.e2e.test.ts` asserts the name — **EXECUTED** on ws-e, 15/15. The
+in-browser label check for PLATFORM and CUSTOMER members is **NOT RUN** (owner item).
 
 ## 3. SHELL-MOBILE-OVERFLOW-001 — the shell was wider than a 375 px viewport
 
@@ -73,7 +75,8 @@ addresses. A static regression guard (`horizontal-overflow.test.ts`) fails on an
 that is not positioned.
 
 **Verification.** jsdom has no layout: the guard is EXECUTED (pass); a real 375 px browser check is
-**NOT RUN** (needs the DB-backed browser acceptance environment; queued).
+**NOT RUN** (owner item: the owner signs in in the browser pane, or the Playwright lane in
+`WS-D-PLAYWRIGHT-LANE.md` once its dependency lease exists).
 
 ## 4. Receiving-account selector
 
@@ -116,24 +119,47 @@ Playwright or the browser pane); no screen-reader test was performed.
 | Web typecheck / lint | 0 errors / 0 errors | EXECUTED |
 | API typecheck / lint | 0 errors / 0 errors | EXECUTED |
 | `next build` (via `heavy-job.ps1`, `NEXT_DIST_DIR=.next-ws-d`) | exit 0, 20 routes (at `83ea7d7`; not re-run after the tenantName change) | EXECUTED |
-| API E2E incl. 3 new auth cases | — | NOT RUN (no DB environment; heavy-slot queued) |
-| Browser acceptance (reload keeps session, 375 px shell, tenant label) | — | NOT RUN (queued) |
-| axe-core | — | NOT RUN (dependency lease) |
+| ws-e environment checks before the E2E run (drift, privileges, 47 migrations, marker) | all OK | EXECUTED |
+| Focused API E2E on ws-e via `heavy-job.ps1` (log `evidence\heavy\ws-d\20261204T145911Z-stdout.log`) | 3 files, 75/75: `auth.e2e` 15 (incl. 3 new cookie-refresh cases), `authz.e2e` 15 (incl. `tenantName`), `financial-permission-governance.e2e` 45 | EXECUTED |
+| Full API E2E regression | — | NOT RUN (only the suites touching the changed API code were run) |
+| Browser acceptance (reload keeps session, 375 px shell, tenant label) | — | NOT RUN (owner item: needs a signed-in browser; credentials are not typed by an assistant) |
+| axe-core | — | NOT RUN (dependency lease; design in `WS-D-PLAYWRIGHT-LANE.md`) |
 
 ## Proposed text for shared files (apply only under lease)
 
-- `docs/CHANGELOG.md` (Fixed): "WS-D (launch Wave 1): a page reload restores the session — the API
-  accepts the bodiless cookie refresh the contract already allowed, and the web runs one non-abortable
-  refresh exchange at a time (AUTH-REFRESH-001); the shell shows the session's own tenant instead of a
-  static platform label (SHELL-TENANT-001); wide tables no longer widen the page at 375 px — horizontal
-  scrollers contain their visually hidden cells (SHELL-MOBILE-OVERFLOW-001); searchable
+- `docs/CHANGELOG.md` (Fixed / Changed): "WS-D (launch Wave 1): a page reload restores the session — the
+  API accepts the bodiless cookie refresh the contract already allowed, and the web runs one
+  non-abortable refresh exchange at a time (AUTH-REFRESH-001); the shell shows the active tenant's name
+  from the new `MeContext.tenantName` field of `GET /v1/me/context` instead of a static platform label
+  (SHELL-TENANT-001; additive contract change); wide tables no longer widen the page at 375 px —
+  horizontal scrollers contain their visually hidden cells (SHELL-MOBILE-OVERFLOW-001); searchable
   receiving-account picker on statement import; automated structural accessibility checks for the
-  Billing and Reconciliation screens (axe pending a dependency lease). No schema, contract or
+  Billing and Reconciliation screens. API E2E on profile ws-e 75/75 (auth, authz, financial-permission
+  governance). Browser acceptance and axe-core pending (Playwright lane proposed). No schema or
   dependency change; nothing deployed."
-- `docs/PROJECT_STATE.md` open gates: AUTH-REFRESH-001 → fixed on WS-D branch (E2E + browser
-  acceptance pending); SHELL-TENANT-001 → fixed (tenant display name pending contract lease);
-  SHELL-MOBILE-OVERFLOW-001 → root cause found and fixed (375 px browser check pending); new
-  RECON-ACCT-PAGE-001 (server-side receiving-account search/paging needs a migration); axe gate →
-  structural checks in place, axe-core pending lease.
-- `docs/UI_UX.md`: horizontal scrollers must be `relative` (guarded by test); the receiving-account
-  combobox pattern; `src/test/a11y.ts` and what it does not cover.
+- `docs/API.md` (lease requested), section "Identity & authorization context": add after the paragraph
+  "All fields derive from the server-built tenant context …": "Fields: `userId`, `tenantId`, `tenantName`
+  (display name of the active tenant, added by WS-D for the shell's tenant indicator — SHELL-TENANT-001),
+  `tenantType`, `roles`, `permissions` (expanded, sorted)."
+- `docs/PROJECT_STATE.md` open gates:
+  - AUTH-REFRESH-001 → fixed on the WS-D branch; API E2E EXECUTED (ws-e); in-browser reload NOT RUN
+    (owner item).
+  - SHELL-TENANT-001 → fixed (tenant name via `MeContext.tenantName`); in-browser label check NOT RUN.
+  - SHELL-MOBILE-OVERFLOW-001 → root cause found and fixed (`sr-only` escaping unpositioned horizontal
+    scrollers); 375 px browser check NOT RUN.
+  - New RECON-ACCT-PAGE-001 → server-side receiving-account search and keyset paging; assigned to WS-A
+    after RECON-OWNER-001 (controller decision on `da1ba25784`); WS-D consumes the endpoint later.
+  - axe / screen-reader gate → structural checks in place (`apps/web/src/test/a11y.ts`); axe-core via the
+    proposed Playwright lane (WEB-E2E-001, owner decisions in `WS-D-PLAYWRIGHT-LANE.md` §8); no
+    screen-reader test.
+- `docs/UI_UX.md`:
+  - Layout rule: every horizontal scroller (`overflow-x-auto`) is `relative`, so absolutely positioned
+    `sr-only` content cannot widen the page (guarded by `horizontal-overflow.test.ts`).
+  - Pattern: searchable combobox for long entity lists (`account-combobox.tsx`, WAI-ARIA 1.2 combobox +
+    listbox), with an explicit note when a bounded list is truncated.
+  - Tabs: only the selected tab carries `aria-controls` (unrendered panels are not referenced).
+  - Shell: the tenant indicator shows the session's tenant name; no tenant switching (sessions are bound
+    to one tenant).
+  - Accessibility testing: `src/test/a11y.ts` covers names, references, table structure, heading order,
+    tab wiring, tabindex and field errors; it does not cover contrast, target size, reflow or focus
+    visibility (browser / axe only).
