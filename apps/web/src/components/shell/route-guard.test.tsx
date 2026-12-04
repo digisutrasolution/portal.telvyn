@@ -7,7 +7,7 @@ const pathname = vi.hoisted(() => ({ current: "/" }));
 vi.mock("next/navigation", () => ({ usePathname: () => pathname.current }));
 
 function ctx(permissions: string[], tenantType: "PLATFORM" | "CUSTOMER" = "CUSTOMER") {
-  return { userId: "u", tenantId: "t", tenantType, roles: [], permissions };
+  return { userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType, roles: [], permissions };
 }
 
 function renderGuard(path: string, permissions: string[], tenantType: "PLATFORM" | "CUSTOMER" = "CUSTOMER") {

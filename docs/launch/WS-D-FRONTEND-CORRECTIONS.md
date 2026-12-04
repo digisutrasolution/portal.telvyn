@@ -1,7 +1,7 @@
 # WS-D — frontend corrections (launch Wave 1, 2026-12-04)
 
-Branch `fix/ws-d-session-restore-shell` from `main` `f32a378`. No migration, no schema change, no
-contract change, no dependency change. Nothing deployed. Shared files (CHANGELOG, PROJECT_STATE,
+Branch `fix/ws-d-session-restore-shell` from `main` `f32a378`, merged with `main` `6e6a12e` (C0). No migration,
+no schema change, no dependency change; one additive contract field (`MeContext.tenantName`, under lease). Nothing deployed. Shared files (CHANGELOG, PROJECT_STATE,
 UI_UX, OpenAPI contract, package.json / lockfile) are **not** edited here — they are leased to other
 workstreams; the proposed text is at the end of this file.
 
@@ -47,9 +47,13 @@ Reseller / Customer workspace" with the tenant id in the menu; it follows a re-b
 and no longer shows a fake switch list (a session is bound to one tenant; the API has no switch
 operation). The static tenant list is removed from `shell-config.ts`.
 
-**Open (lease).** Showing the tenant's *display name* needs an additive required `tenantName` on
-`MeContext` (contract) and one tenant lookup in `TenancyService.memberContext`. Lease request queued
-(`2c46473bfd`); not done here. Tests: `tenant-selector.test.tsx` (4, EXECUTED, pass).
+**Tenant name (contract lease `2c46473bfd`, granted to ws-d, released after this change).** Additive
+required `tenantName` on `MeContext` (`GET /v1/me/context`); `TenancyService.memberContext` reads the
+name of the server-derived tenant (`ctx.tenantId`, ADR-0004 — never the request) in parallel with the
+roles; web types regenerated with `gen:contracts` (only the new field changes). The shell label is the
+tenant's name (falls back to the workspace type if the name is blank); the menu shows name, type and
+id. Tests: `tenant-selector.test.tsx` (5, EXECUTED), `tenancy.service.test.ts` (2, EXECUTED), test
+fixtures gained `tenantName`; `authz.e2e.test.ts` asserts the name — **NOT RUN**.
 
 ## 3. SHELL-MOBILE-OVERFLOW-001 — the shell was wider than a 375 px viewport
 
@@ -107,11 +111,11 @@ Playwright or the browser pane); no screen-reader test was performed.
 
 | Check | Result | Label |
 |---|---|---|
-| Web unit (`vitest run`, 46 files) | 307 passed / 0 failed (main: 284) | EXECUTED |
-| API unit (`vitest run --config vitest.config.ts`, 70 files) | 981 passed / 0 failed (main: 976) | EXECUTED |
+| Web unit (`vitest run`, 46 files) | 308 passed / 0 failed (main `f32a378`: 284) | EXECUTED |
+| API unit (`vitest run --config vitest.config.ts`, 71 files; after merging `6e6a12e`) | 1007 passed / 0 failed | EXECUTED |
 | Web typecheck / lint | 0 errors / 0 errors | EXECUTED |
 | API typecheck / lint | 0 errors / 0 errors | EXECUTED |
-| `next build` (via `heavy-job.ps1`, `NEXT_DIST_DIR=.next-ws-d`) | exit 0, 20 routes | EXECUTED |
+| `next build` (via `heavy-job.ps1`, `NEXT_DIST_DIR=.next-ws-d`) | exit 0, 20 routes (at `83ea7d7`; not re-run after the tenantName change) | EXECUTED |
 | API E2E incl. 3 new auth cases | — | NOT RUN (no DB environment; heavy-slot queued) |
 | Browser acceptance (reload keeps session, 375 px shell, tenant label) | — | NOT RUN (queued) |
 | axe-core | — | NOT RUN (dependency lease) |

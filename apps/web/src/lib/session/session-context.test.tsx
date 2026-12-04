@@ -26,6 +26,7 @@ function ctx(overrides: Partial<MeContext> = {}): MeContext {
   return {
     userId: "11111111-1111-1111-1111-111111111111",
     tenantId: "22222222-2222-2222-2222-222222222222",
+    tenantName: "Test tenant",
     tenantType: "CUSTOMER",
     roles: [{ id: "33333333-3333-3333-3333-333333333333", key: "operator", name: "Operator", isSystem: true }],
     permissions: ["telecom.read", "did.read"],

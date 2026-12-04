@@ -40,7 +40,7 @@ import { expectAccessible } from "@/test/a11y";
 const ME = "01960000-0000-7000-8000-0000000000a1";
 const OTHER = "01960000-0000-7000-8000-0000000000b2";
 const ALL = ["billing.recon.read", "billing.recon.import", "billing.recon.propose", "billing.recon.approve"];
-const loader = (permissions: string[] = ALL, tenantType: "PLATFORM" | "CUSTOMER" = "PLATFORM"): SessionLoader => async () => ({ userId: ME, tenantId: "t", tenantType, roles: [], permissions });
+const loader = (permissions: string[] = ALL, tenantType: "PLATFORM" | "CUSTOMER" = "PLATFORM"): SessionLoader => async () => ({ userId: ME, tenantId: "t", tenantName: "Test tenant", tenantType, roles: [], permissions });
 
 const money = (display: string, micros: string) => ({ micros, display, exact: true });
 const ca = (count: number, display = "0.00", micros = "0"): ReconCountAmount => ({ count, amount: money(display, micros) }) as ReconCountAmount;

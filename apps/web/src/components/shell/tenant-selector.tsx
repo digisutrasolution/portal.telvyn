@@ -21,14 +21,15 @@ const TYPE_LABEL: Record<MeContext["tenantType"], string> = {
 
 /** The active tenant as the shell names it — always the server-derived session context. */
 export function activeTenantLabel(context: MeContext | null): string | null {
-  return context ? TYPE_LABEL[context.tenantType] : null;
+  if (!context) return null;
+  return context.tenantName.trim() || TYPE_LABEL[context.tenantType];
 }
 
 /**
  * Active tenant indicator (SHELL-TENANT-001).
  *
- * Shows the tenant of the CURRENT session as derived by the server
- * (GET /v1/me/context, ADR-0004) — never a static label — so a customer member
+ * Shows the name of the CURRENT session's tenant as derived by the server
+ * (GET /v1/me/context `tenantName`, ADR-0004) — never a static label — so a customer member
  * never sees the platform's name and the label follows a re-bootstrap (sign-out,
  * sign-in as someone else). A session is bound to one tenant; switching tenants is
  * not offered because the API has no switch operation (the menu says so).
@@ -51,7 +52,8 @@ export function TenantSelector() {
       <DropdownMenuContent className="w-64">
         <DropdownMenuLabel>Active tenant</DropdownMenuLabel>
         <div className="px-2.5 pb-1.5 text-[12px]">
-          <span className="block text-ink">{label}</span>
+          <span className="block text-ink [overflow-wrap:anywhere]">{label}</span>
+          <span className="block text-muted">{TYPE_LABEL[context.tenantType]}</span>
           <span className="font-data block text-muted" title={context.tenantId}>
             Tenant id {shortId}…
           </span>

@@ -21,8 +21,8 @@ import { SessionProvider, type SessionLoader } from "@/lib/session/session-conte
 import { BillingView } from "./billing-view";
 import { expectAccessible } from "@/test/a11y";
 
-const tenantLoader: SessionLoader = async () => ({ userId: "u", tenantId: "t", tenantType: "CUSTOMER", roles: [], permissions: ["billing.balance.read"] });
-const platformLoader: SessionLoader = async () => ({ userId: "u", tenantId: "p", tenantType: "PLATFORM", roles: [], permissions: ["billing.balance.read"] });
+const tenantLoader: SessionLoader = async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "CUSTOMER", roles: [], permissions: ["billing.balance.read"] });
+const platformLoader: SessionLoader = async () => ({ userId: "u", tenantId: "p", tenantName: "Test tenant", tenantType: "PLATFORM", roles: [], permissions: ["billing.balance.read"] });
 
 const NS = { state: "not_supported" as const, reason: "not implemented yet" };
 function account(o: Partial<BillingAccountBalance> = {}): BillingAccountBalance {

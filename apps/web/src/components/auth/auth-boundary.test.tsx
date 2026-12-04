@@ -8,6 +8,7 @@ function ctx() {
   return {
     userId: "u",
     tenantId: "t",
+    tenantName: "Test tenant",
     tenantType: "PLATFORM" as const,
     roles: [],
     permissions: [],

@@ -7,7 +7,7 @@ import { NavList } from "./nav-list";
 vi.mock("next/navigation", () => ({ usePathname: () => "/numbers" }));
 
 function ctx(permissions: string[], tenantType: "PLATFORM" | "CUSTOMER" = "CUSTOMER") {
-  return { userId: "u", tenantId: "t", tenantType, roles: [], permissions };
+  return { userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType, roles: [], permissions };
 }
 
 function renderNav(permissions: string[], tenantType: "PLATFORM" | "CUSTOMER" = "CUSTOMER") {
