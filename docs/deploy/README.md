@@ -13,6 +13,7 @@
 | [`MONITORING_ALERTING.md`](MONITORING_ALERTING.md) | Signals, SLO proposal, alert severities, instrumentation gaps |
 | [`TRUSTED_PROXY.md`](TRUSTED_PROXY.md) | F-07 deployment boundary: trusted hop, CIDRs, `X-Forwarded-For` overwrite, IPv6, multi-hop; config contract proposed to WS-E |
 | [`IMAGE_REVIEW.md`](IMAGE_REVIEW.md) | Controller Step 5 self-review of the images with evidence labels |
+| [`RUNBOOK_DEPLOY_ROLLBACK.md`](RUNBOOK_DEPLOY_ROLLBACK.md) | DRAFT operator procedure: release record, pre-flight, migration window, rollout order, application rollback, forward-fix, database recovery hand-off; platform bindings after ADR-0031 |
 
 ## Files changed by WS-F
 
