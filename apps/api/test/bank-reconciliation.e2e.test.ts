@@ -683,6 +683,74 @@ describe("B. receiving accounts and statement import", () => {
 });
 
 // =================================================================== C. matching refusals
+describe("B7. receiving-account search (13-3F, keyset)", () => {
+  it("B7 search by label or hint, filters, keyset paging without gaps or repeats, literal wildcards, strict input, PLATFORM only", async () => {
+    const token = `Srch${Date.now().toString(36)}${++seq}`;
+    const idents = [identifier(), identifier(), identifier()];
+    const proposed: Array<{ id: string; hash: string }> = [];
+    for (const [i, ident] of idents.entries()) {
+      const { res } = await proposeAccount(roles.maker, { identifier: ident, label: `${token} account ${i}` });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      proposed.push({ id: res.body.id, hash: res.body.detailsHash });
+    }
+    for (const p of proposed.slice(0, 2)) expect((await decideAccount(roles.checker, p.id, p.hash)).status).toBe(200);
+    const ids = proposed.map((p) => p.id);
+    const newestFirst = [...ids].sort().reverse();
+
+    // Case-insensitive label substring; newest first; compact fields only (no identifier, fingerprint or aggregates).
+    const all = await get(roles.reader, `/receiving-accounts/search?q=${token.toLowerCase()}&limit=100`);
+    expect(all.status, JSON.stringify(all.body)).toBe(200);
+    expect(all.body.items.map((x: { id: string }) => x.id)).toEqual(newestFirst);
+    expect(all.body.nextCursor).toBeNull();
+    expect(Object.keys(all.body.items[0]).sort()).toEqual(
+      ["accountHint", "createdAt", "currency", "id", "label", "ledgerAccountCode", "status", "valueDateWindowDays"].sort(),
+    );
+    expect(JSON.stringify(all.body)).not.toContain(idents[0]);
+
+    // Status and currency filters.
+    const active = await get(roles.reader, `/receiving-accounts/search?q=${token}&status=ACTIVE&currency=USD`);
+    expect(active.body.items.map((x: { id: string }) => x.id).sort()).toEqual(ids.slice(0, 2).sort());
+    expect((await get(roles.reader, `/receiving-accounts/search?q=${token}&currency=EUR`)).body.items).toEqual([]);
+
+    // Hint search: the last four characters of the identifier.
+    const hint = idents[2].slice(-4);
+    const byHint = await get(roles.reader, `/receiving-accounts/search?q=${hint}&limit=100`);
+    expect(byHint.body.items.map((x: { id: string }) => x.id)).toContain(ids[2]);
+
+    // Keyset paging with limit 1 visits each account exactly once, in order.
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 5; i++) {
+      const page: request.Response = await get(roles.reader, `/receiving-accounts/search?q=${token}&limit=1${cursor ? `&cursor=${cursor}` : ""}`);
+      expect(page.status).toBe(200);
+      seen.push(...page.body.items.map((x: { id: string }) => x.id));
+      cursor = page.body.nextCursor;
+      if (!cursor) break;
+    }
+    expect(seen).toEqual(newestFirst);
+
+    // % and _ are ordinary characters, not patterns.
+    expect((await get(roles.reader, `/receiving-accounts/search?q=${encodeURIComponent("%")}`)).body.items).toEqual([]);
+    expect((await get(roles.reader, `/receiving-accounts/search?q=${encodeURIComponent(token + "_")}`)).body.items).toEqual([]);
+
+    // Strict input: formula prefix, surrounding space, over-long, unknown parameter, bad status.
+    for (const qs of [`q=${encodeURIComponent("=cmd")}`, `q=${encodeURIComponent(" x")}`, `q=${"a".repeat(65)}`, "foo=1", "status=CLOSED", "limit=101"]) {
+      expect((await get(roles.reader, `/receiving-accounts/search?${qs}`)).status, qs).toBe(400);
+    }
+
+    // PLATFORM + billing.recon.read only; the database re-checks the actor.
+    expect((await get(await member([]), "/receiving-accounts/search")).status).toBe(403);
+    expect((await get(await member([], { tenantId: await tenant() }), "/receiving-accounts/search")).status).toBe(403);
+    expect(
+      await code(() =>
+        fix.$queryRawUnsafe(`SELECT * FROM billing.bank_recon_accounts_search($1::uuid, $2::uuid, NULL, NULL, NULL, NULL, 2)`, roles.maker.userId, fx.P),
+      ),
+    ).toBe("42501"); // the fixture owner identity has no EXECUTE: only telvyn_app does
+    // The by-id route still resolves ids (the search route is not captured by :id and vice versa).
+    expect((await get(roles.reader, `/receiving-accounts/${ids[0]}`)).body.id).toBe(ids[0]);
+  });
+});
+
 describe("C. matching — deterministic, one-to-one, maker-checker, ledger-verified", () => {
   it("C1 a PENDING (unposted) funding is never reconcilable", async () => {
     const f = await fundingCreate();

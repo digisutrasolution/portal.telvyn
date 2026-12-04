@@ -65,7 +65,7 @@ describe("RECON-OWNER-001 — dedicated reconciliation definer owner", () => {
     }
   });
 
-  it("O2 all 21 reconciliation definers are owned by telvyn_recon_fn; none by telvyn_ledger_fn; EXECUTE unchanged", async () => {
+  it("O2 all 22 reconciliation definers are owned by telvyn_recon_fn; none by telvyn_ledger_fn; EXECUTE unchanged", async () => {
     const owners = await rows<{ owner: string; kind: string; grantees: string; n: number }>(`
       SELECT pg_get_userbyid(p.proowner)::text AS owner,
              CASE p.provolatile WHEN 's' THEN 'reader' ELSE 'writer' END AS kind,
@@ -77,7 +77,7 @@ describe("RECON-OWNER-001 — dedicated reconciliation definer owner", () => {
        GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`);
     expect(owners).toEqual([
       { owner: "telvyn_fin_gov", kind: "writer", grantees: "telvyn_recon_fn", n: 1 }, // bank_recon_actor_hold
-      { owner: "telvyn_recon_fn", kind: "reader", grantees: "telvyn_app", n: 10 },
+      { owner: "telvyn_recon_fn", kind: "reader", grantees: "telvyn_app", n: 11 }, // + 13-3F account search
       { owner: "telvyn_recon_fn", kind: "writer", grantees: "telvyn_finance", n: 10 },
       { owner: "telvyn_recon_fn", kind: "writer", grantees: "telvyn_migrator", n: 1 }, // RC090 trigger function
     ]);

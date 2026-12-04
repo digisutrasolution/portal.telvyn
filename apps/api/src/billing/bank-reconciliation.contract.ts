@@ -265,6 +265,27 @@ export const RECON_OPERATION_DETAILS_SCHEMAS = {
 // ---- reads (query strings) ----------------------------------------------------------
 const Limit = z.coerce.number().int().min(1).max(100).default(25);
 
+/** Receiving-account search (13-3F): plain case-insensitive substring of the label or the
+ *  four-character hint; 1..64 characters, no control characters, no leading formula
+ *  character, no surrounding spaces (the definer re-checks with bank_recon_safe_text). */
+const AccountSearchText = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine((s) => s === s.trim() && !/[ --]/.test(s) && !/^[=+@-]/.test(s), {
+    message: "q must be 1-64 printable characters without surrounding spaces or a leading = + - @",
+  });
+export const SearchReceivingAccountsQuery = z
+  .object({
+    q: AccountSearchText.optional(),
+    currency: z.nativeEnum(Currency).optional(),
+    status: z.enum(RECEIVING_ACCOUNT_STATUSES).optional(),
+    cursor: Uuid.optional(),
+    limit: Limit,
+  })
+  .strict();
+export type SearchReceivingAccountsInput = z.infer<typeof SearchReceivingAccountsQuery>;
+
 export const ListImportsQuery = z.object({ receivingAccountId: Uuid.optional(), cursor: Uuid.optional(), limit: Limit }).strict();
 export type ListImportsInput = z.infer<typeof ListImportsQuery>;
 

@@ -202,8 +202,9 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
            AND has_function_privilege(p.oid, 'EXECUTE') ORDER BY 1`).then((r) => r.map((x) => x.f));
     // Phase 13-3D (ADR-0027 D5): + the five balance / history / statement / entry / platform-balance reads.
     // Phase 13-3E (ADR-0028 R15): + the ten bank-reconciliation reads (migration 47 added the by-id account read).
+    // Phase 13-3F (WS-A): + the keyset receiving-account search.
     expect(await definers(app)).toEqual([
-      "bank_recon_account_read", "bank_recon_accounts_read", "bank_recon_candidates_read", "bank_recon_exceptions_read",
+      "bank_recon_account_read", "bank_recon_accounts_read", "bank_recon_accounts_search", "bank_recon_candidates_read", "bank_recon_exceptions_read",
       "bank_recon_fundings_read", "bank_recon_history_read", "bank_recon_imports_read",
       "bank_recon_matches_read", "bank_recon_summary_read", "bank_recon_transactions_read",
       "billing_account_balances_read", "billing_account_ledger_accounts_read",
