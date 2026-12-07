@@ -1,97 +1,102 @@
-# WS-D — browser acceptance lane (Playwright) — DESIGN, not implemented
+# WS-D — browser acceptance + accessibility lane (Playwright + axe) — IMPLEMENTED
 
-Status: **PROPOSED** (WS-D, 2026-12-04). No dependency is added by this document. Implementation waits for
-the `apps/web/package.json` + `pnpm-lock.yaml` leases (queued behind WS-E, queue `9f5180b827`,
-`d3aba52aba`) and an owner decision on the items in §8.
+Status: **IMPLEMENTED** on `fix/ws-d-session-restore-shell` (WS-D, STEP 6, owner-approved 2026-12-04).
+Supersedes the 2026-12-04 PROPOSED design in this file: the lane runs the API **in-process inside the
+guarded Vitest harness** (the E2E harness topology), not three separate API processes, and the tests
+live in `apps/web` (no separate workspace package).
 
-## 1. Why
+## 1. What it proves
 
-Three acceptance checks for the WS-D branch need a signed-in browser and are **NOT RUN**: a reload keeps the
-session (AUTH-REFRESH-001), no horizontal overflow at 375 px on Reconciliation and Billing
-(SHELL-MOBILE-OVERFLOW-001), and the shell's tenant label for PLATFORM and CUSTOMER members
-(SHELL-TENANT-001). An assistant may use the browser pane only read-only (AUTO-001) and does not type
-credentials, so these checks must be automated: a test runner signs in with synthetic fixture users it
-created itself, on a disposable workstream environment, behind the same target guard as the API E2E lane.
-The same lane also gives the axe-core checks (colour contrast, target size, reflow) that jsdom cannot do.
+Checks that need a signed-in real browser, which jsdom cannot provide: session restore on reload
+(AUTH-REFRESH-001), the tenant label (SHELL-TENANT-001), no 375 px overflow
+(SHELL-MOBILE-OVERFLOW-001), keyboard operation, accessible forms and dialogs, and axe-core results on the
+shell and the 13-3D (Billing) / 13-3E (Reconciliation) screens.
 
-## 2. Scope
-
-| Spec | Proves | Gate today |
+| Spec (`apps/web/e2e/`) | Tests | Proves |
 |---|---|---|
-| `session-restore.spec.ts` | sign in → `page.reload()` → still authenticated (no sign-in form), one `POST /v1/auth/refresh` returning 200; a second reload also works (rotated cookie stored); two tabs reloading at once stay signed in | AUTH-REFRESH-001 |
-| `shell-overflow.spec.ts` | at 375×812 on `/billing` (platform + customer) and every `/reconciliation` tab: `documentElement.scrollWidth <= clientWidth` (evaluated by the test runner inside its own browser, not by an assistant) and a full-page screenshot as evidence | SHELL-MOBILE-OVERFLOW-001 |
-| `tenant-label.spec.ts` | the tenant button's accessible name is `Tenant: <tenant name>` for a PLATFORM member and a CUSTOMER member; a CUSTOMER member never sees the platform's name | SHELL-TENANT-001 |
-| `a11y.spec.ts` | `@axe-core/playwright` (WCAG 2.2 A/AA tags) on Billing (platform, customer, statement, transaction dialog) and every Reconciliation tab + step-up dialog, light and dark theme; zero violations, or an explicit, reviewed allow-list entry per rule | axe gate for 13-3D / 13-3E |
+| `session.spec.ts` | 4 | reload restores the session (one `POST /v1/auth/refresh` per load, all 200); every refresh rotates the httpOnly cookie; two tabs reloading at once stay signed in; replaying a rotated token → 401 and the session is revoked (the browser is signed out); sign-out revokes server-side (old cookie → 401); sign-out-everywhere revokes the browser's session |
+| `tenant.spec.ts` | 3 | tenant button name `Tenant: <tenant name>` for a PLATFORM and a CUSTOMER member; the customer never sees the platform's or another customer's name/account; `/reconciliation` → "Access restricted" for a customer; API: own account 200, other tenant's account 403/404, platform scope 403, reconciliation 403/404 |
+| `layout.spec.ts` | 4 | `scrollWidth <= clientWidth` on Billing and all five Reconciliation tabs at 1440 px and 375 px in light and dark (platform); customer Billing + activity + statement at 375 px in both themes; emulated Pixel 7 (touch, mobile UA) incl. the navigation sheet; full-page screenshots |
+| `keyboard.spec.ts` | 2 | skip link is the first tab stop and moves focus to `<main>`; Reconciliation and account-activity tabs (one tab stop, arrows/Home/End); theme menu (Enter opens, Escape closes, focus returns); step-up dialog (focus in, trapped, Escape closes, focus returns to the opener); mobile navigation dialog (trap, Escape, focus return) |
+| `forms.spec.ts` | 2 | labelled sign-in controls with autocomplete tokens; wrong password → announced error; MFA step moves focus to the code field; wrong code → `aria-invalid` + `aria-describedby` → `role=alert`; recovery with a fresh code; registration form inline validation |
+| `a11y.spec.ts` | 6 | axe (`wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`, `wcag22aa`) on 15 screens × 2 themes = 30 scans: sign-in, customer Billing + shell, account activity, statement, account menu, platform Billing, five Reconciliation tabs, registration form, step-up dialog, mobile navigation dialog and Reconciliation overview at 375 px. **Report-only** this cycle (§6.3); summary JSON with violations by impact |
 
-Out of scope: visual regression baselines, cross-browser (Chromium only first), performance timing.
+## 2. Topology and target guard (INC-DB-001B parity)
 
-## 3. Layout
+- `apps/api/vitest.web-acceptance.config.ts` uses the **same** `globalSetup` (Gate A pre-connection, Gate B
+  post-connection identity + markers + migration set, exclusive run lease), `setupFiles` (worker guard +
+  fence) and fork pool as `vitest.e2e.config.ts`; static test `test/web-acceptance-safety.unit.test.ts`.
+  It is not part of `test` or `test:e2e` (`*.acceptance.ts`).
+- The harness (`test/web-acceptance/web-acceptance.acceptance.ts`) imports the guard first, then
+  `web-acceptance-env.ts` (web origin, plain-HTTP cookie on loopback) before any application module; asserts
+  ports 3411/3421 are free; boots the API in-process (authn + finance in-process, own DB identities) on
+  127.0.0.1:3411 with `WEB_ORIGIN=http://127.0.0.1:3421`.
+- Playwright (`apps/web/playwright.config.ts`) **refuses to load** without the harness's manifest and
+  evidence dir; it starts `next start` (production build, `NEXT_DIST_DIR=.next-acceptance`) on
+  127.0.0.1:3421, Chromium only, one worker, no retries, **no traces / videos / auto-screenshots** (they
+  would capture typed test secrets), `reuseExistingServer: false`. One Playwright process per spec file;
+  the harness resets only this run's rate-limit windows between files (the MFA limit is 10 per IP per 5 min).
+- Profiles: the existing fixed-target ones only. Wrapper `scripts/test/web-acceptance-local.ps1 -Profile
+  <p> -OutDir <outside repo>` (same secret handling as `e2e-local.ps1`; builds the web, restores the
+  build's `tsconfig.json` / `next-env.d.ts` edits, deletes the dist dir). Heavy job only.
 
-- New workspace package `apps/web-e2e` (own `package.json`, so the web app's runtime dependencies stay
-  unchanged): `playwright.config.ts`, `global-setup.ts`, `fixtures/`, `specs/`.
-- Dev dependencies (lease + owner approval): `@playwright/test` and `@axe-core/playwright`, pinned exactly.
-  Browser: Chromium only, installed with `pnpm exec playwright install chromium` into a cache path outside
-  the repository (one download of roughly 150–200 MB — needs the owner's OK, §8).
-- `pnpm-workspace.yaml` already globs `apps/*`; the lockfile gains the new package's entries only.
+## 3. Data and credentials
 
-## 4. Target guard (INC-DB-001B parity — never weaker than the API lane)
+- Run-scoped synthetic tenants (`Acceptance Platform|Customer A|Customer B <runId>`) and users
+  (`<role>.<hex>@<runId>.e2e.telvyn.test`): random passwords (argon2), fixture TOTP secrets, MFA enabled,
+  governed `billing.*` keys through owner fixture assignments; two PREPAID fixture accounts with their
+  `customer_funds` ledger accounts. No owner credentials, no cookie import, no MFA bypass.
+- The manifest (passwords + TOTP secrets) is written 0600 to an OS temp directory **outside the
+  repository** and deleted at teardown, as are the per-user "last TOTP step" files (the server accepts
+  each step once per user; the helper waits for the next step).
+- Teardown revokes the run's sessions and fixture assignments. Nothing is deleted (append-only financial
+  and governance rows); every name carries the run id, so the database stays re-runnable.
 
-- `global-setup.ts` imports the API lane's guard modules (`apps/api/test/e2e-target-guard.ts`,
-  `e2e-run-lease.ts`) instead of re-implementing them: Gate A on the environment (profile mandatory,
-  protected ports 5432–5434 / 6379–6381 refused, retired profiles refused), Gate B on a live connection
-  (database identity, `telvyn.e2e_instance` marker, Redis marker, migration set), then the exclusive run
-  lease for the whole browser run. Any failure aborts before a server starts.
-- Profiles: the existing ones only (`ws-a`, `ws-e`, `verify-clean`, `local-verify`, `ci-ephemeral`); no
-  host/port/database override; secrets read from the gitignored `.env.<profile>` and never printed.
-- The wrapper `scripts/test/web-e2e-local.ps1 -Profile ws-e` (new, mirrors `e2e-local.ps1`) sets the
-  profile and URLs, then runs the lane. It is a heavy job: only via `heavy-job.ps1 -Kind full-e2e`
-  (estimate §7).
+## 4. Running it
 
-## 5. Servers and data
+```powershell
+powershell -NoProfile -File "D:\Claude Dev\portal.telvyn-launch-control\scripts\launch\heavy-job.ps1" -Action run -Workstream ws-d -Kind focused-heavy -Label "ws-d web acceptance" -EstimateMB 2000 -Command "powershell -NoProfile -File scripts\test\web-acceptance-local.ps1 -Profile verify-clean -OutDir D:\Claude Dev\portal.telvyn-evidence\ws-d\web-e2e\<stamp>"
+```
 
-- Playwright `webServer` starts the three API processes as in production (ADR-0025): `api` on
-  127.0.0.1:3311 (`API_PORT`), `authn` on 3312 (`AUTHN_PORT`) and `finance`, each with its own database
-  identity from the profile's env file — not the in-process test topology
-  (`TELVYN_INPROCESS_SERVICES=1`), which exists for the Vitest harness only. The web runs as a production
-  build (`next build` with `NEXT_DIST_DIR=.next-web-e2e`, then `next start`) on 127.0.0.1:3211 with
-  `NEXT_PUBLIC_API_URL=http://127.0.0.1:3311`; the API's `WEB_ORIGIN=http://127.0.0.1:3211`, so WS-E's CSRF
-  origin check is exercised for real. Playwright stops all servers at the end; `reuseExistingServer: false`.
-  (Open point for implementation: whether starting three processes fits the memory budget, or a documented
-  two-process variant is needed — measure before deciding.)
-- Fixture users are created by the lane itself through the API package's fixture helpers
-  (`fixture-db.ts`, `financial-permission-fixture.ts`, `step-up-attestation-fixture.ts`, `billing-fixtures.ts`)
-  with run-scoped e-mail suffix `@<runId>.e2e.telvyn.test`; passwords are random per run and live only in
-  memory; TOTP secrets come from the fixture (otplib) for the MFA-gated recon screens. Teardown deletes
-  exactly the run-owned rows (`ownedUserWhere()`, `ownedTenantIds()`), as the API lane does. No migration,
-  no schema change, no seed edits.
-- Sign-in uses the real login form (`getByLabel('Email')`, `getByLabel('Password')` — the labels the
-  existing `login-screen` tests already rely on); the storage state is
-  kept per spec, never written to the repository.
+Before the first run on a restarted environment, re-apply the markers via the guarded path
+(`& .\scripts\test\e2e-local.ps1 -Profile verify-clean -Mark`); Redis markers do not survive a restart.
+Evidence: `<OutDir>\results\<spec>.json`, `screenshots\`, `axe\summary.json`, `artifacts\` (failure
+context only).
 
-## 6. Evidence and CI
+## 5. Results (EXECUTED on verify-clean, 47 migrations, Gate A+B passed)
 
-- Output: `playwright-report/` + screenshots under `D:\Claude Dev\portal.telvyn-evidence\<workstream>\web-e2e\<runId>\`
-  (outside the repository); the JSON reporter feeds the queue entry with real counts.
-- CI proposal (separate lease on `.github/workflows/ci.yml`): a `web-e2e` job on the existing ephemeral
-  Postgres/Redis services with profile `ci-ephemeral`, Chromium cached, runs after `api-e2e`; required
-  status only after two green runs on `main`.
+| Run | Commit | Unit (web / API) | Build | session | tenant | layout | keyboard | forms | a11y | axe scans → violations |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | `8eee111` | 309 / 1011 | 0 | 0/4 (lane bug) | 3/3 | 2/4 | 0/2 | 0/2 | 1/6 | 2 → 2 serious |
+| 2 | `9f42362` | 312 / 1011 | 0 | 0/4 ① | 3/3 | 4/4 | 0/2 | 0/2 ② | 6/6 | 30 → 2 critical, 4 serious |
+| 3 | `3d3e43d` | 315 / 1011 | 0 | **4/4** | **3/3** | **4/4** | 0/2 ③ | **2/2** | **6/6** | 30 → **0 critical, 2 serious** (one rule) |
+| 4 | `f741bbc` | — | — | NOT RUN: `heavy-job.ps1` REFUSED_MEMORY (free 1008 MB < 2000 MB estimate) | | | | | | |
 
-## 7. Resource estimate (workstation)
+Product defects found by the lane and fixed (each with a unit test that fails without the fix where jsdom
+can express it):
 
-Chromium ≈ 300–400 MB, Next production server ≈ 250 MB, three API processes ≈ 450 MB (all INFERRED, to be
-measured), `next build` peak ≈ 1.2 GB (run
-first, alone). Estimate for `heavy-job.ps1`: **`-EstimateMB 2000`**, build step separately at 1500.
-One worker (`workers: 1`, `fullyParallel: false`) — the run lease is exclusive anyway.
+1. ① **Two tabs reloading at once signed the user out** — both presented the same refresh cookie; the second
+   exchange is reuse → the session is revoked. Fix: the refresh exchange runs under a same-origin Web Lock
+   (`navigator.locks`, `telvyn.auth.refresh`); reuse detection unchanged. Verified in run 3.
+2. ② **MFA step lost focus** — React reused the credentials form's DOM, so `autoFocus` never ran. Keyed forms.
+   Verified in run 3.
+3. ③ **Dialogs opened without a trigger dropped focus on close** (step-up, transaction details): Radix returns
+   focus only to a `DialogTrigger`. `DialogContent` now restores the opener. Unit-verified; browser re-run
+   is run 4 (NOT RUN, memory).
+4. axe `label-content-name-mismatch` (serious, WCAG 2.5.3): brand link and search button. Fixed (run 2).
+5. axe `button-name` (critical, 375 px): region selector unnamed below `md`. Fixed (run 3).
+6. axe `scrollable-region-focusable` (serious): table scrollers not keyboard-reachable. New
+   `ui/ScrollRegion` on the 13-3D/13-3E tables. Fixed (run 3). The same wrapper is still to be applied to
+   the other screens' tables (members, carriers, LCR, NOC, numbers, routing, SIP trunks) — follow-up.
+7. Billing account-activity tabs had no arrow-key / roving-tabindex support. Fixed (unit + run 3 lane).
 
-## 8. Decisions needed (owner / controller)
+Remaining axe finding (run 3): `aria-hidden-focus` (serious, 2 scans × 2 nodes) **only while the account
+menu is open** — Radix modal menus set `aria-hidden` on the page and trap focus, so the skip link and shell
+controls are hidden but focusable. INFERRED not reachable while the menu traps focus; not fixed. Options:
+`modal={false}` on shell menus, or accept with a documented rule exception (owner decision, §6.3).
 
-1. Approve the two dev dependencies and the Chromium download (size and source: the Playwright CDN).
-2. New workspace package `apps/web-e2e` vs. tests inside `apps/web` (recommended: separate package).
-3. Whether `a11y.spec.ts` blocks merges immediately or starts as report-only for one cycle.
-4. Lease on `.github/workflows/ci.yml` for the CI job (after WS-F's pending CI lease).
+## 6. Open decisions
 
-## 9. Until then
-
-The checks stay recorded as **NOT RUN**. The interim alternative is the owner signing in in the browser
-pane, after which WS-D performs the three checks read-only (navigate, read_page, screenshots; no page
-scripts), with the 375 px check judged from screenshots and the accessibility tree rather than measured.
+1. CI job (lease on `.github/workflows/ci.yml`, after WS-F): ephemeral profile, Chromium cached.
+2. Fold `web-acceptance-local.ps1` into `e2e-local.ps1 -Lane web-acceptance` (needs that file's lease).
+3. axe: make blocking (zero critical/serious) after one green cycle; decide `aria-hidden-focus` (above).
