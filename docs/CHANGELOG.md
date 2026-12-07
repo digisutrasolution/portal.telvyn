@@ -6,6 +6,32 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-07 — **WS-B/WS-C (launch Wave 1): SIP edge and call identity / CDR / tariff design
+  proposals — docs only.** Branch `docs/ws-bc-sip-edge-cdr-contracts` (PR #52; commits `d3a9061`,
+  `2eeefc3`). Both ADRs are **Proposed**, not accepted. No code, schema, migration, infrastructure or
+  generated-client change; nothing deployed; no market, carrier, host, currency or monetary policy chosen.
+  - ADR-0032 SIP edge architecture: Kamailio proxy plus always-anchored RTPengine on public IPs (D2);
+    authoritative fail-closed admission; deny-only edge cache; toll-fraud enforcement points EP1–EP8;
+    session and leg state machines; HA; and an edge node mTLS principal
+    (`docs/telecom/EDGE_SERVICE_PRINCIPAL_PROPOSAL.md`).
+  - ADR-0033 call/leg identity, at-least-once CDR delivery with a non-partitioned dedup guard, tariff
+    and rating-policy model with every rounding, increment and minimum left open, and reservation and
+    settlement interfaces (implementation is WS-A, ADR-0034).
+  - `docs/telecom/CDR_SCHEMA_PROPOSAL.md` (partition-ready, not a migration) and
+    `docs/telecom/WS-BC-OWNER-DECISIONS.md` (P-1..P-6, OD-B01..B12, OD-C01..C17).
+  - Contract proposals in `docs/contracts/proposals/`, outside `telvyn.v1.yaml`: edge control, usage
+    rating, telecom events (AsyncAPI), and fraud call authorization. The fraud file documents the
+    as-built `/v1/fraud/authorize`, `/complete` and `/abandon` routes and a money-safe target in
+    currency plus canonical micros strings.
+  - Findings, SOURCE-INSPECTED and **not fixed here**:
+    - F-BC-01: the fraud routes above are missing from `telvyn.v1.yaml`.
+    - F-BC-02 and F-BC-03: fraud money is sent as a JS number with no currency.
+    - F-BC-04: the edge needs a node principal instead of a user token.
+    - F-BC-05 (HIGH): retried finalization releases the concurrent-call gauge again.
+    - F-BC-06: settle and release have no status guard.
+    - F-BC-07: a call-key replay ignores the request payload.
+    - F-BC-08: spend holds are always stored as USD.
+    - F-BC-05..08 are escalated to the owner for a separately authorized fraud-plane fix slice.
 - 2026-12-04 — **Launch C0: parallel-workstream test environments and launch control
   (`docs/LAUNCH_CONTROL.md`).** Branch `chore/launch-c0-test-environments` from `main` `f32a378`; no
   migration (still 47); no application code; not deployed. Owner decisions D9 (5434/6381 protected) and

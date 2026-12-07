@@ -1,0 +1,349 @@
+openapi: 3.1.0
+info:
+  title: Telvyn edge-gateway API (PROPOSAL — not implemented, not part of telvyn.v1.yaml)
+  version: 0.0.1-proposal
+  description: >
+    PROPOSAL ONLY (ADR-0032 / ADR-0033, status Proposed). Edge node <-> control plane contract for
+    per-call admission (C2), call lifecycle events and CDR ingest (C3). Served by the proposed
+    stateless edge-gateway process on the PRIVATE management network only; never public, never
+    behind an HTTP proxy that terminates the node's mTLS. Authentication is node mTLS (TelecomNode
+    identity, EdgeNodeGuard) — no user JWT, no tenant asserted by the caller. Money is integer
+    micros encoded as decimal strings. Errors are RFC 7807 application/problem+json. Every
+    monetary policy is an open owner decision; this contract carries amounts, never chooses them.
+servers:
+  - url: https://edge-gateway.internal.invalid
+    description: placeholder — host is decided with ADR-0031 (hosting); not a real endpoint
+security:
+  - nodeMtls: []
+tags:
+  - name: edge-admission
+  - name: edge-events
+  - name: edge-cdr
+paths:
+  /v1/edge/admissions:
+    post:
+      tags: [edge-admission]
+      operationId: admitCall
+      summary: Authoritative per-call admission (fraud + billing gate + routing). Fail-closed.
+      description: >
+        Idempotent on (edgeNodeId, edgeCallRef): a retry returns the same callSessionId and the
+        same decision. The edge treats any non-200 or a timeout as DENY (SIP 503) and then calls
+        /v1/edge/admissions/{edgeCallRef}/abandon. Server-side composition (ADR-0032 §3): ingress
+        identification -> target resolution -> CallAuthorizationService (callKey = "cs:"+id) ->
+        billing UsageReservation (ADR-0034; DENY BILLING_GATE_UNAVAILABLE until built) -> cap.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdmissionRequest" }
+      responses:
+        "200":
+          description: Decision (ALLOW or DENY). DENY is a normal 200 outcome, not an error.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdmissionDecision" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409":
+          description: Same idempotency key with different immutable request fields (never re-decided).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/edge/admissions/{edgeCallRef}/abandon:
+    post:
+      tags: [edge-admission]
+      operationId: abandonAdmission
+      summary: Release anything an admission may have reserved after the edge failed closed.
+      description: >
+        Idempotent; safe when no admission was recorded (204). Used after an admission timeout so a
+        late ALLOW never leaves fraud or billing holds behind.
+      parameters:
+        - { name: edgeCallRef, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [edgeNodeId, reason]
+              properties:
+                edgeNodeId: { type: string, format: uuid }
+                reason: { type: string, enum: [ADMISSION_TIMEOUT, ADMISSION_ERROR, CALLER_CANCELLED_BEFORE_DECISION] }
+      responses:
+        "204": { description: Released or nothing to release. }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+  /v1/edge/call-events:
+    post:
+      tags: [edge-events]
+      operationId: ingestCallEvents
+      summary: At-least-once batch of call lifecycle events (ADR-0032 §5, ADR-0033 §2).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [edgeNodeId, events]
+              properties:
+                edgeNodeId: { type: string, format: uuid }
+                events:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items: { $ref: "telecom-events.v1.asyncapi.yaml#/components/schemas/CallEventEnvelope" }
+      responses:
+        "200":
+          description: Per-event result; the edge may drop an event from its buffer once it has any result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [eventId, result]
+                      properties:
+                        eventId: { type: string, format: uuid }
+                        result: { type: string, enum: [APPLIED, DUPLICATE, BUFFERED_OUT_OF_ORDER, ANOMALY_RECORDED, REJECTED] }
+                        code: { type: string }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/edge/calls/{callSessionId}/reauthorizations:
+    post:
+      tags: [edge-admission]
+      operationId: reauthorizeCall
+      summary: "OWNER-GATED (OD-B06): mid-call extension of holds and duration cap. Not enabled unless approved."
+      parameters:
+        - { name: callSessionId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [edgeNodeId, extensionIndex, elapsedTalkMs]
+              properties:
+                edgeNodeId: { type: string, format: uuid }
+                extensionIndex: { type: integer, minimum: 1, maximum: 1000, description: "Idempotency: usage:{callSessionId}:ext:{n}" }
+                elapsedTalkMs: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Extension decision. DENY -> the edge ends the call at the current cap.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [decision]
+                properties:
+                  decision: { type: string, enum: [ALLOW, DENY] }
+                  newMaxDurationSeconds: { type: integer, minimum: 0 }
+                  code: { type: string }
+        "404": { $ref: "#/components/responses/Problem" }
+        "501": { $ref: "#/components/responses/Problem" }
+  /v1/edge/cdr-batches:
+    post:
+      tags: [edge-cdr]
+      operationId: ingestCdrBatch
+      summary: At-least-once CDR ingest with per-record dedup results (ADR-0033 §3).
+      description: >
+        One DB transaction per batch. Results are returned only after commit. The shipper deletes a
+        record from its local spool only when it has a result for it. Retried batch = same batchRef.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [edgeNodeId, batchRef, records]
+              properties:
+                edgeNodeId: { type: string, format: uuid }
+                batchRef: { type: string, format: uuid }
+                records:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items: { $ref: "#/components/schemas/CallLegRecord" }
+      responses:
+        "200":
+          description: Per-record custody results.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ingestBatchId, results]
+                properties:
+                  ingestBatchId: { type: string, format: uuid }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [cdrRecordId, result]
+                      properties:
+                        cdrRecordId: { type: string, format: uuid }
+                        result: { type: string, enum: [ACCEPTED, DUPLICATE, CONFLICT, REJECTED] }
+                        quarantineReason: { type: string, enum: [ORPHAN, CONFLICT, SCHEMA, CLOCK_SKEW, NO_PARTITION] }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "413": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+components:
+  securitySchemes:
+    nodeMtls:
+      type: mutualTLS
+      description: >
+        Client certificate bound to an ACTIVE TelecomNode (kind SIG or MEDIA); credential vaulted per
+        ADR-0009. The body's edgeNodeId must equal the authenticated node or the request is 403.
+  responses:
+    Problem:
+      description: RFC 7807 problem
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  schemas:
+    Problem:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        code: { type: string }
+    MicrosString:
+      type: string
+      pattern: "^(0|[1-9][0-9]{0,15})$"
+      description: "Canonical non-negative integer micros (millionths of a currency unit) as a decimal string, no leading zeros; server rejects > 1e15 (ADR-0022 R5)."
+    E164:
+      type: string
+      pattern: "^\\+[1-9][0-9]{1,14}$"
+    AdmissionRequest:
+      type: object
+      additionalProperties: false
+      required: [edgeNodeId, edgeCallRef, receivedAt, ingress, calledNumber]
+      properties:
+        edgeNodeId: { type: string, format: uuid }
+        edgeCallRef: { type: string, format: uuid, description: "Edge-minted; idempotency with edgeNodeId." }
+        receivedAt: { type: string, format: date-time, description: "Edge clock, ms precision (informational)." }
+        ingress:
+          type: object
+          additionalProperties: false
+          required: [sourceIp, sourcePort, transport]
+          description: Facts the edge observed. The server resolves trunk/carrier/tenant from these; no tenant field exists.
+          properties:
+            sourceIp: { type: string, oneOf: [{ format: ipv4 }, { format: ipv6 }] }
+            sourcePort: { type: integer, minimum: 1, maximum: 65535 }
+            transport: { type: string, enum: [UDP, TCP, TLS] }
+            tlsClientCertSha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+            digestAuthUser: { type: string, maxLength: 64, description: "Present only when digest auth succeeded at the edge (OD-B04)." }
+        callingNumber: { type: string, maxLength: 32, description: "As received; normalized server-side; may be absent/anonymous." }
+        calledNumber: { type: string, minLength: 1, maxLength: 32 }
+        sipCallIdSha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        offeredMedia:
+          type: object
+          additionalProperties: false
+          properties:
+            srtp: { type: boolean }
+            codecs: { type: array, maxItems: 16, items: { type: string, maxLength: 32 } }
+    AdmissionDecision:
+      type: object
+      required: [decision, callSessionId]
+      properties:
+        decision: { type: string, enum: [ALLOW, DENY] }
+        callSessionId: { type: string, format: uuid, description: "UUIDv7; present for ALLOW and for DENY after ingress identification." }
+        denyClass:
+          type: string
+          enum: [FORBIDDEN, NOT_FOUND, TEMPORARILY_UNAVAILABLE, POLICY]
+          description: Maps to a SIP response class at the edge (ADR-0032 §3); never reveals the policy detail to the caller.
+        code:
+          type: string
+          description: >
+            Internal reason code (e.g. KILL_SWITCH_GLOBAL, DESTINATION_DENIED, SPEND_LIMIT_EXCEEDED,
+            VELOCITY_LIMIT_EXCEEDED, COUNTERS_UNAVAILABLE, SPEND_RESERVATIONS_UNAVAILABLE,
+            BILLING_GATE_UNAVAILABLE, INSUFFICIENT_FUNDS, UNKNOWN_INGRESS, NO_ROUTE). Logged, not sent upstream.
+        direction: { type: string, enum: [INBOUND, OUTBOUND] }
+        maxDurationSeconds:
+          type: integer
+          minimum: 1
+          description: Hard cap enforced by the Kamailio dialog timer (ADR-0032 EP3); derived per ADR-0033 §5 from the holds.
+        maxAttempts: { type: integer, minimum: 1, maximum: 20 }
+        targets:
+          type: array
+          maxItems: 20
+          description: Ordered egress attempts; attempt n -> callLegId = UUIDv5(ns, callSessionId|EGRESS|n).
+          items:
+            type: object
+            additionalProperties: false
+            required: [attemptIndex, targetRef, uri, transport]
+            properties:
+              attemptIndex: { type: integer, minimum: 1, maximum: 20 }
+              targetRef: { type: string, description: "htable key of the carrier endpoint or tenant trunk (e.g. carrier:<id>:<n>)." }
+              uri: { type: string, maxLength: 256, pattern: "^sips?:" }
+              transport: { type: string, enum: [UDP, TCP, TLS] }
+              timeoutSeconds: { type: integer, minimum: 1, maximum: 600 }
+              failoverOn:
+                type: array
+                items: { type: string, enum: [NO_ANSWER, BUSY, FAILED, UNREACHABLE, TIMEOUT] }
+        media:
+          type: object
+          properties:
+            anchor: { type: boolean, const: true }
+            ingressSrtp: { type: boolean }
+            egressSrtp: { type: boolean }
+        holds:
+          type: object
+          description: References only; never amounts the edge could act on.
+          properties:
+            fraudCallKey: { type: string, maxLength: 128 }
+            usageReservationId: { type: string, format: uuid }
+    CallLegRecord:
+      type: object
+      additionalProperties: false
+      required: [cdrRecordId, schemaVersion, sourceSystem, recordKind, recordVersion, callSessionId, callLegId,
+                 legRole, attemptIndex, edgeNodeId, invitedAt, endedAt, setupMs, ringMs, talkMs, disposition, calledNumber]
+      properties:
+        cdrRecordId: { type: string, format: uuid, description: "Producer UUIDv7." }
+        schemaVersion: { type: integer, const: 1 }
+        sourceSystem: { type: string, const: EDGE }
+        recordKind: { type: string, enum: [INTERIM, FINAL] }
+        recordVersion: { type: integer, minimum: 0 }
+        callSessionId: { type: string, format: uuid }
+        callLegId: { type: string, format: uuid }
+        legRole: { type: string, enum: [INGRESS, EGRESS] }
+        attemptIndex: { type: integer, minimum: 0, maximum: 20 }
+        edgeNodeId: { type: string, format: uuid }
+        mediaNodeId: { type: string, format: uuid }
+        targetRef: { type: string, maxLength: 128 }
+        invitedAt: { type: string, format: date-time }
+        progressAt: { type: string, format: date-time }
+        answeredAt: { type: string, format: date-time }
+        endedAt: { type: string, format: date-time }
+        setupMs: { type: integer, minimum: 0 }
+        ringMs: { type: integer, minimum: 0 }
+        talkMs: { type: integer, minimum: 0, description: "Raw milliseconds. Never rounded at the edge." }
+        disposition: { type: string, enum: [ANSWERED, BUSY, NO_ANSWER, FAILED, CANCELLED, REJECTED, TERMINATED] }
+        sipFinalCode: { type: integer, minimum: 100, maximum: 699 }
+        q850Cause: { type: integer, minimum: 0, maximum: 127 }
+        releasedBy: { type: string, enum: [CALLER, CALLEE, EDGE_POLICY, EDGE_ERROR] }
+        callingNumber: { type: string, maxLength: 32 }
+        calledNumber: { type: string, maxLength: 32 }
+        sipCallIdSha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        codec: { type: string, maxLength: 32 }
+        mediaStats:
+          type: object
+          additionalProperties: false
+          properties:
+            packetsSent: { type: integer, minimum: 0 }
+            packetsReceived: { type: integer, minimum: 0 }
+            packetsLost: { type: integer, minimum: 0 }
+            jitterMs: { type: integer, minimum: 0 }
+            mosX10: { type: integer, minimum: 10, maximum: 50 }

@@ -33,6 +33,20 @@
 > `docs/LAUNCH_CONTROL.md`. Wave 1 (WS-A 13-3F hardening, WS-E security baseline, WS-F production
 > architecture; WS-D queued) starts from C0's merge. ADR-0029 is not accepted: no reversal or refund
 > posting is implemented.
+>
+> **WS-B/WS-C design drafts (2026-12-07, PR #52, commits `d3a9061` and `2eeefc3`) are PROPOSED, not
+> PLANNED.**
+> - ADR-0032 covers the SIP edge; ADR-0033 covers call identity, CDRs, tariffs and rating; there are
+>   also contract proposals in `docs/contracts/proposals/`.
+> - No code, schema, migration or infrastructure; no live carrier traffic and no public SIP.
+> - Open items:
+>   - prerequisites P-1..P-6 (market, carrier, hosting, billing gate, fraud thresholds, edge threat
+>     model);
+>   - owner decisions OD-B01..B12 and OD-C01..C17;
+>   - findings F-BC-01..08, of which F-BC-05 is HIGH: retried call finalization can defeat the
+>     concurrent-call cap. F-BC-05..08 need a separately authorized fraud-plane fix before any live
+>     traffic or billing↔fraud integration.
+> - Phase 14 build is gated on OD-C01, DB-005 and ADR-0034.
 
 **Phase 13-1B+C MERGED (`main`, PR #21) — atomic financial ledger foundation
 IMPLEMENTED + VERIFIED; NOT deployed to production.** Implements
