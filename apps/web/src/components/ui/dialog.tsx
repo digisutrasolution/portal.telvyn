@@ -34,11 +34,22 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
  * programmatically (step-up, transaction details) would drop focus on <body> (found by
  * the browser acceptance lane, WCAG 2.4.3). The element focused when the dialog opened
  * is remembered and refocused on close, unless the caller handles onCloseAutoFocus.
+ * It is captured while the content RENDERS (RememberOpener): a child with `autoFocus`
+ * takes focus during commit, before Radix's onOpenAutoFocus, so that hook is too late.
  */
+function RememberOpener({ store }: { store: React.MutableRefObject<HTMLElement | null> }) {
+  React.useState(() => {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    store.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    return null;
+  });
+  return null;
+}
+
 const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { hideClose?: boolean }
->(({ className, children, hideClose, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
+>(({ className, children, hideClose, onCloseAutoFocus, ...props }, ref) => {
   const opener = React.useRef<HTMLElement | null>(null);
   return (
   <DialogPortal>
@@ -49,11 +60,6 @@ const DialogContent = React.forwardRef<
         "fixed left-1/2 top-1/2 z-50 w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-lg bg-surface p-5 text-ink shadow-elev-2 outline-none",
         className,
       )}
-      onOpenAutoFocus={(event) => {
-        const active = typeof document !== "undefined" ? document.activeElement : null;
-        opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
-        onOpenAutoFocus?.(event);
-      }}
       onCloseAutoFocus={(event) => {
         onCloseAutoFocus?.(event);
         if (event.defaultPrevented) return;
@@ -66,6 +72,7 @@ const DialogContent = React.forwardRef<
       }}
       {...props}
     >
+      <RememberOpener store={opener} />
       {children}
       {!hideClose && (
         <DialogPrimitive.Close

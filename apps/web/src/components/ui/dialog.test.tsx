@@ -12,6 +12,8 @@ function Programmatic() {
         <DialogContent>
           <DialogTitle>Details</DialogTitle>
           <DialogDescription>Body</DialogDescription>
+          {/* Like the step-up dialog: React focuses this during commit, before Radix's open hook. */}
+          <input aria-label="Code" autoFocus />
         </DialogContent>
       </Dialog>
     </>
