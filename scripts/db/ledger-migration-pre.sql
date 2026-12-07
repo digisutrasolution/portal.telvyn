@@ -75,6 +75,12 @@ BEGIN
                   AND NOT (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)) THEN
     RAISE EXCEPTION 'ABORT: telvyn_recon_fn missing or elevated - run scripts/db/trust-roles-bootstrap.sql first.';
   END IF;
+  -- Phase 13-3F (EMAIL-VERIFY-001): the email-verification function owner must exist,
+  -- NOLOGIN and unelevated, before 20261210000500 runs.
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_identity_fn'
+                  AND NOT (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)) THEN
+    RAISE EXCEPTION 'ABORT: telvyn_identity_fn missing or elevated - run scripts/db/trust-roles-bootstrap.sql first.';
+  END IF;
   -- telvyn_ledger_fn must be NOLOGIN / non-super before we grant SET membership.
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_ledger_fn' AND (rolcanlogin OR rolsuper OR rolbypassrls)) THEN
     RAISE EXCEPTION 'ABORT: telvyn_ledger_fn has unexpected elevated attributes.';
@@ -86,6 +92,7 @@ GRANT CREATE ON DATABASE :"db_name" TO telvyn_migrator;
 GRANT telvyn_ledger_fn TO telvyn_migrator WITH INHERIT FALSE, SET TRUE;
 GRANT telvyn_fin_gov TO telvyn_migrator WITH INHERIT FALSE, SET TRUE;
 GRANT telvyn_recon_fn TO telvyn_migrator WITH INHERIT FALSE, SET TRUE;
+GRANT telvyn_identity_fn TO telvyn_migrator WITH INHERIT FALSE, SET TRUE;
 
 -- Assert the membership was created with ADMIN OPTION = FALSE (the migrator must
 -- not be able to re-grant the owner role or escape cleanup).
@@ -127,6 +134,12 @@ BEGIN
                   WHERE c.rolname = 'telvyn_migrator' AND p.rolname = 'telvyn_recon_fn'
                     AND NOT m.admin_option AND m.set_option AND NOT m.inherit_option) THEN
     RAISE EXCEPTION 'ABORT: telvyn_recon_fn membership must be ADMIN FALSE, SET TRUE, INHERIT FALSE.';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_auth_members m
+                   JOIN pg_roles c ON c.oid = m.member JOIN pg_roles p ON p.oid = m.roleid
+                  WHERE c.rolname = 'telvyn_migrator' AND p.rolname = 'telvyn_identity_fn'
+                    AND NOT m.admin_option AND m.set_option AND NOT m.inherit_option) THEN
+    RAISE EXCEPTION 'ABORT: telvyn_identity_fn membership must be ADMIN FALSE, SET TRUE, INHERIT FALSE.';
   END IF;
 END
 $$;
