@@ -71,6 +71,17 @@ context only).
 | 2 | `9f42362` | 312 / 1011 | 0 | 0/4 ① | 3/3 | 4/4 | 0/2 | 0/2 ② | 6/6 | 30 → 2 critical, 4 serious |
 | 3 | `3d3e43d` | 315 / 1011 | 0 | **4/4** | **3/3** | **4/4** | 0/2 ③ | **2/2** | **6/6** | 30 → **0 critical, 2 serious** (one rule) |
 | 4 | `f741bbc` | — | — | NOT RUN: `heavy-job.ps1` REFUSED_MEMORY (free 1008 MB < 2000 MB estimate) | | | | | | |
+| 4b | `bd18409` | 317 / 1011 | 0 | 4/4 | 3/3 | 4/4 | 0/2 ④ | 2/2 | 6/6 | **36 → 0** |
+| 5 | `e235e2b` | 317 / 1011 | 0 | 4/4 | NOT RUN ⑤ | 4/4 | **2/2** | 2/2 | 6/6 | **36 → 0** |
+| 6 | `e235e2b` | 317 / — | — | NOT RUN: STOPPED_MEMORY during the API unit suite (free 508 MB < 600 MB floor), before the lane | | | | | | |
+
+④ The first focus-return fix captured the opener in `onOpenAutoFocus`, after the step-up input's
+`autoFocus` had already taken focus; `e235e2b` captures it while the content renders (unit test now has an
+`autoFocus` child and fails without the fix). ⑤ `heavy-job.ps1` STOPPED_MEMORY (free 425 MB < 600 MB) during
+the last spec file; the harness teardown did not run: its temp manifest and `.next-acceptance` were removed by
+hand; run 5's synthetic users' sessions / fixture assignments on verify-clean were NOT revoked (run-scoped,
+disposable environment). `tenant.spec.ts` last passed 3/3 at `bd18409` (run 4b); `e235e2b` changes only
+`ui/dialog.tsx`.
 
 Product defects found by the lane and fixed (each with a unit test that fails without the fix where jsdom
 can express it):
@@ -81,8 +92,8 @@ can express it):
 2. ② **MFA step lost focus** — React reused the credentials form's DOM, so `autoFocus` never ran. Keyed forms.
    Verified in run 3.
 3. ③ **Dialogs opened without a trigger dropped focus on close** (step-up, transaction details): Radix returns
-   focus only to a `DialogTrigger`. `DialogContent` now restores the opener. Unit-verified; browser re-run
-   is run 4 (NOT RUN, memory).
+   focus only to a `DialogTrigger`. `DialogContent` now restores the opener (captured at render, `e235e2b`).
+   Verified in run 5 (keyboard 2/2).
 4. axe `label-content-name-mismatch` (serious, WCAG 2.5.3): brand link and search button. Fixed (run 2).
 5. axe `button-name` (critical, 375 px): region selector unnamed below `md`. Fixed (run 3).
 6. axe `scrollable-region-focusable` (serious): table scrollers not keyboard-reachable. New
@@ -96,7 +107,7 @@ controls focusable inside an aria-hidden subtree. **Fixed** (controller: enginee
 decision): the shared `ui/DropdownMenu` is non-modal by default (`modal={false}`), which keeps focus entry,
 arrow keys, Tab held in the menu, Escape + focus return to the trigger, and outside-click dismissal. Unit
 test (fails with the old modal default). The axe spec now scans every shell menu open (account, theme,
-tenant, region) and asserts Escape returns focus — browser re-check is run 4 (waits for a heavy slot).
+tenant, region) and asserts Escape returns focus. Verified: runs 4b and 5, 36 scans, 0 violations.
 
 ## 6. Open decisions
 
