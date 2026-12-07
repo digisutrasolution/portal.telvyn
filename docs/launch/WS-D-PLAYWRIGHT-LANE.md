@@ -109,6 +109,33 @@ arrow keys, Tab held in the menu, Escape + focus return to the trigger, and outs
 test (fails with the old modal default). The axe spec now scans every shell menu open (account, theme,
 tenant, region) and asserts Escape returns focus. Verified: runs 4b and 5, 36 scans, 0 violations.
 
+### Evidence (outside the repository)
+
+| Run | heavy-job log (`D:\Claude Dev\portal.telvyn-launch\evidence\heavy\ws-d\`) | lane output (`D:\Claude Dev\portal.telvyn-evidence\ws-d\web-e2e\`) |
+|---|---|---|
+| 1 | `20261204T154749Z-stdout.log` | `20261204T154736Z` |
+| 2 | `20261204T155549Z-stdout.log` | `20261204T160500Z-run2` |
+| 3 | `20261204T160713Z-stdout.log` | `20261204T163000Z-run3` |
+| 4 | — (REFUSED_MEMORY, nothing started) | — |
+| 4b | `20261207T143659Z-stdout.log` | `20261207T-run4-bd18409` |
+| 5 | `20261207T144919Z-stdout.log` | `20261207T-run5-e235e2b` (no `tenant` results) |
+| 6 | `20261207T145624Z-stdout.log` (stopped in API unit) | — |
+
+### Stale fixture data from run 5 (verify-clean)
+
+Run 5 was stopped by `heavy-job.ps1` (STOPPED_MEMORY) during `tenant.spec.ts`, so the harness teardown
+did not run. Removed by hand on 2026-12-07: the temp manifest directory (synthetic passwords + TOTP
+secrets) and `apps/web/.next-acceptance`. **Left in place** (disposable environment, run-scoped names
+`Acceptance … <run-5 runId>` / `*@<runId>.e2e.telvyn.test`): the run's synthetic users' sessions (not
+revoked) and their owner fixture assignments (not revoked). They grant nothing outside verify-clean and do
+not affect other runs (every run seeds its own users). No financial rows were posted by the lane.
+
+### Integration gate (controller, 2026-12-07)
+
+Before WS-D integrates: **one complete green run of all six specs, including `tenant.spec.ts`, at the final
+sha**, on verify-clean in a controller-granted heavy slot (after WS-E, WS-A and WS-F). Until then the
+results above stand as recorded; nothing marked NOT RUN is claimed.
+
 ## 6. Open decisions
 
 1. CI job (lease on `.github/workflows/ci.yml`, after WS-F): ephemeral profile, Chromium cached.
