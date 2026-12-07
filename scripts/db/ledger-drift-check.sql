@@ -1025,6 +1025,8 @@ BEGIN
          'billing.bank_recon_account_read(uuid,uuid,uuid)',
          -- Phase 13-3F (WS-A): keyset receiving-account search.
          'billing.bank_recon_accounts_search(uuid,uuid,text,"Currency",text,uuid,integer)',
+         -- Phase 13-3F (WS-A, EMAIL-VERIFY-001): the only writer of "User"."emailVerifiedAt".
+         'billing.email_verification_confirm(text)',
          'billing.bank_recon_imports_read(uuid,uuid,uuid,uuid,uuid,integer)',
          'billing.bank_recon_transactions_read(uuid,uuid,uuid,"Currency",uuid,text,uuid,uuid,integer)',
          'billing.bank_recon_fundings_read(uuid,uuid,"Currency",text,uuid,uuid,integer)',
@@ -2339,3 +2341,95 @@ BEGIN
 END
 $$;
 \echo 'AUDIT_CONTENT_DRIFT_OK: FA008 finance ALLOWED-operation allow-list (after FA006) and FA009 deferred content binding of provision / transition / mint rows verified.'
+
+-- -----------------------------------------------------------------------------
+-- EMAIL VERIFICATION BINDING (Phase 13-3F / WS-A EMAIL-VERIFY-001; migration
+-- 20261210000500): telvyn_identity_fn owns the two definers, holds only the
+-- verification columns, and the general runtime cannot record a verification.
+-- -----------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_txt text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = 'telvyn_identity_fn'
+                   AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolbypassrls
+                            OR r.rolreplication OR r.rolinherit))
+     OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = 'telvyn_identity_fn'::regrole OR m.roleid = 'telvyn_identity_fn'::regrole) THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_identity_fn must be NOLOGIN, NOINHERIT, unelevated and in no membership';
+  END IF;
+  -- Exactly the two definers, hardened.
+  SELECT string_agg(p.oid::regprocedure::text, ',' ORDER BY p.oid::regprocedure::text) INTO v_txt
+    FROM pg_proc p WHERE p.proowner = 'telvyn_identity_fn'::regrole;
+  IF v_txt IS DISTINCT FROM 'billing.email_verification_confirm(text),billing.user_email_change_tokens()' THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_identity_fn owns exactly the two email-verification definers (found %)', coalesce(v_txt, '<none>');
+  END IF;
+  IF (SELECT count(*) FROM pg_proc p WHERE p.proowner = 'telvyn_identity_fn'::regrole AND p.prosecdef
+         AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)) <> 2
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'billing.email_verification_confirm(text)'::regprocedure
+                      AND 'lock_timeout=2s' = ANY (p.proconfig)) THEN
+    RAISE EXCEPTION 'DRIFT: the email-verification definers must be SECURITY DEFINER with a pinned search_path (confirm: lock_timeout 2s)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.email_verification_confirm(text)'::regprocedure;
+  IF v_txt NOT LIKE '%EV002%' OR v_txt NOT LIKE '%EV003%' OR v_txt NOT LIKE '%''VERIFY_EMAIL''%'
+     OR v_txt NOT LIKE '%"usedAt" IS NULL%' OR v_txt NOT LIKE '%"expiresAt" >= v_now%' OR v_txt NOT LIKE '%FOR UPDATE%' THEN
+    RAISE EXCEPTION 'DRIFT: email_verification_confirm lost its single-use / expiry / locking checks';
+  END IF;
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a
+   WHERE p.oid = 'billing.email_verification_confirm(text)'::regprocedure AND a.privilege_type = 'EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_identity_fn' THEN
+    RAISE EXCEPTION 'DRIFT: email_verification_confirm EXECUTE grantees changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a
+   WHERE p.oid = 'billing.user_email_change_tokens()'::regprocedure AND a.privilege_type = 'EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_identity_fn,telvyn_migrator' THEN
+    RAISE EXCEPTION 'DRIFT: user_email_change_tokens EXECUTE grantees changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  -- EV001 guard: invoker, owner telvyn_migrator, owner-only EXECUTE.
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'billing.user_email_verification_guard()'::regprocedure
+                   AND NOT p.prosecdef AND p.proowner = 'telvyn_migrator'::regrole
+                   AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig))
+     OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a
+                 WHERE p.oid = 'billing.user_email_verification_guard()'::regprocedure AND a.privilege_type = 'EXECUTE'
+                   AND a.grantee <> p.proowner) THEN
+    RAISE EXCEPTION 'DRIFT: user_email_verification_guard must be an owner-only SECURITY INVOKER function of telvyn_migrator';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = 'billing.user_email_verification_guard()'::regprocedure;
+  IF v_txt NOT LIKE '%NEW."email" IS DISTINCT FROM OLD."email"%' OR v_txt NOT LIKE '%NEW."emailVerifiedAt" := NULL%'
+     OR v_txt NOT LIKE '%current_user NOT IN (''telvyn_identity_fn'', ''telvyn_migrator'')%' OR v_txt NOT LIKE '%EV001%' THEN
+    RAISE EXCEPTION 'DRIFT: user_email_verification_guard lost its clear-on-change / writer rule (EV001)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public."User"'::regclass AND tgname = 'user_email_verification_guard'
+                   AND tgenabled = 'O' AND (tgtype & 2) = 2 AND (tgtype & 4) = 4 AND (tgtype & 16) = 16 AND (tgtype & 1) = 1
+                   AND tgfoid = 'billing.user_email_verification_guard()'::regprocedure)
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public."User"'::regclass AND tgname = 'user_email_change_tokens'
+                      AND tgenabled = 'O' AND (tgtype & 2) = 0 AND (tgtype & 16) = 16
+                      AND tgfoid = 'billing.user_email_change_tokens()'::regprocedure) THEN
+    RAISE EXCEPTION 'DRIFT: the email-verification triggers on "User" are missing, disabled or changed';
+  END IF;
+  -- Privileges: the general runtime cannot write the verification; the owner holds only
+  -- the verification columns.
+  IF has_column_privilege('telvyn_app', 'public."User"', 'emailVerifiedAt', 'UPDATE')
+     OR has_column_privilege('telvyn_authn', 'public."User"', 'emailVerifiedAt', 'UPDATE')
+     OR has_column_privilege('telvyn_finance', 'public."User"', 'emailVerifiedAt', 'UPDATE') THEN
+    RAISE EXCEPTION 'DRIFT: a runtime identity may UPDATE "User"."emailVerifiedAt"';
+  END IF;
+  SELECT string_agg(g.k, ',' ORDER BY g.k COLLATE "C") INTO v_txt
+    FROM (SELECT c.relname || '.' || a.attname || ':' || x.privilege_type AS k
+            FROM pg_class c
+            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+            CROSS JOIN LATERAL aclexplode(a.attacl) x
+           WHERE x.grantee = 'telvyn_identity_fn'::regrole AND c.relnamespace = 'public'::regnamespace) AS g;
+  IF v_txt IS DISTINCT FROM 'EmailToken.expiresAt:SELECT,EmailToken.id:SELECT,EmailToken.tokenHash:SELECT,EmailToken.type:SELECT,EmailToken.usedAt:SELECT,EmailToken.usedAt:UPDATE,EmailToken.userId:SELECT,User.deletedAt:SELECT,User.emailVerifiedAt:SELECT,User.emailVerifiedAt:UPDATE,User.id:SELECT,User.updatedAt:UPDATE' THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_identity_fn column privileges changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) x
+              WHERE x.grantee = 'telvyn_identity_fn'::regrole AND c.relnamespace IN ('public'::regnamespace, 'billing'::regnamespace))
+     OR has_schema_privilege('telvyn_identity_fn', 'billing', 'CREATE')
+     OR has_schema_privilege('telvyn_identity_fn', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_identity_fn holds a table-level privilege or CREATE on a schema';
+  END IF;
+END
+$$;
+\echo 'EMAIL_VERIFY_DRIFT_OK: telvyn_identity_fn owns exactly the two hardened email-verification definers with column-only privileges; EV001 guard and token invalidation on email change; no runtime identity may write emailVerifiedAt.'
