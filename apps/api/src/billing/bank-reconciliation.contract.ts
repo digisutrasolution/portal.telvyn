@@ -272,7 +272,7 @@ const AccountSearchText = z
   .string()
   .min(1)
   .max(64)
-  .refine((s) => s === s.trim() && !/[ --]/.test(s) && !/^[=+@-]/.test(s), {
+  .refine((s) => isSafeReconText(s, 64), {
     message: "q must be 1-64 printable characters without surrounding spaces or a leading = + - @",
   });
 export const SearchReceivingAccountsQuery = z
