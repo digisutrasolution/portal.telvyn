@@ -22,7 +22,7 @@
 #>
 param(
   [Parameter(Mandatory = $true)][ValidateSet('ws-a', 'ws-e')][string]$Workstream,
-  [Parameter(Mandatory = $true)][ValidateSet('init-secrets', 'up', 'bootstrap', 'migrate', 'checks', 'status', 'stop')][string]$Action
+  [Parameter(Mandatory = $true)][ValidateSet('init-secrets', 'up', 'bootstrap', 'migrate', 'migrate-only', 'checks', 'status', 'stop')][string]$Action
 )
 # 'Continue': native tools (docker, psql, prisma) write progress to stderr; every step checks
 # its exit code explicitly and throws, which still terminates the script.
@@ -185,6 +185,10 @@ switch ($Action) {
     "BOOTSTRAPPED: $($c.db)"
   }
   'migrate' { $kv = Read-Env; Assert-Identity; Invoke-Migrate $kv; Invoke-Checks $kv }
+  # Additive (SEC-RLS-001 / C0 tooling): the same migration path (identity, LF bytes, pre/post
+  # ledger scripts, deploy, seed, runtime grants) WITHOUT the checks, for callers that must
+  # revoke temporary deployment memberships before verifying. Run -Action checks next.
+  'migrate-only' { $kv = Read-Env; Assert-Identity; Invoke-Migrate $kv; '== checks NOT run (migrate-only); run -Action checks next' }
   'checks' { $kv = Read-Env; Assert-Identity; Invoke-Checks $kv }
   'status' {
     docker ps -a --filter "label=com.docker.compose.project=$($c.project)" --format '{{.Names}}  {{.Status}}  {{.Ports}}'
