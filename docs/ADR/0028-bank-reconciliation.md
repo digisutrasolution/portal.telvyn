@@ -349,6 +349,63 @@ an additive migration or code change; migration 40 stays as applied.
     verification and not commercial readiness.
   - **UI (A5 continued).** Import and exception forms and selects no longer overflow at 375 px; the account
     form stacks to one column on narrow screens.
+- **A12 — Phase 13-3F hardening (2026-12-07, WS-A, branch `feat/ws-a-13-3f-financial-hardening`; not
+  deployed).** Status of the items deferred below:
+  - **RECON-OWNER-001 — DONE.** Migration `20261210000000_recon_owner_role` adds the dedicated owner
+    `telvyn_recon_fn`. It is NOLOGIN, NOINHERIT, unelevated and a member of nothing; it is bootstrapped by
+    `scripts/db/trust-roles-bootstrap.sql` and is in the migration window from pre/post.sql.
+    - The 21 reconciliation definers were dropped and re-created byte-for-byte as `telvyn_recon_fn`. The
+      md5 of every source is asserted, and EXECUTE grants, `lock_timeout` and `jit=off` are unchanged.
+    - `telvyn_recon_fn` holds INSERT/SELECT/UPDATE only on the five reconciliation tables, and
+      INSERT+SELECT on `FinancialAuditEvent`. It has no write on the ledger, funding, balances or identity,
+      so R1 now holds by privilege as well as by the drift check.
+    - `telvyn_ledger_fn` lost every privilege on the reconciliation tables and the
+      `bank_recon_actor_hold` EXECUTE.
+    - FA006 is split per owner: `prepaid.funding.*` only from `telvyn_ledger_fn`, `bank_recon.*` only
+      from `telvyn_recon_fn`, and neither owner may write the other's family.
+    - Tests: E2E `recon-owner` (O1–O6); drift `RECON_OWNER_DRIFT_OK`; privilege: `SET ROLE
+      telvyn_recon_fn` is denied.
+  - **Receiving-account search (for the WS-D selector).** Migration `20261210000100_bank_recon_account_search`
+    adds the reader `billing.bank_recon_accounts_search(actor, tenant, query, currency, status, cursor,
+    limit)` and the route `GET /v1/platform/bank-reconciliation/receiving-accounts/search`
+    (`searchBankReceivingAccounts`).
+    - Access: owner `telvyn_recon_fn`, EXECUTE for `telvyn_app` only. Authorization is
+      `financial_read_authorize` (`billing.recon.read`, PLATFORM).
+    - The query is 1–64 characters, without control characters or a leading formula character. It
+      matches as a plain substring (`strpos`) of the label or the four-character hint, so `%` and `_` are
+      literal.
+    - Filters are currency and status. Paging is keyset on the id, newest first, limit 1–100 (+1).
+    - The audit row `bank_recon.accounts_search` records counts and filters, never the query text.
+    - Tests: E2E B7.
+  - **RECON-LOCK-001 part 1 — DONE (the low item).** Migration `20261210000400_bank_recon_import_item_locks`
+    makes `bank_recon_import` take the `bank:<id>` item lock of every stored bank transaction it opens
+    an `IDENTITY_CONFLICT` exception on. Every other writer of those rows already takes that lock.
+    - Item keys are sorted, and `account:` sorts before `bank:`, so the lock order stays tenant → user →
+      items.
+    - The import is now correct on its own, without relying on the platform governance lock.
+    - Tests: E2E F4 (written; result to be recorded). It asserts that while another transaction holds
+      `bank:<id>`, the conflicting import waits, fails closed with 503 `busy` after its 2 s
+      `lock_timeout` and stores nothing, and that after release it imports and opens both exceptions.
+  - **RECON-LOCK-001 part 2 — OWNER DECISION (not implemented).** Every actor hold takes the platform
+    tenant / user / membership governance advisory locks in **exclusive** mode:
+    - `bank_recon_actor_hold`, `funding_actor_hold` and `fin_gov_actor_check` (13-3B/13-3C);
+    - so one import (bounded by migration 46 to 2,000 rows and by its 12 s transaction) blocks every
+      other platform finance action for its duration.
+    - The revocation triggers also take these keys exclusively; that is what the actor locks must
+      serialize with.
+
+    Options:
+
+    | Option | Change | Effect |
+    |---|---|---|
+    | (a) **Recommended** | Actor holds take the tenant / user / membership keys in **shared** mode (`pg_advisory_xact_lock_shared`). Revocations and `fin_gov_request_approve_core` keep exclusive mode. | Actors stop blocking one another. A revocation still waits for in-flight decisions and blocks new ones. Per-object serialization stays with the item / request / account locks. |
+    | (b) | Option (a) for `bank_recon_actor_hold` and `bank_recon_lock` only. | Reconciliation actions stop blocking one another, but an import still blocks funding and governance actions. |
+    | (c) | Two-phase import: stage rows without the lock, then a short locked commit. | Needs new staging state and its cleanup. |
+    | (d) | Accept as is. | The 2,000-row cap bounds the hold. |
+
+    Option (a) changes the 13-3B/13-3C governance lock protocol, so it needs owner approval. It also
+    needs a dedicated concurrency review: no actor-vs-actor check may rely on the tenant lock's
+    exclusivity. The import's hold duration at 2,000 rows was not re-measured in 13-3F.
 - **Deferred, tracked (owner decision; nothing deployed):**
   - **RECON-LOCK-001 (medium, availability).** An import / preview holds the platform tenant's
     governance advisory lock (`telvyn.fin_gov.tenant:<platform>`, taken by `bank_recon_actor_hold` as

@@ -1141,6 +1141,39 @@ describe("F. concurrency", () => {
     const audits = (await auditOf(p.body.id)).filter((a) => a.decision === "ALLOWED");
     expect(audits).toHaveLength(2); // propose + exactly one decision
   });
+
+  it("F4 RECON-LOCK-001: an import takes the item lock of a stored bank transaction it opens a conflict on", async () => {
+    const acct = await activeAccount();
+    const r1 = { id: uniq("bt"), ref: bankRef(), value: daysAgo(3), amount: "100.00" };
+    expect((await importFile(roles.importer, acct, csv(acct, [r1]))).status).toBe(201);
+    const original = await bankTx(acct, r1.ref);
+    const conflictFile = csv(acct, [{ ...r1, amount: "101.00" }]);
+    // Another writer (e.g. a match decision) holds 'bank:<original>': the import waits for it
+    // and fails closed after its 2 s lock_timeout (503 busy); nothing is stored.
+    let release!: () => void;
+    let locked!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const isLocked = new Promise<void>((r) => (locked = r));
+    const holder = fix.$transaction(
+      async (tx) => {
+        await tx.$queryRawUnsafe(`SELECT 1 AS ok FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS s`, `telvyn.recon.item:bank:${original.id}`);
+        locked();
+        await held;
+      },
+      { timeout: 30_000 },
+    );
+    await isLocked;
+    const imports = await count("BankStatementImport", `"receivingAccountId" = $1::uuid`, acct.id);
+    const busy = await importFile(roles.importer, acct, conflictFile);
+    release();
+    await holder;
+    expect(busy.status, JSON.stringify(busy.body)).toBe(503);
+    expect(await count("BankStatementImport", `"receivingAccountId" = $1::uuid`, acct.id)).toBe(imports);
+    // Once the lock is released the same file imports and opens both exceptions.
+    const ok = await importFile(roles.importer, acct, conflictFile);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+    expect(ok.body).toMatchObject({ conflictCount: 1, exceptionCount: 2 });
+  });
 });
 
 // =================================================================== H. atomicity
