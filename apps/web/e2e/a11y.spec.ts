@@ -66,10 +66,16 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("tab", { name: "Statement" }).click();
     await noLoading(page);
     await scan(page, "customer statement", theme);
-    await page.getByRole("button", { name: "Account" }).click();
-    await expect(page.getByRole("menu")).toBeVisible();
-    await scan(page, "account menu", theme);
-    await page.keyboard.press("Escape");
+    // Every shell menu while open (aria-hidden-focus re-check: menus are non-modal).
+    for (const [name, screen] of [["Account", "account menu"], ["Theme", "theme menu"], [/^Tenant: /, "tenant menu"], [/^Region: /, "region menu"]] as const) {
+      const trigger = page.getByRole("button", { name });
+      await trigger.click();
+      await expect(page.getByRole("menu")).toBeVisible();
+      await scan(page, screen, theme);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+    }
     await context.close();
   });
 

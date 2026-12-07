@@ -90,13 +90,16 @@ can express it):
    the other screens' tables (members, carriers, LCR, NOC, numbers, routing, SIP trunks) — follow-up.
 7. Billing account-activity tabs had no arrow-key / roving-tabindex support. Fixed (unit + run 3 lane).
 
-Remaining axe finding (run 3): `aria-hidden-focus` (serious, 2 scans × 2 nodes) **only while the account
-menu is open** — Radix modal menus set `aria-hidden` on the page and trap focus, so the skip link and shell
-controls are hidden but focusable. INFERRED not reachable while the menu traps focus; not fixed. Options:
-`modal={false}` on shell menus, or accept with a documented rule exception (owner decision, §6.3).
+Remaining axe finding (run 3): `aria-hidden-focus` (serious, 2 scans × 2 nodes) only while the account
+menu was open — modal Radix menus set `aria-hidden` on the rest of the page, leaving the skip link and shell
+controls focusable inside an aria-hidden subtree. **Fixed** (controller: engineering fix, not an owner
+decision): the shared `ui/DropdownMenu` is non-modal by default (`modal={false}`), which keeps focus entry,
+arrow keys, Tab held in the menu, Escape + focus return to the trigger, and outside-click dismissal. Unit
+test (fails with the old modal default). The axe spec now scans every shell menu open (account, theme,
+tenant, region) and asserts Escape returns focus — browser re-check is run 4 (waits for a heavy slot).
 
 ## 6. Open decisions
 
 1. CI job (lease on `.github/workflows/ci.yml`, after WS-F): ephemeral profile, Chromium cached.
 2. Fold `web-acceptance-local.ps1` into `e2e-local.ps1 -Lane web-acceptance` (needs that file's lease).
-3. axe: make blocking (zero critical/serious) after one green cycle; decide `aria-hidden-focus` (above).
+3. axe: make blocking (zero critical/serious) after one green cycle.
