@@ -210,6 +210,9 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
       "billing_account_ledger_entries_read", "billing_account_ledger_entry_read",
       "billing_account_read", "billing_account_read_list", "billing_account_statement_read",
       "billing_account_transitions_read", "financial_audit_read", "platform_ledger_balances_read",
+      // SEC-RLS-001 prototype (ADR-0030, Proposed; feat/ws-e-rls-prototype only): the three
+      // platform-actor RLS readers (owner telvyn_rls_definer), mirrored by TB-R2 + RLS_PROTOTYPE_DRIFT_OK.
+      "platform_routing_profiles", "platform_sip_trunks", "spend_reservations_due",
     ]);
     // Phase 13-3C (ADR-0026 F9): the read-only confirmation rendering (empty unless the actor may fund).
     expect(await definers(authn)).toEqual(["funding_confirmation_view"]);
