@@ -27,11 +27,20 @@ const DialogOverlay = React.forwardRef<
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
-/** Centered modal panel (confirmation / simple input only — design system §10). */
+/**
+ * Centered modal panel (confirmation / simple input only — design system §10).
+ *
+ * Focus return: Radix returns focus on close only to a `DialogTrigger`; dialogs opened
+ * programmatically (step-up, transaction details) would drop focus on <body> (found by
+ * the browser acceptance lane, WCAG 2.4.3). The element focused when the dialog opened
+ * is remembered and refocused on close, unless the caller handles onCloseAutoFocus.
+ */
 const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { hideClose?: boolean }
->(({ className, children, hideClose, ...props }, ref) => (
+>(({ className, children, hideClose, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
+  const opener = React.useRef<HTMLElement | null>(null);
+  return (
   <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
@@ -40,6 +49,21 @@ const DialogContent = React.forwardRef<
         "fixed left-1/2 top-1/2 z-50 w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-lg bg-surface p-5 text-ink shadow-elev-2 outline-none",
         className,
       )}
+      onOpenAutoFocus={(event) => {
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+        onOpenAutoFocus?.(event);
+      }}
+      onCloseAutoFocus={(event) => {
+        onCloseAutoFocus?.(event);
+        if (event.defaultPrevented) return;
+        const target = opener.current;
+        opener.current = null;
+        if (target?.isConnected) {
+          event.preventDefault();
+          target.focus();
+        }
+      }}
       {...props}
     >
       {children}
@@ -53,7 +77,8 @@ const DialogContent = React.forwardRef<
       )}
     </DialogPrimitive.Content>
   </DialogPortal>
-));
+  );
+});
 DialogContent.displayName = DialogPrimitive.Content.displayName;
 
 /** Left sheet panel for mobile navigation (drawer pattern). */
