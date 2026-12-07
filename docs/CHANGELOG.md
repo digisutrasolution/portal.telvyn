@@ -6,6 +6,29 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-04 — **Launch C0: parallel-workstream test environments and launch control
+  (`docs/LAUNCH_CONTROL.md`).** Branch `chore/launch-c0-test-environments` from `main` `f32a378`; no
+  migration (still 47); no application code; not deployed. Owner decisions D9 (5434/6381 protected) and
+  D10 (preserve other projects' workloads) applied.
+  - E2E target guard: PostgreSQL 5434 and Redis 6381 join the protected ports (refused in every profile);
+    the `local-isolated` profile is retired and refused by name (`RETIRED_PROFILE`); new fixed profiles
+    `ws-a` (127.0.0.1:5437 `telvyn_ws_a`, Redis 6384, marker `telvyn-launch/ws-a`) and `ws-e` (5438
+    `telvyn_ws_e`, Redis 6385, marker `telvyn-launch/ws-e`) that refuse each other's targets. The marker
+    script accepts the two new pairs and no longer the retired one; `e2e-local.ps1` has no default profile.
+  - `docker-compose.ws-a.yml` / `docker-compose.ws-e.yml` (loopback-only, own project / network / volume)
+    and `scripts/launch/ws-env.ps1` (random secrets never printed; port-ownership and container-identity
+    checks; bootstrap only on an empty database; additive migrate; drift / privilege checks; markers; no
+    drop / reset / volume-delete action).
+  - `scripts/launch/heavy-job.ps1`: one heavy job at a time on the workstation — atomic lock with holder
+    PID + process start time, heartbeat, memory estimate before start, memory-pressure stop of its own
+    child tree only, token-checked release, verified stale-lock recovery.
+  - `scripts/launch/queue.ps1` (one exclusive file per submission; controller-only status and index),
+    `lease.ps1` (controller-issued shared-file leases), `migration.ps1` (central timestamp blocks per
+    workstream; validation of ordering, allocation and unchanged existing migrations).
+  - `.gitattributes`: `migration.sql` / `migration_lock.toml` are checked out as LF everywhere (a CRLF
+    Windows checkout applied CR bytes into function bodies and failed the R15 `md5(prosrc)` drift pin);
+    `ws-env.ps1` refuses to migrate while a migration file contains a CR byte.
+  - Docs: `LAUNCH_CONTROL.md` (new), DEVOPS, SECURITY, RUNBOOK, INC-DB-001 §7, PROJECT_STATE.
 - 2026-12-03 — **Phase 13-3E acceptance closure (ADR-0028 A11; acceptance §4H).** Branch
   `feat/phase-13-3e-acceptance-closure`; no migration; not deployed. E2E `bank-reconciliation` C9 (27 tests):
   segregation of duties holds when the definers are called directly as the finance identity, after authority is
