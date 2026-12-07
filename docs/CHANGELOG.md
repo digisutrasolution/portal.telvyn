@@ -6,6 +6,12 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-07 — **Launch C0.1: deployment-window tooling.** `ws-env.ps1 -Action migrate-only` (same
+  migration path without the checks, for callers that must revoke temporary memberships first; from
+  WS-E `10937a5`); `checks` aborts and `status` exits 4 while `telvyn_migrator` holds any role
+  membership; `migrate` re-runs the idempotent ledger post step before opening a new window.
+  Prompted by a WS-A incident (an interrupted run left SET memberships open on `telvyn_ws_a`).
+  No migration; no application code; documentation in `docs/LAUNCH_CONTROL.md`.
 - 2026-12-04 — **Launch C0: parallel-workstream test environments and launch control
   (`docs/LAUNCH_CONTROL.md`).** Branch `chore/launch-c0-test-environments` from `main` `f32a378`; no
   migration (still 47); no application code; not deployed. Owner decisions D9 (5434/6381 protected) and
