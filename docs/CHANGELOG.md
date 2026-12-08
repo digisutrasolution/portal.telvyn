@@ -5,6 +5,15 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Fixed
+- 2026-12-09 — **CI-FLAKE (S6-D1 class) ECONNRESET in concurrent HTTP e2e cases.** Three suites fired concurrent
+  supertest requests against a non-listening Nest server (a listener opened and closed per request, resetting
+  in-flight connections): `financial-permission-governance` ([15c] concurrent approval — failed once on PR #56,
+  run 48130561401), `billing-account-provisioning` (provision races) and `role-escalation` (concurrent role
+  changes). Each now listens once on an ephemeral loopback port, the pattern already used by the S6-D1, S8,
+  bank-reconciliation, balances and funding-verification suites. Test harness only: no assertion changed, no
+  application, schema or contract change.
+
 ### Security
 - 2026-12-04 — **WS-E security baseline (launch Wave 1; branch `feat/ws-e-security-baseline`; not deployed).**
   No migration, schema or OpenAPI change. *Dependencies (F-03/F-05):* in-range lockfile remediation — `next`
