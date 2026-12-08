@@ -23,6 +23,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Lint every workflow with actionlint (bundles shellcheck for `run:` scripts). Pinned image
+  # digest; fails on any finding. Lightweight: no build, no secrets.
+  workflow-lint:
+    name: actionlint (.github/workflows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: actionlint 1.7.12
+        shell: bash
+        run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}:/repo" -w /repo \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            -color .github/workflows/*.yml
+
   images:
     name: build · smoke · trivy · sbom (api, authn, finance, web)
     runs-on: ubuntu-latest
