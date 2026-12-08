@@ -1,0 +1,6 @@
+# Prisma migrations must be byte-identical to their LF repository blobs on every checkout:
+# Prisma records a checksum of migration.sql, and the drift check pins md5(prosrc) of
+# definer functions. A CRLF (core.autocrlf) checkout would apply CR bytes into function
+# bodies and record CRLF checksums (launch C0, 2026-12-04).
+apps/api/prisma/migrations/**/migration.sql text eol=lf
+apps/api/prisma/migrations/migration_lock.toml text eol=lf

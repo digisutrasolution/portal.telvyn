@@ -230,6 +230,11 @@ function callTransition(db: Pick<PrismaClient, "$queryRawUnsafe">, a: { userId: 
 beforeAll(async () => {
   app = await createApp();
   await app.init();
+  // CI-FLAKE (S6-D1 ECONNRESET): listen ONCE on an ephemeral loopback port. The S6-D1
+  // concurrency cases fire several requests at once; supertest against a non-listening
+  // server opens and closes a listener per request, which can reset in-flight connections
+  // (the same root cause fixed for S8 in billing-account-financial-read.e2e.test.ts).
+  await app.listen(0, "127.0.0.1");
   http = app.getHttpServer();
   tokens = app.get(TokenService);
   await Promise.all([runtime.$connect(), finance.$connect()]);

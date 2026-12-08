@@ -5,7 +5,55 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Security
+- 2026-12-04 — **WS-E security baseline (launch Wave 1; branch `feat/ws-e-security-baseline`; not deployed).**
+  No migration, schema or OpenAPI change. *Dependencies (F-03/F-05):* in-range lockfile remediation — `next`
+  15.5.29, `sharp` 0.35.6, `@nestjs/*` 11.2.12 (`multer` 2.5.0), and under Nest's pinned `express` 5.2.1:
+  `body-parser` 2.4.0, `qs` 6.17.1, `proxy-addr` 2.0.8; dev/build `cross-spawn` 7.1.2, `vite` 7.3.8, `ws` 8.23.1,
+  `brace-expansion`, `source-map-js`. `pnpm audit` 48 → 14 (OSV agrees); the rest need major upgrades or are
+  pinned upstream (zod 4, vitest 4, minimatch 11, Prisma's `effect`/`deepmerge-ts`, Next's `postcss`).
+  *Access control (F-01):* `PermissionGuard` refuses routes without declared permissions unless
+  `@AllowAnyMember(reason)`; public routes need an explicit `@Public(reason)` and a global `ExplicitAccessGuard`
+  refuses any route with neither a marker nor a guard; a route-coverage invariant test classifies all 210 handlers
+  into seven access classes. *CSRF (F-02):* `/v1/auth` refuses foreign `Origin`, `Sec-Fetch-Site: cross-site` and
+  non-JSON bodies (login CSRF via form posts). *Client IP (F-07):* `TRUSTED_PROXY_CIDRS` (default: trust nobody)
+  with a right-to-left `X-Forwarded-For` resolver for rate limits and audit; IPv4-mapped IPv6 normalised;
+  networks wider than /8 (IPv4) or /32 (IPv6) refused; production must set it (CIDR list or `none`); IPv6 per-IP
+  rate limits keyed by /64.
+  *QA:* S6-D1 ECONNRESET harness fix. *Design:* ADR-0030 RLS (Proposed). Evidence:
+  `docs/security/WS-E-*.md`. API unit 1,072 passed (after merging C0), web unit 284 passed, `next build` passed;
+  E2E on profile `ws-e`: new `ws-e-security-baseline` suite (13), full regression 646 passed / 3 skipped.
+
 ### Added
+- 2026-12-07 — **Launch C0.1: deployment-window tooling.** `ws-env.ps1 -Action migrate-only` (same
+  migration path without the checks, for callers that must revoke temporary memberships first; from
+  WS-E `10937a5`); `checks` aborts and `status` exits 4 while `telvyn_migrator` holds any role
+  membership; `migrate` re-runs the idempotent ledger post step before opening a new window.
+  Prompted by a WS-A incident (an interrupted run left SET memberships open on `telvyn_ws_a`).
+  No migration; no application code; documentation in `docs/LAUNCH_CONTROL.md`.
+- 2026-12-04 — **Launch C0: parallel-workstream test environments and launch control
+  (`docs/LAUNCH_CONTROL.md`).** Branch `chore/launch-c0-test-environments` from `main` `f32a378`; no
+  migration (still 47); no application code; not deployed. Owner decisions D9 (5434/6381 protected) and
+  D10 (preserve other projects' workloads) applied.
+  - E2E target guard: PostgreSQL 5434 and Redis 6381 join the protected ports (refused in every profile);
+    the `local-isolated` profile is retired and refused by name (`RETIRED_PROFILE`); new fixed profiles
+    `ws-a` (127.0.0.1:5437 `telvyn_ws_a`, Redis 6384, marker `telvyn-launch/ws-a`) and `ws-e` (5438
+    `telvyn_ws_e`, Redis 6385, marker `telvyn-launch/ws-e`) that refuse each other's targets. The marker
+    script accepts the two new pairs and no longer the retired one; `e2e-local.ps1` has no default profile.
+  - `docker-compose.ws-a.yml` / `docker-compose.ws-e.yml` (loopback-only, own project / network / volume)
+    and `scripts/launch/ws-env.ps1` (random secrets never printed; port-ownership and container-identity
+    checks; bootstrap only on an empty database; additive migrate; drift / privilege checks; markers; no
+    drop / reset / volume-delete action).
+  - `scripts/launch/heavy-job.ps1`: one heavy job at a time on the workstation — atomic lock with holder
+    PID + process start time, heartbeat, memory estimate before start, memory-pressure stop of its own
+    child tree only, token-checked release, verified stale-lock recovery.
+  - `scripts/launch/queue.ps1` (one exclusive file per submission; controller-only status and index),
+    `lease.ps1` (controller-issued shared-file leases), `migration.ps1` (central timestamp blocks per
+    workstream; validation of ordering, allocation and unchanged existing migrations).
+  - `.gitattributes`: `migration.sql` / `migration_lock.toml` are checked out as LF everywhere (a CRLF
+    Windows checkout applied CR bytes into function bodies and failed the R15 `md5(prosrc)` drift pin);
+    `ws-env.ps1` refuses to migrate while a migration file contains a CR byte.
+  - Docs: `LAUNCH_CONTROL.md` (new), DEVOPS, SECURITY, RUNBOOK, INC-DB-001 §7, PROJECT_STATE.
 - 2026-12-03 — **Phase 13-3E acceptance closure (ADR-0028 A11; acceptance §4H).** Branch
   `feat/phase-13-3e-acceptance-closure`; no migration; not deployed. E2E `bank-reconciliation` C9 (27 tests):
   segregation of duties holds when the definers are called directly as the finance identity, after authority is

@@ -4,6 +4,7 @@ import type { Request } from "express";
 import { RateLimitService, RATE_RULES } from "@/auth/rate-limit.service";
 import { HeartbeatAuthenticator } from "./heartbeat-authenticator";
 import { NodeHeartbeatService } from "./node-heartbeat.service";
+import { Public } from "@/common/public.decorator";
 
 /**
  * Node heartbeat ingest (ADR-0020, Phase 12O-2ba). A MACHINE endpoint: it is NOT
@@ -22,6 +23,7 @@ export class NodeHeartbeatController {
   ) {}
 
   @Post(":id/heartbeat")
+  @Public("node-agent identity verified in the handler (HeartbeatAuthenticator); per-node rate limit")
   @HttpCode(202)
   async beat(@Param("id", ParseUUIDPipe) id: string, @Req() req: Request) {
     // Rate-limit first (per node), fail-closed if Redis is down (503).

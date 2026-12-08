@@ -21,14 +21,15 @@
  *   requires a connection. It issues reads only; on any failure the run aborts
  *   before any test file (and therefore any fixture write or cleanup) executes.
  *
- * Docker port mapping: the published HOST port (e.g. 127.0.0.1:5434) is checked
+ * Docker port mapping: the published HOST port (e.g. 127.0.0.1:5437) is checked
  * in Gate A from the URL. The server-side port (inet_server_port(), normally
  * 5432 inside a container) is reported by Gate B but deliberately NOT required
  * to equal the host port.
  *
  * Profiles (TELVYN_E2E_PROFILE, required — there is no default):
- *   local-isolated  the Compose project `telvyn-ledger-dev` (PG 127.0.0.1:5434,
- *                   DB telvyn_ledger_e2e; Redis 127.0.0.1:6381 db 0).
+ *   local-isolated  RETIRED (launch C0, 2026-12-04): its targets (127.0.0.1:5434 /
+ *                   6381, Compose project `telvyn-ledger-dev`) are PROTECTED and refused
+ *                   in every profile; naming the profile is refused (RETIRED_PROFILE).
  *   local-verify    the dedicated disposable safety-verification environment,
  *                   Compose project `telvyn-inc-db-001b-verify` (PG 127.0.0.1:5435,
  *                   DB telvyn_safety_verify; Redis 127.0.0.1:6382 db 0).
@@ -36,6 +37,10 @@
  *                   empty database (Phase 13-2B S5), Compose project
  *                   `telvyn-verify-clean` (PG 127.0.0.1:5436, DB telvyn_clean_verify;
  *                   Redis 127.0.0.1:6383 db 0).
+ *   ws-a / ws-e     launch workstream environments (launch C0): Compose projects
+ *                   `telvyn-ws-a` (PG 127.0.0.1:5437, DB telvyn_ws_a; Redis 127.0.0.1:6384
+ *                   db 0) and `telvyn-ws-e` (PG 127.0.0.1:5438, DB telvyn_ws_e; Redis
+ *                   127.0.0.1:6385 db 0). One environment per workstream, never shared.
  *   ci-ephemeral    the GitHub Actions service containers (PG published on
  *                   55432, DB telvyn; Redis published on 56379 db 0). Requires
  *                   the GitHub Actions runtime variables AND the CI-bootstrap
@@ -50,7 +55,7 @@
  */
 import { createHash } from "node:crypto";
 
-export type E2eProfileName = "local-isolated" | "local-verify" | "verify-clean" | "ci-ephemeral";
+export type E2eProfileName = "local-verify" | "verify-clean" | "ws-a" | "ws-e" | "ci-ephemeral";
 
 interface PgExpectation {
   hosts: readonly string[];
@@ -80,9 +85,11 @@ export interface E2eProfile {
   requireEnv: Readonly<Record<string, string>>;
 }
 
-/** Ports that are never a valid E2E target in ANY profile (native/legacy/FMC). */
-export const PROTECTED_PG_PORTS: readonly number[] = [5432, 5433];
-export const PROTECTED_REDIS_PORTS: readonly number[] = [6379, 6380];
+/** Ports that are never a valid E2E target in ANY profile: native/legacy (5432/6379),
+ *  FMC (5433/6380) and the telvyn-ledger-dev data plane (5434/6381, protected since
+ *  launch C0 — owner decision D9, 2026-12-04). */
+export const PROTECTED_PG_PORTS: readonly number[] = [5432, 5433, 5434];
+export const PROTECTED_REDIS_PORTS: readonly number[] = [6379, 6380, 6381];
 const ALL_PROTECTED_PORTS = new Set<number>([...PROTECTED_PG_PORTS, ...PROTECTED_REDIS_PORTS]);
 
 export const DB_MARKER_SETTING = "telvyn.e2e_instance";
@@ -97,14 +104,6 @@ const RUNTIME_USERS = {
 } as const;
 
 export const E2E_PROFILES: Readonly<Record<E2eProfileName, E2eProfile>> = {
-  "local-isolated": {
-    name: "local-isolated",
-    pg: { hosts: ["127.0.0.1"], port: 5434, database: "telvyn_ledger_e2e", ...RUNTIME_USERS },
-    redis: { hosts: ["127.0.0.1"], port: 6381, db: 0 },
-    dbMarker: "telvyn-e2e/local-isolated",
-    redisMarker: "telvyn-e2e/local-isolated",
-    requireEnv: {},
-  },
   // INC-DB-001B-PRE2: the dedicated disposable safety-verification environment
   // (Compose project `telvyn-inc-db-001b-verify`, docker-compose.local-verify.yml).
   // Exact targets only — no host/port/database override exists.
@@ -127,6 +126,25 @@ export const E2E_PROFILES: Readonly<Record<E2eProfileName, E2eProfile>> = {
     redisMarker: "telvyn-verify-clean",
     requireEnv: {},
   },
+  // Launch C0: one disposable environment per workstream (docker-compose.ws-a.yml /
+  // docker-compose.ws-e.yml). Exact targets only — no host/port/database override exists,
+  // and each profile refuses the other's targets.
+  "ws-a": {
+    name: "ws-a",
+    pg: { hosts: ["127.0.0.1"], port: 5437, database: "telvyn_ws_a", ...RUNTIME_USERS },
+    redis: { hosts: ["127.0.0.1"], port: 6384, db: 0 },
+    dbMarker: "telvyn-launch/ws-a",
+    redisMarker: "telvyn-launch/ws-a",
+    requireEnv: {},
+  },
+  "ws-e": {
+    name: "ws-e",
+    pg: { hosts: ["127.0.0.1"], port: 5438, database: "telvyn_ws_e", ...RUNTIME_USERS },
+    redis: { hosts: ["127.0.0.1"], port: 6385, db: 0 },
+    dbMarker: "telvyn-launch/ws-e",
+    redisMarker: "telvyn-launch/ws-e",
+    requireEnv: {},
+  },
   "ci-ephemeral": {
     name: "ci-ephemeral",
     pg: { hosts: ["localhost", "127.0.0.1"], port: 55432, database: "telvyn", ...RUNTIME_USERS },
@@ -139,6 +157,8 @@ export const E2E_PROFILES: Readonly<Record<E2eProfileName, E2eProfile>> = {
 
 /** Variables that once (or elsewhere) bypassed host/DB checks — refused outright. */
 const RETIRED_OVERRIDES = ["TELVYN_E2E_ALLOW_TARGET"] as const;
+/** Profiles that once existed; naming one is refused explicitly, before any URL is read. */
+export const RETIRED_PROFILES: readonly string[] = ["local-isolated"];
 
 export class E2eTargetError extends Error {
   constructor(
@@ -256,7 +276,8 @@ export function validateGateA(env: Env): GateAResult {
     if (env[k] !== undefined) failA("RETIRED_OVERRIDE", `${k} is retired and no longer authorizes any target; remove it and set TELVYN_E2E_PROFILE.`);
   }
   const name = env.TELVYN_E2E_PROFILE;
-  if (name === undefined || name === "") failA("MISSING_PROFILE", "TELVYN_E2E_PROFILE must be set (local-isolated | local-verify | ci-ephemeral).");
+  if (name === undefined || name === "") failA("MISSING_PROFILE", "TELVYN_E2E_PROFILE must be set (local-verify | verify-clean | ws-a | ws-e | ci-ephemeral).");
+  if (RETIRED_PROFILES.includes(name as string)) failA("RETIRED_PROFILE", `profile ${name as string} is retired; its targets are protected.`);
   if (!Object.prototype.hasOwnProperty.call(E2E_PROFILES, name as string)) failA("INVALID_PROFILE", "TELVYN_E2E_PROFILE is not a known profile.");
   const profile = E2E_PROFILES[name as E2eProfileName];
   for (const [k, v] of Object.entries(profile.requireEnv)) {
