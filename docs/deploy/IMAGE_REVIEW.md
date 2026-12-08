@@ -185,3 +185,28 @@ Per image (tools committed on this branch):
 
 An image is accepted only if every mandatory check passes; the lockfile-level scan above is supporting
 evidence only.
+
+### Step 7 run — controller signal 2026-12-08 (EXECUTED; all four images NOT COMPLETED)
+
+Source `6802ab6`, tag `ws-f-6802ab6`; one heavy-job admission per image; summary
+`evidence\ws-f\20261208-step7\SUMMARY.txt`. Memory as free / total MB (total 16,077).
+
+| Image | Exit | Duration | Free before → after | Detail |
+|---|---:|---:|---|---|
+| telvyn-api | **77** STOPPED_MEMORY | 75 s | 2,565 → 621 | heavy log `20261208T175907Z`; admitted at 2,511 MB free, stopped at 422 MB. Progress: `deps` install **completed and is now cached**; stopped while `prod-deps` install and the TypeScript compile (`build 5/9`) ran in parallel |
+| telvyn-authn | **76** REFUSED_MEMORY | 2 s | 629 → 668 | 616 < 1,500 estimate; nothing started |
+| telvyn-finance | **76** REFUSED_MEMORY | 1 s | 671 → 651 | 626 < 1,500; nothing started |
+| telvyn-web | **76** REFUSED_MEMORY | 1 s | 620 → 1,035 | 1,042 < 2,500; nothing started |
+
+NOT RUN (no image exists): digest, size, runtime UID, smoke (incl. `TRUSTED_PROXY_CIDRS` refusals),
+image Trivy, image SBOM, secret isolation. **No image accepted.**
+
+Findings from this run (OBSERVED):
+- The API build peaked above its 1,500 MB estimate: free memory fell by ~2,100 MB in 75 s while
+  BuildKit ran the two pnpm installs and the compile in parallel. An honest estimate for an uncached
+  API build is **~2,200 MB** (raising an estimate is not a threshold change).
+- Memory does not return after a stopped build within seconds: the Docker Desktop WSL VM (`vmmemWSL`)
+  held ~3,620 MB working set after the stop (shared with other projects' containers — not touched).
+  The runner's back-to-back admissions were therefore refused within 2 s; the next signal needs a
+  recovery wait between images (wait for free ≥ estimate + floor, bounded), still one admission each.
+- Because `deps` is now cached, the next API attempt starts from `prod-deps` + compile.
