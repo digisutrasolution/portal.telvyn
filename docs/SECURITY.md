@@ -1432,3 +1432,34 @@ Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4G; E2E `bank-reconciliation.e2
   - production needs real bank evidence and an operational acceptance (ADR-0028 Consequences).
   - all reconciliation evidence so far is synthetic (test CSVs): it is not live bank verification and not
     commercial readiness (ADR-0028 A11).
+
+## WS-E security baseline (launch Wave 1, 2026-12-04; branch `feat/ws-e-security-baseline`; NOT deployed)
+
+Reports: [`security/WS-E-SECURITY-BASELINE.md`](security/WS-E-SECURITY-BASELINE.md) (Phase 1 inventory, CSRF
+review, findings F-01..F-10), [`security/WS-E-STEP5-REMEDIATION.md`](security/WS-E-STEP5-REMEDIATION.md)
+(advisory-by-advisory remediation evidence, access review, trusted proxy) and the generated
+[`security/WS-E-ROUTE-COVERAGE.md`](security/WS-E-ROUTE-COVERAGE.md).
+
+- **Deny-by-default is now enforced, not conventional.** `PermissionGuard` refuses a route without permission
+  metadata unless `@AllowAnyMember(reason)` (only `GET /v1/me/context`). Public routes carry an explicit
+  `@Public(reason)`; the global `ExplicitAccessGuard` refuses any route with neither a marker nor a guard, or both.
+  `route-coverage.test.ts` fails the unit lane on any unclassified route, unknown permission key, platform route
+  without `PlatformGuard`, `billing.*` key outside the financially governed class, or unvalidated input.
+- **CSRF on the cookie surface.** Only the refresh cookie exists (`/v1/auth`). `CsrfOriginMiddleware` refuses
+  unsafe requests with a foreign `Origin`, `Sec-Fetch-Site: cross-site`, or a non-JSON body (closes login CSRF via
+  urlencoded form posts). Bearer-authenticated routes are not CSRF-exposed.
+- **Client IP / proxies.** `TRUSTED_PROXY_CIDRS` (API env; default empty = trust nobody, `X-Forwarded-For`
+  ignored; `/0` refused at boot). With proxies configured, `X-Forwarded-For` is walked right-to-left over trusted
+  hops only; IPv4-mapped IPv6 is normalised. Express `trust proxy` is not used. Networks wider than IPv4 /8 or
+  IPv6 /32 are refused; `NODE_ENV=production` refuses to boot unless the variable is set to a CIDR list or `none`.
+  Per-IP auth rate limits key IPv6 clients by their /64 (audit keeps the full address). Per-environment values
+  are a deploy setting (ADR-0031, WS-F, `docs/deploy/TRUSTED_PROXY.md`); nothing is activated.
+- **Dependencies.** `pnpm audit` 48 → 14 after an in-range remediation; the 14 remaining are dev/build/CLI-only
+  except `zod` 3 (GHSA-mrhx-c7xc-m3w5, bounded by body limits; fix needs zod 4). SEC-DEP-001 remains open for
+  those majors.
+- **RLS.** ADR-0030 (Proposed) designs data-layer tenant isolation without any unrestricted bypass role. The
+  staged `apps/api/prisma/rls/enable-rls.sql` must **not** be applied: its `current_setting(...)::uuid` cast
+  errors after a pooled session resets the GUC (F-04). SEC-RLS-001 stays open.
+- Verified end-to-end on profile `ws-e` (2026-12-04): CSRF, explicit access policy, trusted-proxy rate-limit
+  bucket + audit IP, and S6-D1 (`ws-e-security-baseline.e2e.test.ts`; full regression 646 passed / 3 skipped).
+  F-07 still needs WS-F's staging check (spoofed XFF from outside does not change the recorded IP).

@@ -27,6 +27,7 @@ import {
   type ServiceName,
 } from "./caller-assertion";
 import { INTERNAL_ROUTE_PREFIX, type InternalErrorBody } from "./operations";
+import { Public } from "@/common/public.decorator";
 
 /**
  * Callee side of the internal protocol (ADR-0025 I3), used by the authn and
@@ -190,11 +191,13 @@ export class InternalHealthController {
   constructor(@Inject(READINESS_PROBE) private readonly db: ReadinessProbe) {}
 
   @Get("healthz")
+  @Public("liveness probe; returns a constant, no data")
   health() {
     return { status: "ok" };
   }
 
   @Get("readyz")
+  @Public("readiness probe; one SELECT 1, returns status only")
   async ready() {
     try {
       await this.db.$queryRaw`SELECT 1`;
