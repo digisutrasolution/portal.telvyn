@@ -5,6 +5,50 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Fixed
+- 2026-12-08 — **WS-D session, shell and accessibility corrections (launch; branch
+  `fix/ws-d-session-restore-shell`, PR #58; not deployed).** No migration and no schema change.
+  - *AUTH-REFRESH-001:* a page reload restores the session from the refresh cookie. A cross-tab Web Lock
+    (`telvyn.auth.refresh`) serialises the refresh exchange, so tabs reloading together no longer trip
+    refresh-token reuse detection.
+  - *SHELL-TENANT-001:* the shell shows the session's own tenant. `GET /v1/me/context` adds `tenantName`
+    (contract first; `docs/API.md`).
+  - *SHELL-MOBILE-OVERFLOW-001:* wide tables scroll inside focusable, labelled regions (`ScrollRegion`) instead
+    of widening the page at 375 px. The billing and reconciliation tables use it; the other screens' tables
+    are a follow-up.
+  - *Accessibility:*
+    - label-in-name for the brand link, search button and region selector;
+    - roving tabindex on the account-activity tabs;
+    - focus moves to the MFA step;
+    - dialogs return focus to their opener;
+    - shell menus are non-modal, so no focusable content is `aria-hidden`.
+
+    Each fix has a unit test that fails without it.
+
+### Added
+- 2026-12-08 — **WS-D receiving-account selector and browser acceptance lane (WEB-E2E-001; PR #58; not
+  deployed).**
+  - *Receiving-account selector:* the bank-statement import picks the receiving account from a searchable list.
+  - *Browser acceptance + axe lane:* `apps/api/test/web-acceptance/*` and `vitest.web-acceptance.config.ts`,
+    behind the E2E lane's Gate A + Gate B and run lease. Synthetic run-scoped users sign in through the real
+    login + MFA. The Playwright specs in `apps/web/e2e` cover session, tenant, layout (375 px, light/dark),
+    keyboard, forms/dialogs and axe (WCAG 2.0/2.1/2.2 A/AA). Dev dependencies: `@playwright/test` 1.65.2,
+    `@axe-core/playwright` 4.14.1. Local wrapper: `scripts/test/web-acceptance-local.ps1` (heavy job).
+  - *CI:* new workflow `.github/workflows/web-acceptance.yml` (`pull_request`, `workflow_dispatch`). It is
+    **not a required check** and `ci.yml` is unchanged. It uses ephemeral PG18 + Redis with the same bootstrap
+    and markers as `ci.yml`, actions pinned to SHAs, `persist-credentials: false` and no secrets. **axe is
+    report-only**: the job summary states the critical / serious / moderate / minor counts, or NOT RUN. The job
+    uses **Node 22** (`@axe-core/playwright` needs >= 22.12); `ci.yml` stays on Node 20. The lane passes WS-E's
+    CSRF origin check through `WEB_ORIGIN`, as asserted in `web-acceptance-safety.unit.test.ts`.
+  - *Evidence* (`docs/launch/WS-D-PLAYWRIGHT-LANE.md`, PR #58):
+    - EXECUTED at `b17ac00`: frozen install 0, typecheck 0, lint 0.
+    - EXECUTED: web unit 317/317 at `5936407`. **NOT RUN locally (memory)** at `b17ac00`.
+    - EXECUTED: lane safety unit tests 5/5.
+    - EXECUTED on verify-clean: browser runs 4b and 5, with axe at 36 scans and 0 violations. Run 5's tenant
+      spec was **NOT RUN**.
+    - **NOT RUN:** all six specs at the final SHA (they run in `web-acceptance.yml` on PR #58), the full API
+      unit suite after merging main, and actionlint.
+
 ### Security
 - 2026-12-04 — **WS-E security baseline (launch Wave 1; branch `feat/ws-e-security-baseline`; not deployed).**
   No migration, schema or OpenAPI change. *Dependencies (F-03/F-05):* in-range lockfile remediation — `next`
