@@ -383,7 +383,8 @@ an additive migration or code change; migration 40 stays as applied.
     - Item keys are sorted, and `account:` sorts before `bank:`, so the lock order stays tenant → user →
       items.
     - The import is now correct on its own, without relying on the platform governance lock.
-    - Tests: E2E F4 (written; result to be recorded). It asserts that while another transaction holds
+    - Tests: E2E F4, EXECUTED on ws-a 2026-12-07 through heavy-job: passed (focused run of 14 files,
+      258/259; the one failure was the trust-boundary definer pin, fixed in `dcb3be1`). It asserts that while another transaction holds
       `bank:<id>`, the conflicting import waits, fails closed with 503 `busy` after its 2 s
       `lock_timeout` and stores nothing, and that after release it imports and opens both exceptions.
   - **RECON-LOCK-001 part 2 — OWNER DECISION (not implemented).** Every actor hold takes the platform
