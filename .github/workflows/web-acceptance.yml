@@ -82,7 +82,9 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Evidence directory (outside the repository)
         # The harness refuses an output directory inside the checkout.
@@ -101,9 +103,9 @@ jobs:
             exit 1
           fi
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           # @axe-core/playwright 4.14 declares node >= 22.12 (ci.yml stays on 20).
           node-version: 22
@@ -242,17 +244,39 @@ jobs:
 
       - name: Axe summary (report-only)
         if: always()
+        # Report-only this cycle (axe does not fail the job), but the counts are always
+        # stated explicitly; "NOT RUN" when the a11y spec produced no summary.
         run: |
           f="$ACCEPTANCE_OUT/axe/summary.json"
+          {
+            echo "### axe (WCAG 2.0/2.1/2.2 A + AA) — report-only"
+            if [ -f "$f" ]; then
+              echo ""
+              echo "| scans | critical | serious | moderate | minor | total findings |"
+              echo "|---|---|---|---|---|---|"
+              jq -r '[.scans,
+                      (.violationsByImpact.critical // 0),
+                      (.violationsByImpact.serious // 0),
+                      (.violationsByImpact.moderate // 0),
+                      (.violationsByImpact.minor // 0),
+                      (.findings | length)] | "| " + (map(tostring) | join(" | ")) + " |"' "$f"
+              echo ""
+              echo "Findings count screen×theme×rule; per-rule detail is in the uploaded axe/summary.json."
+              jq -r '.byRule | to_entries[] | "- \(.key) (\(.value.impact)): \(.value.screens) scan(s), \(.value.nodes) node(s)"' "$f"
+            else
+              echo ""
+              echo "**NOT RUN** — no axe/summary.json (the lane did not reach or complete the a11y spec)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
           if [ -f "$f" ]; then
-            { echo "### axe summary"; echo '```json'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            jq -r '"AXE critical=\(.violationsByImpact.critical // 0) serious=\(.violationsByImpact.serious // 0) scans=\(.scans)"' "$f"
           else
-            echo "### axe summary: NOT PRODUCED (lane did not reach the a11y spec)" >> "$GITHUB_STEP_SUMMARY"
+            echo "AXE NOT RUN"
           fi
 
       - name: Upload Playwright results + axe report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: web-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
