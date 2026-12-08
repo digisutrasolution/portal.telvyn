@@ -140,7 +140,7 @@ w("finance", "finance_database_url", db); w("finance", "attestation_public_key",
   $ErrorActionPreference = 'Continue'; & node $genFile $tmp $prefix; $ErrorActionPreference = 'Stop'
   if ($LASTEXITCODE -ne 0) { throw 'SMOKE_KEYGEN_FAILED' }
   Remove-Item -LiteralPath $genFile
-  $script:pgPassword = (Get-Content -LiteralPath (Join-Path $tmp 'pg\pg_password') -Raw).Trim()
+  $script:pgPassword = (Get-Content -LiteralPath (Join-Path (Join-Path $tmp 'pg') 'pg_password') -Raw).Trim()
 
   $net = "$prefix-net"
   $r = Docker-Out @('network', 'create', '--internal', '--label', "telvyn.smoke=$runId", $net); if ($r.code -ne 0) { throw "SMOKE_NETWORK: $($r.out)" }

@@ -36,7 +36,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'pnpm-lock.yaml'))) {
   throw "SBOM_REPO_NOT_FOUND: pnpm-lock.yaml not found under $repoRoot"
 }

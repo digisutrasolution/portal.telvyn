@@ -25,6 +25,8 @@
 | `docker-compose.isolation.yml` | commands → `node dist/…/main.js`; `user: "1000:1000"` | follows the image change |
 | `apps/web/Dockerfile`, `apps/web/Dockerfile.dockerignore` | new standalone console image | new artifact |
 | `apps/web/next.config.ts` | `output: "standalone"` + monorepo tracing root **only when `NEXT_OUTPUT=standalone`**; `images: { unoptimized: true }` (WS-E F-03 interim — no `next/image` is used) | standalone: none when unset; image optimizer endpoint disabled (unused) |
+| `.github/workflows/image-build-scan.yml` (branch `ci/ws-f-image-build-scan`) | separate workflow, `pull_request` + `workflow_dispatch` only, `contents: read`, ubuntu-latest, pinned actions; builds the four images serially, verifies each (`verify-image.ps1`), smoke (`image-smoke.ps1`), uploads Trivy/SBOM/diff/smoke evidence as an artifact; no push, no deploy, no secrets; `ci.yml` untouched | CI only |
+| `scripts/deploy/ci-build-one.ps1`, `scripts/deploy/trivy-docker.sh`, `docs/deploy/scan-baseline/` | CI build wrapper (records exit/duration/id/size); pinned Trivy 0.76.2 image by digest; trimmed 2026-12-04 preliminary scans for the per-advisory diff | CI only |
 | `scripts/deploy/sbom.ps1` | CycloneDX SBOM generation (Trivy, offline, read-only) | tooling only |
 | `docs/ADR/0031-hosting-options.md`, `docs/deploy/*` | design | docs |
 | `docs/DISASTER_RECOVERY.md`, `docs/MONITORING.md` | one pointer line each to the detailed designs | docs |

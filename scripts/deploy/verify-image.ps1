@@ -35,7 +35,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $img = "telvyn-$($Service):$Tag"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
@@ -126,7 +126,7 @@ $base = if ($BaselineDir) { Join-Path $BaselineDir "trivy-$Service-v2.json" } el
 if ($base -and (Test-Path -LiteralPath $base) -and (Test-Path -LiteralPath $tj)) {
   $d = Join-Path $OutDir "trivy-diff-$Service.txt"
   $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-  & node (Join-Path $repoRoot 'scripts\deploy\trivy-diff.cjs') $base $tj | Set-Content -LiteralPath $d -Encoding utf8
+  & node (Join-Path $repoRoot 'scripts/deploy/trivy-diff.cjs') $base $tj | Set-Content -LiteralPath $d -Encoding utf8
   $ErrorActionPreference = $prev
   Get-Content -LiteralPath $d -TotalCount 2 | ForEach-Object { Log "diff: $_" }
   Log "info: per-advisory diff written to $(Split-Path $d -Leaf)"

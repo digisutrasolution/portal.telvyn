@@ -1,0 +1,128 @@
+# Production image build + scan (WS-F, ADR-0031 Proposed; launch Step 7 §6).
+#
+# Builds the four production images from the repository Dockerfiles on a GitHub-hosted runner
+# and produces the per-image acceptance evidence: tag, image id (content digest), size, runtime
+# UID, secret isolation, smoke test (incl. the TRUSTED_PROXY_CIDRS refusals), a fresh image-level
+# Trivy vulnerability + secret scan with a per-advisory diff against the 2026-12-04 preliminary
+# scan, and a fresh CycloneDX SBOM per image.
+#
+# Boundaries: pull_request / workflow_dispatch only; no registry push, no deployment, no
+# repository secrets or credentials (smoke uses throwaway keys and an internal Docker network);
+# read-only token. Independent of ci.yml (separate workflow; does not change the required job).
+name: Image build and scan
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-build-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    name: build · smoke · trivy · sbom (api, authn, finance, web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DOCKER_BUILDKIT: "1"
+      TELVYN_TRIVY: ${{ github.workspace }}/scripts/deploy/trivy-docker.sh
+      TRIVY_CACHE_DIR: ${{ github.workspace }}/.trivy-cache
+      EVIDENCE: ${{ github.workspace }}/ci-evidence
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Tag
+        id: tag
+        shell: bash
+        run: |
+          short="$(git rev-parse --short=7 HEAD)"
+          echo "tag=ci-${short}" >> "$GITHUB_OUTPUT"
+          mkdir -p "$EVIDENCE"
+          {
+            echo "source_commit=$(git rev-parse HEAD)"
+            echo "tag=ci-${short}"
+            echo "event=${GITHUB_EVENT_NAME} run=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "runner_mem: $(free -m | awk '/^Mem:/{print "total="$2" MB available="$7" MB"}')"
+          } | tee "$EVIDENCE/SUMMARY.txt"
+
+      # Serial builds, in the controller's order. Each records exit code and duration.
+      - name: Build telvyn-api
+        shell: pwsh
+        run: ./scripts/deploy/ci-build-one.ps1 -Service api -Tag '${{ steps.tag.outputs.tag }}'
+      - name: Build telvyn-authn
+        shell: pwsh
+        run: ./scripts/deploy/ci-build-one.ps1 -Service authn -Tag '${{ steps.tag.outputs.tag }}'
+      - name: Build telvyn-finance
+        shell: pwsh
+        run: ./scripts/deploy/ci-build-one.ps1 -Service finance -Tag '${{ steps.tag.outputs.tag }}'
+      - name: Build telvyn-web
+        shell: pwsh
+        run: ./scripts/deploy/ci-build-one.ps1 -Service web -Tag '${{ steps.tag.outputs.tag }}'
+
+      - name: Trivy vulnerability DB (download once)
+        shell: bash
+        run: |
+          "$TELVYN_TRIVY" image --download-db-only --quiet
+          "$TELVYN_TRIVY" --version | tee -a "$EVIDENCE/SUMMARY.txt"
+
+      # Per image: identity, UID, secret isolation, fresh Trivy (vuln + secret), the six
+      # preliminary advisories at image level, per-advisory diff, fresh SBOM. Fails the step on
+      # any mandatory check; the remaining images still run (continue-on-error + final gate).
+      - name: Verify telvyn-api
+        id: v_api
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/deploy/verify-image.ps1 -Service api -Tag '${{ steps.tag.outputs.tag }}' -OutDir "$env:EVIDENCE" -BaselineDir docs/deploy/scan-baseline
+      - name: Verify telvyn-authn
+        id: v_authn
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/deploy/verify-image.ps1 -Service authn -Tag '${{ steps.tag.outputs.tag }}' -OutDir "$env:EVIDENCE" -BaselineDir docs/deploy/scan-baseline
+      - name: Verify telvyn-finance
+        id: v_finance
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/deploy/verify-image.ps1 -Service finance -Tag '${{ steps.tag.outputs.tag }}' -OutDir "$env:EVIDENCE" -BaselineDir docs/deploy/scan-baseline
+      - name: Verify telvyn-web
+        id: v_web
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/deploy/verify-image.ps1 -Service web -Tag '${{ steps.tag.outputs.tag }}' -OutDir "$env:EVIDENCE" -BaselineDir docs/deploy/scan-baseline
+
+      # Disposable smoke: internal Docker network, throwaway postgres/redis and keys, no
+      # published port; includes TRUSTED_PROXY_CIDRS absent/blank/0.0.0.0/0 refusals.
+      - name: Smoke (api, authn, finance, web)
+        id: smoke
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/deploy/image-smoke.ps1 -Tag '${{ steps.tag.outputs.tag }}' -WebImage 'telvyn-web:${{ steps.tag.outputs.tag }}' -EvidenceFile "$env:EVIDENCE/image-smoke.txt"
+
+      - name: Upload evidence (scans, SBOMs, smoke log)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-evidence-${{ steps.tag.outputs.tag }}
+          path: ci-evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Gate (every mandatory check must pass)
+        if: always()
+        shell: bash
+        env:
+          V_API: ${{ steps.v_api.outcome }}
+          V_AUTHN: ${{ steps.v_authn.outcome }}
+          V_FINANCE: ${{ steps.v_finance.outcome }}
+          V_WEB: ${{ steps.v_web.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+        run: |
+          echo "verify api=$V_API authn=$V_AUTHN finance=$V_FINANCE web=$V_WEB smoke=$SMOKE"
+          for o in "$V_API" "$V_AUTHN" "$V_FINANCE" "$V_WEB" "$SMOKE"; do
+            [ "$o" = "success" ] || { echo "::error::image acceptance checks failed"; exit 1; }
+          done
