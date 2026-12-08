@@ -63,6 +63,28 @@ Before the first run on a restarted environment, re-apply the markers via the gu
 Evidence: `<OutDir>\results\<spec>.json`, `screenshots\`, `axe\summary.json`, `artifacts\` (failure
 context only).
 
+### 4.1 In GitHub Actions (`.github/workflows/web-acceptance.yml`)
+
+A separate, **non-required** workflow (`pull_request` and `workflow_dispatch`, `ubuntu-latest`,
+`permissions: contents: read`); `ci.yml` and its required job are unchanged. It starts the same ephemeral
+PG18 (55432) and Redis (56379) services as `ci.yml` and runs the same steps: target verify, restricted-role
+bootstrap, ledger pre/post grants, migrate and seed, runtime grants, drift and privilege checks, and the
+`ci-ephemeral` markers. Those run blocks are identical to `ci.yml` apart from comments. Then it builds the
+web (`.next-acceptance`), installs Chromium and runs this lane under `TELVYN_E2E_PROFILE=ci-ephemeral`
+(Gate A and Gate B).
+- Actions are pinned to commit SHAs, and checkout uses `persist-credentials: false`.
+- No secrets: `JWT_ACCESS_SECRET` and `APP_ENCRYPTION_KEY` are the `ci.yml` literals, and role passwords
+  are generated per run and masked.
+- Node 22 in this job only, because `@axe-core/playwright` 4.14 needs >= 22.12.
+- The job summary states the axe scans and the critical / serious / moderate / minor counts. It says
+  **NOT RUN** when no summary was produced. axe stays report-only.
+- Artifact `web-acceptance-<run>-<attempt>`: the evidence directory without `artifacts/`.
+
+The auth surface's CSRF origin middleware (WS-E) accepts the lane through configuration, not by relaxing
+the check. The harness sets `WEB_ORIGIN` to the web (`http://127.0.0.1:3421`). Browser calls to the API on
+:3411 are same-site and carry a JSON body or none. Playwright API calls send no `Origin`.
+`web-acceptance-safety.unit.test.ts` asserts all of this.
+
 ## 5. Results (EXECUTED on verify-clean, 47 migrations, Gate A+B passed)
 
 | Run | Commit | Unit (web / API) | Build | session | tenant | layout | keyboard | forms | a11y | axe scans → violations |
@@ -138,6 +160,7 @@ results above stand as recorded; nothing marked NOT RUN is claimed.
 
 ## 6. Open decisions
 
-1. CI job (lease on `.github/workflows/ci.yml`, after WS-F): ephemeral profile, Chromium cached.
+1. CI job: **prepared** as the separate workflow in §4.1 (no `ci.yml` change). Whether to make it a
+   required check is an owner decision after its first green run in Actions (NOT RUN in Actions yet).
 2. Fold `web-acceptance-local.ps1` into `e2e-local.ps1 -Lane web-acceptance` (needs that file's lease).
 3. axe: make blocking (zero critical/serious) after one green cycle.
