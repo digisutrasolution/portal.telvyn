@@ -163,3 +163,25 @@ variable absent, blank, or `0.0.0.0/0`.
 Build api, authn, finance, web (one at a time); then per image: tag + digest, `image-smoke.ps1`,
 `sbom.ps1 -Image`, Trivy image vuln + secret scan, `trivy-diff.cjs` against
 `20261204-image-scan\trivy-<svc>-v2.json` confirming CVE-2026-90711 and the other five are gone.
+
+## Step 7 — serial build and verification (prepared 2026-12-08; NOT RUN, waiting for the controller signal)
+
+Heavy jobs run strictly one at a time (owner-approved order: WS-A full E2E → **WS-F images** → WS-D
+Playwright). WS-F starts nothing heavy until the controller signals. On the signal, one heavy-job
+admission per image, serially: `telvyn-api`, `telvyn-authn`, `telvyn-finance`, `telvyn-web`
+(estimates 1,500 / 1,500 / 1,500 / 2,500 MB; MinFreeMB 600; no threshold change). An exit 76/77 is
+recorded with the exit code and free/total memory and the next image proceeds.
+
+Per image (tools committed on this branch):
+
+| Record | Tool |
+|---|---|
+| source commit, tag (`ws-f-<short HEAD>`), build exit code, duration, free/total memory | heavy-job + `scripts/deploy/build-image.ps1 -Service <svc>` |
+| image id (content digest), size, `Config.User`, HEALTHCHECK, runtime `id -u/-g` | `scripts/deploy/verify-image.ps1` |
+| secret isolation: no secret-like names baked into the image config; api/authn/finance refuse a foreign secret (ADR-0025) | `verify-image.ps1` |
+| fresh image Trivy (vuln + secret): 0 secrets, 0 fixable CRITICAL, the six preliminary advisories **absent at image level**; per-advisory diff vs `20261204-image-scan\trivy-<svc>-v2.json` | `verify-image.ps1` + `trivy-diff.cjs` |
+| fresh CycloneDX image SBOM | `verify-image.ps1` |
+| smoke incl. the `TRUSTED_PROXY_CIDRS` refusal checks (after api + authn + finance exist; web added when built) | `scripts/deploy/image-smoke.ps1` |
+
+An image is accepted only if every mandatory check passes; the lockfile-level scan above is supporting
+evidence only.
