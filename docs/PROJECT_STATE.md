@@ -1447,3 +1447,19 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-12-03 | **Phase 13-3E — bank reconciliation and financial exception management IMPLEMENTED + VERIFIED** (ADR-0028 Accepted, FUND-RECON-001). Worktree `D:\Claude Dev\portal.telvyn-13-3e`, branch `feat/phase-13-3e-bank-reconciliation` from `34660f1`. Migrations 40–47 (tables, governed PLATFORM keys, definers; set-based import, SoD, readers without JIT, 2,000-row cap, by-id account read). PR #48 CI ids recorded (acceptance §4G). Full E2E 635 (632 / 3 skipped), unit 976, web 284, builds green, scratch 22 replay 47/47. Security review 0 critical / 0 high; medium SoD fixed; RECON-LOCK-001 / RATE / OWNER deferred. Browser OBSERVED; axe NOT RUN. Not deployed. |
 | 2026-12-03 | **Phase 13-3E acceptance closure** (ADR-0028 A11, acceptance §4H). Branch `feat/phase-13-3e-acceptance-closure` from `32094dd`; no migration. E2E C9 (DB-boundary SoD), JIT-scope drift rule with before / after plans, staffing minimum, responsive fixes, browser re-check, PR #49 CI ids (incl. post-merge flake). Full E2E 636 (633 / 3 skipped), unit 976, web 284. Evidence synthetic; not deployed. |
 | 2026-12-04 | **Launch C0 — test environments and launch control.** PR #50 release verified (`main` `f32a378`; post-merge CI 144966532458 + audit 144966531931 green). Branch `chore/launch-c0-test-environments`: guard protects 5434/6381, retires `local-isolated`, adds `ws-a`/`ws-e` profiles + Compose files + `ws-env.ps1`; `heavy-job.ps1`, `queue.ps1`, `lease.ps1`, `migration.ps1`; `.gitattributes` LF for migrations. EXECUTED: guard unit 78/78, static safety 106/106, API typecheck + lint; tooling self-test 33/33; live guard negatives 16/16 + Gate B MISSING_DB_MARKER on unmarked ws-a; ws-e bootstrapped from empty (47 migrations, checksums 47/47 vs LF blobs, drift 18/18 sections, privilege 5/5), focused E2E 20/20. `telvyn_ws_a` was migrated from a CRLF checkout before the fix (drift R15 fails there) — rebuild needs owner authorization. Full regression NOT RUN (free memory below the 2,500 MB floor). Not deployed. |
+
+## Launch Wave 1 — WS-E security baseline (2026-12-04)
+
+Branch `feat/ws-e-security-baseline` (worktree `portal.telvyn-ws-e`, base `main` `f32a378`); not merged, not
+deployed; no migration (still 47).
+- DONE (unit-verified): in-range dependency remediation (`pnpm audit` 48 → 14; `next build` passed); fail-closed
+  `PermissionGuard` + explicit `@Public` + global `ExplicitAccessGuard`; seven-class route table (210 handlers);
+  `/v1/auth` CSRF middleware; trusted-proxy client-IP resolver (`TRUSTED_PROXY_CIDRS`, default none; required in
+  production; /8 and /32 breadth limits; IPv6 rate-limit key /64 — reconciled with WS-F's contract);
+  S6-D1 ECONNRESET harness fix; ADR-0030 RLS **Proposed**.
+- Tests: API unit 1,072 passed / 0 failed (after merging C0 6e6a12e); web unit 284 passed; typecheck + lint clean.
+  E2E on profile `ws-e` (EXECUTED 2026-12-04): focused 89/89; full regression 646 passed / 3 skipped (649).
+- NEXT (owner/controller-gated): controller integration (WS-E first); RLS prototype (ADR-0030 §9.1).
+- OPEN: SEC-RLS-001, SEC-DEP-001 (zod 4 / vitest 4 / minimatch 11 majors), F-06 (13 E2E files share the
+  ECONNRESET pattern), F-09 (carrier health-check under a read permission), per-environment
+  `TRUSTED_PROXY_CIDRS` (WS-F).

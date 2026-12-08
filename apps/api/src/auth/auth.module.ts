@@ -1,4 +1,5 @@
-import { Module } from "@nestjs/common";
+import { Module, type MiddlewareConsumer, type NestModule } from "@nestjs/common";
+import { APP_GUARD } from "@nestjs/core";
 import { JwtModule } from "@nestjs/jwt";
 import { loadEnv } from "@/config/env";
 import { PrismaService } from "@/infra/prisma.service";
@@ -12,6 +13,8 @@ import { RateLimitService } from "./rate-limit.service";
 import { JwtAuthGuard } from "./jwt-auth.guard";
 import { StepUpController } from "./step-up.controller";
 import { AuthnClient } from "./authn.client";
+import { CsrfOriginMiddleware } from "./csrf-origin.middleware";
+import { ExplicitAccessGuard } from "@/authz/explicit-access.guard";
 
 /**
  * General API authentication surface. Since ADR-0025 (TB-RR-1) MFA state, TOTP
@@ -39,7 +42,15 @@ import { AuthnClient } from "./authn.client";
     SecurityEventsService,
     RateLimitService,
     JwtAuthGuard,
+    // Global (APP_GUARD applies to every route of the API process): refuses any route
+    // with neither @Public(reason) nor its own guard. See ExplicitAccessGuard.
+    { provide: APP_GUARD, useClass: ExplicitAccessGuard },
   ],
   exports: [JwtAuthGuard, AuthService, TokenService],
 })
-export class AuthModule {}
+export class AuthModule implements NestModule {
+  /** CSRF defence on the cookie-bearing `/v1/auth/*` surface (see CsrfOriginMiddleware). */
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(CsrfOriginMiddleware).forRoutes(AuthController);
+  }
+}
