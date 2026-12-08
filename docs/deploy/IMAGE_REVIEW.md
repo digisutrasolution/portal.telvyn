@@ -113,3 +113,53 @@ new finding was queued. (WS-E also moves `qs` 6.15.3 → 6.17.1 and `next` 15.5.
 in the web image only.) This is a lockfile comparison, not a scan: R2 stays **failed** and the images
 stay **not accepted** until WS-E merges, main is merged into this branch (no rebase / force-push), all
 four images are rebuilt through heavy-job, and smoke, Trivy and SBOM are re-run on them.
+
+## Step 6 §7 — post-WS-E rebuild (2026-12-08)
+
+`origin/main` `32616444` (PR #53 WS-E + #54 C0.1) merged into this branch as `74ef7bf` (merge commit, no
+rebase / force-push; no conflicts). Lockfile now: `proxy-addr` 2.0.8, `body-parser` 2.4.0,
+`multer` 2.5.0, `next` 15.5.29.
+
+### Image rebuilds — **NOT COMPLETED** (all four images)
+
+Heavy-job, estimate 1,500 MB (API) not lowered, MinFreeMB 600 not lowered, no other process stopped.
+Workstation total memory 16,077 MB.
+
+| Time (UTC) | Heavy-job log | Step | Free MB at start | Outcome |
+|---|---|---|---:|---|
+| 16:12:37Z | — | finance target | 1,434 | REFUSED_MEMORY (exit 76): 1,434 < 1,500; nothing started |
+| 16:14:22Z | `20261208T161422Z` | finance target | 1,653 | STOPPED_MEMORY (exit 77): free fell to 519 MB while `deps` + `prod-deps` installs and the runtime `apt-get upgrade` ran in parallel |
+| 16:16:06Z | `20261208T161606Z` | finance target | 1,813 | STOPPED_MEMORY (exit 77): free fell to 500 MB, same stage set |
+| 16:27:18Z | `20261208T162718Z` | `deps` stage alone (sequential-stage pass) | 1,649 | STOPPED_MEMORY (exit 77): free fell to 473 MB in the full `pnpm install` |
+
+Max free memory seen 16:12Z–16:28Z: 1,852 MB; 565 MB free / 16,077 MB total after the last stop.
+authn and api targets: not attempted (they share the failed `deps` / `prod-deps` stages).
+Web image: **not attempted** — its estimate is 2,500 MB and free memory never exceeded 1,852 MB in the
+window. Retries stopped per controller rule (no indefinite retry); a heavy-slot request was queued.
+
+Therefore **NOT RUN** for the rebuilt images: tag/digest, smoke, UID / isolation / health, image SBOM,
+image Trivy scan, image secret scan. The preliminary 2026-12-04 images and scans are **not** reused
+as acceptance evidence. **Images remain NOT accepted.**
+
+### What was executed (light, labelled — not image acceptance evidence)
+
+| Check | Result | Label |
+|---|---|---|
+| Trivy `fs` (vuln + secret) on the merged tree, production lockfile, DB 2026-12-02 | H=4, M=2, C=0; secrets 0 | EXECUTED |
+| The 6 preliminary fixable findings (CVE-2026-90711 `proxy-addr` CRITICAL; CVE-2026-111181 `body-parser`; CVE-2026-77037, -77078, -82333, -113872 `multer`) | **absent** from the merged lockfile scan | EXECUTED (lockfile level; image-level confirmation NOT RUN) |
+| Remaining fixable HIGH at lockfile level | `deepmerge-ts` 7.1.5 (CVE-2026-40345) and `effect` 3.21.0 (CVE-2026-121707): only via `@prisma/config` ← `prisma` CLI, an optional peer the API image prunes — absent from the preliminary API image scan and SBOM; `postcss` 8.4.31 (CVE-2026-45623, CVE-2026-73646): dependency of `next` → **may ship in the web image** (unverified). All three versions were already on `main` `f32a378` (not introduced by WS-E). Queued as a finding | EXECUTED (scan) / INFERRED (image reach) |
+| Source SBOM (`sbom.ps1`) | 315 runtime / 732 incl. dev components (was 319 / 731) | EXECUTED |
+| `scripts/deploy/trivy-diff.cjs` (per-advisory diff tool) | validated on the 2026-12-04 reports: reproduces 2C/43H → 2C/37H, fixable 12 → 6 | EXECUTED |
+
+### Smoke harness change for the merged code (NOT RUN yet)
+
+WS-E's F-07 code makes production api boot fail unless `TRUSTED_PROXY_CIDRS` is declared.
+`image-smoke.ps1` now runs api with `TRUSTED_PROXY_CIDRS=none` (direct exposure on the internal smoke
+network, per `TRUSTED_PROXY.md`) and adds three boundary checks: api must refuse to start with the
+variable absent, blank, or `0.0.0.0/0`.
+
+### To complete (needs a heavy slot with ≥ ~1,600 MB API / ≥ 2,600 MB web sustained free)
+
+Build api, authn, finance, web (one at a time); then per image: tag + digest, `image-smoke.ps1`,
+`sbom.ps1 -Image`, Trivy image vuln + secret scan, `trivy-diff.cjs` against
+`20261204-image-scan\trivy-<svc>-v2.json` confirming CVE-2026-90711 and the other five are gone.

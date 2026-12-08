@@ -49,6 +49,14 @@ Full detail: [`IMAGE_REVIEW.md`](IMAGE_REVIEW.md).
 
 **Status (owner, Step 6):** the API smoke (31/0) and the 241-component SBOMs are **PRELIMINARY** evidence; production image acceptance waits for the post-WS-E-merge rebuild of all four images with fresh smoke, Trivy (per-advisory diff, CVE-2026-90711 gone), SBOM and secret scan.
 
+## Evidence — Step 6 §7 post-WS-E rebuild (2026-12-08)
+
+Merged `main` `32616444` as `74ef7bf`. **All four image rebuilds NOT COMPLETED** (memory: 1 refusal exit 76,
+3 stops exit 77; max free 1,852 / 16,077 MB; web not attempted). Lockfile-level Trivy: the 6 preliminary
+fixable findings are absent; 4 pre-existing HIGH remain at lockfile level (`postcss` via `next`;
+`deepmerge-ts`, `effect` via the pruned `prisma` CLI). Images **NOT accepted**. Detail:
+[`IMAGE_REVIEW.md`](IMAGE_REVIEW.md) §Step 6 §7.
+
 ## Evidence (2026-12-04, first pass)
 
 | Check | Result | Label |

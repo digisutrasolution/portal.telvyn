@@ -106,6 +106,14 @@ try {
     Check "$k fail-fast on empty env (exit<>0)" ($f.code -ne 0) "exit=$($f.code) names=$names"
   }
 
+  # F-07 deployment boundary (WS-E resolver, ADR-0031 TRUSTED_PROXY.md): production api must refuse
+  # an absent / blank proxy declaration and a trust-everything CIDR before touching any secret.
+  foreach ($case in @(@{ n = 'absent'; e = @() }, @{ n = 'blank'; e = @('-e', 'TRUSTED_PROXY_CIDRS=') },
+                      @{ n = '0.0.0.0/0'; e = @('-e', 'TRUSTED_PROXY_CIDRS=0.0.0.0/0') })) {
+    $f = Docker-Out (@('run', '--rm', '--network', 'none', '--init') + $hard + @('-e', 'NODE_ENV=production') + $case.e + @($images['api']))
+    Check "api refuses TRUSTED_PROXY_CIDRS $($case.n)" (($f.code -ne 0) -and ($f.out -match 'TRUSTED_PROXY_CIDRS')) "exit=$($f.code)"
+  }
+
   # ---------------- live checks ----------------
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
   foreach ($d in 'pg', 'api', 'authn', 'finance') { New-Item -ItemType Directory -Force -Path (Join-Path $tmp $d) | Out-Null }
@@ -152,7 +160,7 @@ w("finance", "finance_database_url", db); w("finance", "attestation_public_key",
     authn   = @('-e', 'AUTHN_BIND_HOST=0.0.0.0', '-e', 'AUTHN_DATABASE_URL_FILE=/run/secrets/authn_database_url',
                 '-e', 'MFA_ENCRYPTION_KEY_FILE=/run/secrets/mfa_encryption_key', '-e', 'ATTESTATION_SIGNING_KEY_FILE=/run/secrets/attestation_signing_key',
                 '-e', 'ATTESTATION_KEY_ID=smoke-1', '-e', 'API_CALLER_PUBLIC_KEY_FILE=/run/secrets/api_caller_public_key')
-    api     = @('-e', 'API_PORT=3311', '-e', "AUTHN_SERVICE_URL=http://$prefix-authn:3312", '-e', "FINANCE_SERVICE_URL=http://$prefix-finance:3313",
+    api     = @('-e', 'API_PORT=3311', '-e', 'TRUSTED_PROXY_CIDRS=none', '-e', "AUTHN_SERVICE_URL=http://$prefix-authn:3312", '-e', "FINANCE_SERVICE_URL=http://$prefix-finance:3313",
                 '-e', 'DATABASE_URL_FILE=/run/secrets/database_url', '-e', 'REDIS_URL_FILE=/run/secrets/redis_url',
                 '-e', 'JWT_ACCESS_SECRET_FILE=/run/secrets/jwt_access_secret', '-e', 'APP_ENCRYPTION_KEY_FILE=/run/secrets/app_encryption_key',
                 '-e', 'API_CALLER_SIGNING_KEY_FILE=/run/secrets/api_caller_signing_key')
