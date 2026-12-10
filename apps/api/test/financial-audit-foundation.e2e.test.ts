@@ -272,7 +272,7 @@ describe("negative validation and attribution", () => {
       await pgCode(() =>
         prisma.$executeRawUnsafe(
           `INSERT INTO "FinancialAuditEvent" ("operation","decision","actorUserId","actorTenantId","tenantId","reasonCode")
-           VALUES ('Bad Op','ALLOWED',$1::uuid,$2::uuid,$2::uuid,'TEST_PROBE')`,
+           VALUES ('Bad Op','DENIED',$1::uuid,$2::uuid,$2::uuid,'TEST_PROBE')`, // DENIED: an ALLOWED one is FA008 first (13-3F)
           custActor.ctx.userId,
           cust.id,
         ),

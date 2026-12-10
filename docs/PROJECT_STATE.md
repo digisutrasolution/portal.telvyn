@@ -1447,6 +1447,7 @@ no migrations, no tests, no CI, no Dockerfiles, no git repository initialized.
 | 2026-12-03 | **Phase 13-3E — bank reconciliation and financial exception management IMPLEMENTED + VERIFIED** (ADR-0028 Accepted, FUND-RECON-001). Worktree `D:\Claude Dev\portal.telvyn-13-3e`, branch `feat/phase-13-3e-bank-reconciliation` from `34660f1`. Migrations 40–47 (tables, governed PLATFORM keys, definers; set-based import, SoD, readers without JIT, 2,000-row cap, by-id account read). PR #48 CI ids recorded (acceptance §4G). Full E2E 635 (632 / 3 skipped), unit 976, web 284, builds green, scratch 22 replay 47/47. Security review 0 critical / 0 high; medium SoD fixed; RECON-LOCK-001 / RATE / OWNER deferred. Browser OBSERVED; axe NOT RUN. Not deployed. |
 | 2026-12-03 | **Phase 13-3E acceptance closure** (ADR-0028 A11, acceptance §4H). Branch `feat/phase-13-3e-acceptance-closure` from `32094dd`; no migration. E2E C9 (DB-boundary SoD), JIT-scope drift rule with before / after plans, staffing minimum, responsive fixes, browser re-check, PR #49 CI ids (incl. post-merge flake). Full E2E 636 (633 / 3 skipped), unit 976, web 284. Evidence synthetic; not deployed. |
 | 2026-12-04 | **Launch C0 — test environments and launch control.** PR #50 release verified (`main` `f32a378`; post-merge CI 144966532458 + audit 144966531931 green). Branch `chore/launch-c0-test-environments`: guard protects 5434/6381, retires `local-isolated`, adds `ws-a`/`ws-e` profiles + Compose files + `ws-env.ps1`; `heavy-job.ps1`, `queue.ps1`, `lease.ps1`, `migration.ps1`; `.gitattributes` LF for migrations. EXECUTED: guard unit 78/78, static safety 106/106, API typecheck + lint; tooling self-test 33/33; live guard negatives 16/16 + Gate B MISSING_DB_MARKER on unmarked ws-a; ws-e bootstrapped from empty (47 migrations, checksums 47/47 vs LF blobs, drift 18/18 sections, privilege 5/5), focused E2E 20/20. `telvyn_ws_a` was migrated from a CRLF checkout before the fix (drift R15 fails there) — rebuild needs owner authorization. Full regression NOT RUN (free memory below the 2,500 MB floor). Not deployed. |
+| 2026-12-08 | **WS-A 13-3F financial hardening IMPLEMENTED + VERIFIED** (launch Wave 1). Worktree `D:\Claude Dev\portal.telvyn-ws-a`, branch `feat/ws-a-13-3f-financial-hardening` from `6e6a12e`, `main` `3261644` merged in. Migrations 48–53 (`20261210000000`…`000500`): RECON-OWNER-001, receiving-account search, RR-2-AUD-META (FA008 / FA009), RECON-LOCK-001 part 1, EMAIL-VERIFY-001. ADR-0028 A12; ADR-0029 Proposed. EXECUTED: API unit 1,080, web 284, drift 21/21, privilege 6 OK, checksums 53/53, full guarded E2E 669 / 0 failed / 3 skipped. New residuals RR-2-AUD-TESTOP, EMAIL-VERIFY-002. Not deployed. |
 
 ## Launch Wave 1 — WS-E security baseline (2026-12-04)
 
@@ -1463,3 +1464,27 @@ deployed; no migration (still 47).
 - OPEN: SEC-RLS-001, SEC-DEP-001 (zod 4 / vitest 4 / minimatch 11 majors), F-06 (13 E2E files share the
   ECONNRESET pattern), F-09 (carrier health-check under a read permission), per-environment
   `TRUSTED_PROXY_CIDRS` (WS-F).
+
+## Launch Wave 1 — WS-A 13-3F financial hardening (2026-12-08)
+
+Branch `feat/ws-a-13-3f-financial-hardening` (worktree `portal.telvyn-ws-a`, base `main` `6e6a12e`, `main`
+`3261644` merged in); not merged, not deployed. Migrations 47 → 53 (`20261210000000`…`20261210000500`, additive).
+- CLOSED on this branch (the 13-3E "Open" list above is historical; these entries close when this branch merges):
+  - RECON-OWNER-001 — reconciliation definers owned by NOLOGIN `telvyn_recon_fn`;
+  - RR-2-AUD-META — for provision / transition / mint (FA008 / FA009). Documented, not closable in the
+    database: `correlationId` is free text; the mint row's `accountStatus` is range-checked, not bound;
+  - RECON-LOCK-001 part 1 — import item locks (E2E F4);
+  - EMAIL-VERIFY-001 — verification bound in the database (`telvyn_identity_fn`, EV001–EV003).
+- Added: keyset receiving-account search for the reconciliation selector (WS-D).
+- ADR-0029 (reversal and refund accounting) **Proposed**; owner decisions D1–D12 open; FUND-REV-001 /
+  FUND-REFUND-001 not implemented.
+- Tests (EXECUTED 2026-12-08, profile `ws-a`, after merging `3261644`): API unit 1,080 (76 files); web unit 284;
+  typecheck and lint clean; DB and Redis markers, 53/53 checksums, drift 21/21, privilege 6 OK; full guarded E2E
+  51 files (48 passed / 3 skipped), 672 tests (669 passed / 0 failed / 3 skipped), 372.6 s. Focused E2E
+  (2026-12-07, before the merge): 258/259, the one failure (definer pin) fixed in `dcb3be1`, rerun 28/28.
+- Deploy prerequisite: rerun `scripts/db/trust-roles-bootstrap.sql` on every long-lived database
+  (`telvyn_recon_fn`, `telvyn_identity_fn`) before migrating.
+- OPEN (new): RECON-LOCK-001 part 2 (owner decision, ADR-0028 A12; option (a) shared-mode actor locks
+  recommended), RR-2-AUD-TESTOP (low), EMAIL-VERIFY-002 (low). Unchanged: RECON-RATE-001, GOV-RATE-001 and the
+  rest of the 13-3E open list.
+- NEXT (owner-gated): the owner opens the PR; required CI runs the full guarded E2E.

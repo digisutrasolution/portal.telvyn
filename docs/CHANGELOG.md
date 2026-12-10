@@ -15,6 +15,30 @@ Format: Keep a Changelog; SemVer once releases begin.
   application, schema or contract change.
 
 ### Security
+- 2026-12-08 — **WS-A 13-3F financial hardening (launch Wave 1; branch `feat/ws-a-13-3f-financial-hardening`;
+  not deployed).** Six additive migrations `20261210000000`…`20261210000500` (47 → 53); no existing migration
+  edited.
+  *RECON-OWNER-001:* the 21 reconciliation definers move to a dedicated NOLOGIN owner `telvyn_recon_fn`
+  (created by `trust-roles-bootstrap.sql`), so "reconciliation never writes the ledger" (ADR-0028 R1) is also
+  enforced by privileges; FA006 is split per owner.
+  *Receiving-account search:* `GET /v1/platform/bank-reconciliation/receiving-accounts/search` (PLATFORM,
+  `billing.recon.read`; keyset on id; optional query 1–64 safe characters matched as a plain substring of the
+  label or hint; reader `billing.bank_recon_accounts_search`, the 22nd reconciliation definer).
+  *RR-2-AUD-META:* FA008 limits `telvyn_finance` ALLOWED audit rows to provision / transition / mint (plus the
+  reserved `test_only.` namespace, residual RR-2-AUD-TESTOP); FA009 (deferred, owner `telvyn_ledger_fn`) binds
+  the content of those rows to the same-transaction change.
+  *RECON-LOCK-001 part 1:* `bank_recon_import` takes the `bank:<id>` item lock of every stored bank transaction
+  it opens an identity conflict on (E2E F4); part 2 is an owner decision (ADR-0028 A12).
+  *EMAIL-VERIFY-001:* an email change clears `emailVerifiedAt` and marks the user's open VERIFY_EMAIL tokens
+  used, for every writer; only `billing.email_verification_confirm` (owner NOLOGIN `telvyn_identity_fn`)
+  records a verification (EV001 / EV002 / EV003); `telvyn_app` loses UPDATE on the column. Residual
+  EMAIL-VERIFY-002.
+  *Design:* ADR-0029 reversal and refund accounting **Proposed** (owner decisions D1–D12 open); no reversal or
+  refund posting. *Deploy prerequisite:* rerun `trust-roles-bootstrap.sql` on every long-lived database before
+  migrating (`DEVOPS.md`).
+  *Evidence (EXECUTED 2026-12-08, profile `ws-a`, after merging `main` `3261644`):* API unit 1,080 passed, web
+  unit 284 passed, typecheck and lint clean; 53/53 migration checksums, drift 21/21, privilege 6 OK; full guarded
+  E2E 669 passed / 0 failed / 3 skipped (672).
 - 2026-12-04 — **WS-E security baseline (launch Wave 1; branch `feat/ws-e-security-baseline`; not deployed).**
   No migration, schema or OpenAPI change. *Dependencies (F-03/F-05):* in-range lockfile remediation — `next`
   15.5.29, `sharp` 0.35.6, `@nestjs/*` 11.2.12 (`multer` 2.5.0), and under Nest's pinned `express` 5.2.1:
