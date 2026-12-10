@@ -128,7 +128,9 @@ BEGIN
       EXECUTE 'REVOKE ALL ON public."User" FROM telvyn_app';
       EXECUTE 'GRANT INSERT, DELETE ON public."User" TO telvyn_app';
       -- 20261201090300: UPDATE per column - never the MFA columns or the key (no AZ010 equality oracle).
-      EXECUTE 'GRANT UPDATE ("tenantId", "email", "passwordHash", "fullName", "status", "emailVerifiedAt", '
+      -- 20261210000500 (EMAIL-VERIFY-001): never "emailVerifiedAt" either - only the definer
+      -- billing.email_verification_confirm (owner telvyn_identity_fn) records a verification.
+      EXECUTE 'GRANT UPDATE ("tenantId", "email", "passwordHash", "fullName", "status", '
               '"failedLogins", "lockedUntil", "createdAt", "updatedAt", "deletedAt") ON public."User" TO telvyn_app';
       EXECUTE 'GRANT SELECT ("id", "tenantId", "email", "passwordHash", "fullName", "status", "emailVerifiedAt", "mfaEnabled", '
               '"failedLogins", "lockedUntil", "createdAt", "updatedAt", "deletedAt") ON public."User" TO telvyn_app';
