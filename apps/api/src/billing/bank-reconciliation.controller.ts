@@ -30,6 +30,7 @@ import {
   ProposeResolutionDto,
   RECON_READ_PERMISSION,
   ReconHistoryQuery,
+  SearchReceivingAccountsQuery,
   type ImportStatementInput,
   type ListBankTransactionsInput,
   type ListExceptionsInput,
@@ -37,6 +38,7 @@ import {
   type ListMatchesInput,
   type ListReconFundingsInput,
   type ReconHistoryInput,
+  type SearchReceivingAccountsInput,
 } from "./bank-reconciliation.contract";
 
 /**
@@ -74,6 +76,18 @@ export class BankReconciliationController {
   @RequirePermissions(RECON_READ_PERMISSION)
   accounts(@CurrentTenant() ctx: TenantContext, @Req() req: Request) {
     return this.reads.accounts({ ctx, req: requestContext(req) });
+  }
+
+  /** Keyset search (13-3F, WS-D selector). Declared before `receiving-accounts/:id`. */
+  @Get("receiving-accounts/search")
+  @UseGuards(PlatformGuard, PermissionGuard)
+  @RequirePermissions(RECON_READ_PERMISSION)
+  searchAccounts(
+    @CurrentTenant() ctx: TenantContext,
+    @Query(new ZodPipe(SearchReceivingAccountsQuery)) q: SearchReceivingAccountsInput,
+    @Req() req: Request,
+  ) {
+    return this.reads.searchAccounts({ ctx, req: requestContext(req) }, q);
   }
 
   @Get("receiving-accounts/:id")

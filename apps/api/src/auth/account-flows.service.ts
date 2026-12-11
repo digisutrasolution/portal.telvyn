@@ -117,16 +117,28 @@ export class AccountFlowsService {
     await this.events.record("auth.email_verification_requested", ctx, userId);
   }
 
+  /**
+   * EMAIL-VERIFY-001 (13-3F): the general runtime cannot write "emailVerifiedAt". The
+   * SECURITY DEFINER billing.email_verification_confirm consumes one open, unexpired
+   * VERIFY_EMAIL token and records the verification atomically (EV002 malformed,
+   * EV003 unknown / used / expired / deleted user).
+   */
   async confirmEmailVerification(rawToken: string, ctx: RequestContext): Promise<void> {
-    const now = new Date();
-    const record = await this.prisma.emailToken.findUnique({ where: { tokenHash: sha256(rawToken) } });
-    if (!record || record.type !== "VERIFY_EMAIL" || record.usedAt || record.expiresAt < now) {
-      throw new BadRequestException("Invalid or expired verification token");
+    let userId: string;
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ user_id: string }>>`
+        SELECT "billing"."email_verification_confirm"(${sha256(rawToken)})::text AS user_id`;
+      userId = rows[0].user_id;
+    } catch (e) {
+      if (isVerificationRefusal(e)) throw new BadRequestException("Invalid or expired verification token");
+      throw e;
     }
-    await this.prisma.$transaction([
-      this.prisma.emailToken.update({ where: { id: record.id }, data: { usedAt: now } }),
-      this.prisma.user.update({ where: { id: record.userId }, data: { emailVerifiedAt: now }, select: USER_ID_ONLY }),
-    ]);
-    await this.events.record("auth.email_verified", ctx, record.userId);
+    await this.events.record("auth.email_verified", ctx, userId);
   }
+}
+
+/** EV002 / EV003 from billing.email_verification_confirm (raw-query SQLSTATE in meta.code). */
+function isVerificationRefusal(e: unknown): boolean {
+  const meta = (e as { meta?: { code?: unknown } }).meta;
+  return meta?.code === "EV002" || meta?.code === "EV003";
 }

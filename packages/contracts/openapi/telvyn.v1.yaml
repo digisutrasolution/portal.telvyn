@@ -2986,6 +2986,33 @@ paths:
         "422": { $ref: "#/components/responses/Problem" }
         "500": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
+  /v1/platform/bank-reconciliation/receiving-accounts/search:
+    get:
+      tags: [billing]
+      summary: Search receiving bank accounts (keyset pages, hints only)
+      description: >-
+        Phase 13-3F (WS-A; ADR-0028 R9 / R15). PLATFORM tenant + governed `billing.recon.read` (wildcard-excluded, MFA), re-verified by the database read function `billing.bank_recon_accounts_search`. Searches every receiving account (the list endpoint is bounded at 200): `q` is a plain case-insensitive substring of the label or of the four-character hint (`%` and `_` are ordinary characters). Newest first; `nextCursor` is the last id of the page. Read-only; every read is audited (the query text is not logged, only its length).
+      operationId: searchBankReceivingAccounts
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 64 }
+          description: "1-64 printable characters, no surrounding spaces, no leading = + - @."
+        - { name: currency, in: query, required: false, schema: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, ACTIVE, REJECTED] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, format: uuid }, description: "nextCursor from a prior page. Confers no authority." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BankReceivingAccountSearchPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
   /v1/platform/bank-reconciliation/receiving-accounts/{id}:
     get:
       tags: [billing]
@@ -5509,6 +5536,24 @@ components:
       required: [items]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/BankReceivingAccount" } }
+    BankReceivingAccountSearchItem:
+      type: object
+      required: [id, status, currency, label, accountHint, ledgerAccountCode, valueDateWindowDays, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, ACTIVE, REJECTED] }
+        currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+        label: { type: string }
+        accountHint: { type: string, description: "Last four characters of the identifier" }
+        ledgerAccountCode: { type: string }
+        valueDateWindowDays: { type: integer }
+        createdAt: { type: string, format: date-time }
+    BankReceivingAccountSearchPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/BankReceivingAccountSearchItem" } }
+        nextCursor: { type: string, format: uuid, nullable: true }
     BankStatementImport:
       type: object
       required: [id, receivingAccountId, accountHint, currency, fileName, contentSha256, rowCount, newCount, duplicateCount, conflictCount, debitCount, coverageFrom, coverageTo, bankReportedOpeningBalance, bankReportedClosingBalance, importedByUserId, createdAt]

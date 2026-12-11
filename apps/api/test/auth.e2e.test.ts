@@ -334,6 +334,9 @@ describe("password reset + email verification", () => {
     await request(http).post("/v1/auth/email-verification/confirm").send({ token }).expect(204);
     const me = await request(http).get("/v1/auth/me").set("Authorization", bearer);
     expect(me.body.emailVerified).toBe(true);
+    // EMAIL-VERIFY-001: the database definer refuses a replay or an unknown token → 400.
+    await request(http).post("/v1/auth/email-verification/confirm").send({ token }).expect(400);
+    await request(http).post("/v1/auth/email-verification/confirm").send({ token: `${token}x` }).expect(400);
   });
 });
 

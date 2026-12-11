@@ -185,7 +185,7 @@ function callProvision(
 ) {
   const label = o.label ?? uniq("direct");
   const fp = provisioningFingerprint({ actorUserId: a.userId, actorTenantId: a.tenantId, targetTenantId: target, currency: "USD", label, isDefault: false });
-  return db.$queryRawUnsafe<Array<{ billing_account_id: string; replayed: boolean }>>(
+  return db.$queryRawUnsafe<Array<{ billing_account_id: string; ledger_account_id: string; account_number: string; label: string; replayed: boolean }>>(
     `SELECT * FROM billing.billing_account_provision($1::uuid,$2::uuid,$3::uuid,$4::uuid,'USD'::"Currency",$5,false,$6,$7,$8)`,
     a.userId,
     a.tenantId,
@@ -205,6 +205,10 @@ async function platformContext(db: Pick<PrismaClient, "$queryRawUnsafe">, userId
 beforeAll(async () => {
   app = await createApp();
   await app.init();
+  // CI-FLAKE (S6-D1 ECONNRESET): listen ONCE on an ephemeral loopback port. This suite fires
+  // concurrent HTTP requests; supertest against a non-listening server opens and closes a
+  // listener per request, which can reset in-flight connections (same fix as S6-D1 / S8).
+  await app.listen(0, "127.0.0.1");
   http = app.getHttpServer();
   tokens = app.get(TokenService);
   await Promise.all([runtime.$connect(), finance.$connect()]);
@@ -539,7 +543,7 @@ describe("atomicity — complete rollback (BA-14)", () => {
     const a = await actor();
     const t = await tenant();
     const other = await tenant();
-    const run = async (rows: Array<{ tenantId: string }>, immediate: boolean) => {
+    const run = async (rows: Array<{ tenantId: string; full?: boolean }>, immediate: false | string) => {
       const g = await grant(a);
       const op = { label: uniq("fa007"), key: key() };
       await bindStepUp(fix, a, PURPOSE, g, { targetTenantId: t.id, currency: "USD", label: op.label, isDefault: false, idempotencyKey: op.key });
@@ -549,9 +553,11 @@ describe("atomicity — complete rollback (BA-14)", () => {
           await platformContext(tx, a.userId);
           const [acc] = await callProvision(tx, a, g, t.id, op);
           for (const r of rows) {
+            // full: the exact content FA009 (13-3F RR-2-AUD-META) binds the row to; otherwise
+            // the pre-13-3F minimal row (no before / after / details), which FA009 refuses.
             await tx.$executeRawUnsafe(
-              `INSERT INTO "FinancialAuditEvent" ("operation","decision","actorUserId","actorTenantId","tenantId","billingAccountId","permission","stepUpGrantId","reasonCode","idempotencyKey")
-               VALUES ('billing_account.provision','ALLOWED',$1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6::uuid,'ACCOUNT_PROVISIONED',$7)`,
+              `INSERT INTO "FinancialAuditEvent" ("operation","decision","actorUserId","actorTenantId","tenantId","billingAccountId","permission","stepUpGrantId","reasonCode","idempotencyKey","after","details")
+               VALUES ('billing_account.provision','ALLOWED',$1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6::uuid,'ACCOUNT_PROVISIONED',$7,$8::jsonb,$9::jsonb)`,
               a.userId,
               a.tenantId,
               r.tenantId,
@@ -559,20 +565,27 @@ describe("atomicity — complete rollback (BA-14)", () => {
               PERM,
               g,
               op.key,
+              r.full
+                ? JSON.stringify({ accountNumber: acc.account_number, currency: "USD", mode: "PREPAID", status: "ACTIVE", isDefault: false,
+                    label: acc.label, ledgerAccountId: acc.ledger_account_id, ledgerTaxonomy: "customer_funds" })
+                : null,
+              r.full ? JSON.stringify({ fingerprintVersion: "v1" }) : null,
             );
           }
           // Prisma's COMMIT error carries no SQLSTATE: make the deferred check fire now.
-          if (immediate) await tx.$executeRawUnsafe(`SET CONSTRAINTS "financial_audit_change_bound" IMMEDIATE`);
+          if (immediate) await tx.$executeRawUnsafe(`SET CONSTRAINTS "${immediate}" IMMEDIATE`);
         }, TX),
       );
     };
-    expect(await run([{ tenantId: t.id }, { tenantId: t.id }], true)).toBe("FA007"); // duplicate
+    expect(await run([{ tenantId: t.id, full: true }, { tenantId: t.id, full: true }], "financial_audit_change_bound")).toBe("FA007"); // duplicate
     // Misattributed tenant: already refused by the composite (billingAccountId, tenantId) FK;
     // FA007's tenant clause is defence in depth behind it.
-    expect(await run([{ tenantId: other.id }], true)).toBe("23503");
+    expect(await run([{ tenantId: other.id, full: true }], "financial_audit_change_bound")).toBe("23503");
+    // FA009 (13-3F): a row that does not describe the account (no after / details) is refused.
+    expect(await run([{ tenantId: t.id }], "financial_audit_content_bound")).toBe("FA009");
     expect(await accountsFor(t.id)).toHaveLength(0);
-    // Positive control: the single true row commits (FA007 and BP010 both satisfied at COMMIT).
-    expect(await run([{ tenantId: t.id }], false)).toBe("NO_ERROR");
+    // Positive control: the single true row commits (FA007, FA009 and BP010 all satisfied at COMMIT).
+    expect(await run([{ tenantId: t.id, full: true }], false)).toBe("NO_ERROR");
     expect(await accountsFor(t.id)).toHaveLength(1);
   });
 });

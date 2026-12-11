@@ -1,0 +1,27 @@
+# Build context ignore file for apps/web/Dockerfile (BuildKit: <Dockerfile>.dockerignore
+# takes precedence over the root .dockerignore). Secrets and env files never enter an image.
+.secrets/
+.env
+.env.*
+**/.env
+**/.env.*
+.git/
+.github/
+.claude/
+**/node_modules/
+**/.next/
+**/.next-build/
+**/dist/
+**/coverage/
+**/*.tsbuildinfo
+docs/
+scripts/
+packages/
+docker-compose*.yml
+# The API source is not needed; only its package.json (pnpm workspace / lockfile importers).
+apps/api/
+!apps/api/package.json
+# Tests are not part of the production bundle.
+apps/web/**/*.test.ts
+apps/web/**/*.test.tsx
+apps/web/vitest.config.ts

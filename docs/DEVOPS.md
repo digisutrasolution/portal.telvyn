@@ -538,3 +538,20 @@ Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod 
   temp directory. At teardown it deletes the manifest and revokes the run's sessions and fixture assignments.
   Nothing is deleted from financial or governance tables.
 - No new service, production environment variable, queue, secret or migration.
+
+## 13-3F WS-A financial hardening — not deployed
+
+- **Bootstrap prerequisite.** `scripts/db/trust-roles-bootstrap.sql` (admin, idempotent; refuses to adopt an
+  elevated or member role) now also creates `telvyn_recon_fn` and `telvyn_identity_fn`. Run it once more on
+  every long-lived database before migrating this release; `ledger-migration-pre.sql` fails closed if either
+  role is missing or elevated. CI already runs it before migrating (`ci.yml`; SOURCE-INSPECTED).
+- **Migration window.** `ledger-migration-pre.sql` grants both roles to `telvyn_migrator` with
+  `INHERIT FALSE, SET TRUE` and asserts the shape; `ledger-migration-post.sql` revokes them and fails closed
+  if a membership remains. Run `ws-env migrate` (or the pre → deploy → post sequence) without truncating its
+  output (for example never pipe it into `Select-Object -First`), so the post step always runs.
+- **Order:** restricted-role bootstrap → `trust-roles-bootstrap.sql` → `ledger-migration-pre.sql` →
+  `prisma migrate deploy` (48–53) → `ledger-migration-post.sql` → grants scripts → drift and privilege checks.
+- No new service, environment variable, queue or secret. Email verification runs on the existing
+  `telvyn_app` pool; the search on the general API.
+- `ci-bootstrap-grants.sql` no longer grants `telvyn_app` UPDATE on `User.emailVerifiedAt`.
+- Rollback: forward migration only (ADR-0028 R16 for reconciliation).
