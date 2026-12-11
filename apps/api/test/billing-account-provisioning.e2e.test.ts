@@ -205,6 +205,10 @@ async function platformContext(db: Pick<PrismaClient, "$queryRawUnsafe">, userId
 beforeAll(async () => {
   app = await createApp();
   await app.init();
+  // CI-FLAKE (S6-D1 ECONNRESET): listen ONCE on an ephemeral loopback port. This suite fires
+  // concurrent HTTP requests; supertest against a non-listening server opens and closes a
+  // listener per request, which can reset in-flight connections (same fix as S6-D1 / S8).
+  await app.listen(0, "127.0.0.1");
   http = app.getHttpServer();
   tokens = app.get(TokenService);
   await Promise.all([runtime.$connect(), finance.$connect()]);
