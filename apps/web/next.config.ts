@@ -17,7 +17,15 @@ const nextConfig: NextConfig = {
   // disabled outright (removes that request surface; no rendering change).
   images: { unoptimized: true },
   ...(standalone
-    ? { output: "standalone" as const, outputFileTracingRoot: path.resolve(process.cwd(), "../..") }
+    ? {
+        output: "standalone" as const,
+        outputFileTracingRoot: path.resolve(process.cwd(), "../.."),
+        // SEC-IMG-POSTCSS-001: next 15.5.x pins postcss 8.4.31 (CVE-2026-45623, CVE-2026-73646 HIGH;
+        // fixed only in postcss >= 8.5.19, shipped by Next 16). PostCSS is a build-time dependency:
+        // next/dist/server, /lib, /shared and /client never load it (source-inspected), so it is kept
+        // out of the runtime trace instead of overriding Next's pinned version.
+        outputFileTracingExcludes: { "*": ["**/node_modules/.pnpm/postcss@*/**", "**/node_modules/postcss/**"] },
+      }
     : {}),
   // Defaults to ".next"; overridable so a build can run beside a live dev
   // server (or in parallel CI) without clobbering the shared output dir.

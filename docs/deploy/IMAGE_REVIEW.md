@@ -210,3 +210,41 @@ Findings from this run (OBSERVED):
   The runner's back-to-back admissions were therefore refused within 2 s; the next signal needs a
   recovery wait between images (wait for free ≥ estimate + floor, bounded), still one admission each.
 - Because `deps` is now cached, the next API attempt starts from `prod-deps` + compile.
+
+## SEC-IMG-POSTCSS-001 — web image `postcss` 8.4.31 (Step 10, 2026-12-11)
+
+**Finding (EXECUTED, CI run 48130561622, image `telvyn-web:ci-aa9f8e7`):** the only two *fixable* HIGH
+findings across the four images are both in `postcss` 8.4.31 at
+`app/node_modules/.pnpm/postcss@8.4.31/node_modules/postcss`:
+
+| Advisory | Severity (CVSS 3) | Fixed in | Class |
+|---|---|---|---|
+| CVE-2026-45623 / GHSA-6g55-p6wh-862q | HIGH (GHSA 7.5, NVD 9.1) | 8.5.12 | `sourceMappingURL` path traversal → file read / existence oracle (CWE-22, CWE-200) |
+| CVE-2026-73646 / GHSA-r28c-9q8g-f849 | HIGH (7.5) | 8.5.18 | `.map` path traversal → `sourcesContent` disclosure (CWE-22) |
+| CVE-2026-69153 / GHSA-fxqj-rqcc-2cmp | MEDIUM (5.3) | 8.5.19 | same class, `from` unset |
+| CVE-2026-41305 / GHSA-qx2v-qp2m-jg93 | MEDIUM (6.1) | 8.5.10 | `</style>` not escaped on re-stringify (XSS) |
+
+- **Dependency path (lockfile, SOURCE-INSPECTED):** `@telvyn/web` → `next@15.5.29` → `postcss: 8.4.31`
+  (exact pin). Tailwind's `@tailwindcss/postcss@4.3.3` uses `postcss@8.5.26` (already fixed) and is not in
+  the image.
+- **Upstream (registry, EXECUTED 2026-12-11):** `next@15.5.29` is the latest 15.x (`backport` tag) and still
+  pins 8.4.31; every Next 16 release checked (16.4.6, 16.5.0, 16.5.1) pins `postcss@8.5.23`, which fixes all
+  four. **No compatible Next 15 fix exists.**
+- **Runtime reachability (SOURCE-INSPECTED, `next@15.5.29`):** every `postcss` import in `next` is under
+  `dist/build/**` (webpack CSS pipeline, font loader, css minimizer) or build-only compiled plugins.
+  `dist/server`, `dist/lib`, `dist/shared` and `dist/client` reference `postcss` only in a `.d.ts` and in
+  `server-external-packages.json`, never as a load. The AMP optimizer (`dist/server/optimize-amp.js`) is the
+  one runtime path into `@ampproject/toolbox-optimizer`; the console has no AMP pages (App Router). All four
+  advisories need **attacker-controlled CSS** passed to `postcss.process()`. The console's CSS is compiled at
+  build time from repository sources only. **Not reachable at run time (INFERRED from source).**
+- **Remediation applied (supported config, no override, no major upgrade):** `apps/web/next.config.ts` adds
+  `outputFileTracingExcludes` for `postcss` to the standalone build only. The package is no longer copied into
+  the runtime image; the build stage still uses Next's pinned version. **Acceptance requires the fresh CI image
+  scan (0 fixable HIGH on `telvyn-web`) and a passing web smoke test.** Until those are recorded this is NOT
+  verified.
+- **Not applied:** a pnpm `overrides` of Next's exact pin (unsupported by Next) and Next 16 (major upgrade).
+  A Next 16 upgrade is the durable fix and is proposed to the owner as a separate, bounded slice.
+- **Internal engineering vs production release acceptance:** engineering acceptance = fresh scan + smoke on
+  the integrated branch. Production release acceptance stays an owner decision on the full image set, which
+  also includes the non-fixable Debian 12 OS findings (e.g. `zlib1g` CVE-2023-45853: minizip, not used by the
+  runtime; util-linux, ncurses, systemd, perl, gzip, acl HIGH with no Debian fix).

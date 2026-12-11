@@ -6,6 +6,11 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Security
+- 2026-12-11 — **SEC-IMG-POSTCSS-001: `postcss` kept out of the web runtime image (PR #56; not deployed).**
+  `next@15.5.29` (latest 15.x) pins `postcss@8.4.31` (CVE-2026-45623 and CVE-2026-73646 HIGH; fixed only in
+  Next 16's `postcss@8.5.23`). PostCSS is build-time only in `next` (source-inspected). The standalone build now
+  excludes it from the output trace (`outputFileTracingExcludes`). There is no version override and no
+  framework upgrade. Detail and acceptance criteria: `docs/deploy/IMAGE_REVIEW.md` §SEC-IMG-POSTCSS-001.
 - 2026-12-04 — **WS-E security baseline (launch Wave 1; branch `feat/ws-e-security-baseline`; not deployed).**
   No migration, schema or OpenAPI change. *Dependencies (F-03/F-05):* in-range lockfile remediation — `next`
   15.5.29, `sharp` 0.35.6, `@nestjs/*` 11.2.12 (`multer` 2.5.0), and under Nest's pinned `express` 5.2.1:
