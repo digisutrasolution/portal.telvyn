@@ -16,6 +16,7 @@ import { EngineDetailView } from "./engine-detail-view";
 const noPermsLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "PLATFORM",
   roles: [],
   permissions: [],

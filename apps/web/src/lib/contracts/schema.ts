@@ -3145,6 +3145,8 @@ export interface components {
             userId: string;
             /** Format: uuid */
             tenantId: string;
+            /** @description Display name of the session's active tenant (server-derived from the session's tenant, never from the request). Shown by the shell's tenant indicator (SHELL-TENANT-001). */
+            tenantName: string;
             /** @enum {string} */
             tenantType: "PLATFORM" | "RESELLER" | "CUSTOMER";
             roles: {

@@ -4261,10 +4261,15 @@ components:
         emailVerified: { type: boolean }
     MeContext:
       type: object
-      required: [userId, tenantId, tenantType, roles, permissions]
+      required: [userId, tenantId, tenantName, tenantType, roles, permissions]
       properties:
         userId: { type: string, format: uuid }
         tenantId: { type: string, format: uuid }
+        tenantName:
+          type: string
+          description: >-
+            Display name of the session's active tenant (server-derived from the session's tenant,
+            never from the request). Shown by the shell's tenant indicator (SHELL-TENANT-001).
         tenantType: { type: string, enum: [PLATFORM, RESELLER, CUSTOMER] }
         roles:
           type: array

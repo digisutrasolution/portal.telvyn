@@ -18,6 +18,7 @@ import {
   SessionProvider,
   UnauthenticatedError,
   defaultSessionLoader,
+  REFRESH_LOCK_NAME,
   useSession,
   type SessionLoader,
 } from "./session-context";
@@ -26,6 +27,7 @@ function ctx(overrides: Partial<MeContext> = {}): MeContext {
   return {
     userId: "11111111-1111-1111-1111-111111111111",
     tenantId: "22222222-2222-2222-2222-222222222222",
+    tenantName: "Test tenant",
     tenantType: "CUSTOMER",
     roles: [{ id: "33333333-3333-3333-3333-333333333333", key: "operator", name: "Operator", isSystem: true }],
     permissions: ["telecom.read", "did.read"],
@@ -176,7 +178,8 @@ describe("defaultSessionLoader", () => {
 
     const result = await defaultSessionLoader(signal);
 
-    expect(refresh).toHaveBeenCalledWith(signal);
+    // The exchange is not bound to the caller's signal (see refreshOnce).
+    expect(refresh).toHaveBeenCalledWith();
     expect(setAccessToken).toHaveBeenCalledWith("new-tok");
     expect(api.get).toHaveBeenCalledWith("/v1/me/context", { signal });
     expect(result).toEqual(ctx());
@@ -210,6 +213,73 @@ describe("defaultSessionLoader", () => {
     await expect(defaultSessionLoader(new AbortController().signal)).rejects.toBeInstanceOf(
       UnauthenticatedError,
     );
+  });
+
+  it("shares one in-flight refresh between concurrent bootstraps (no token reuse on StrictMode double mount)", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(null);
+    let release!: (v: { accessToken: string; expiresIn: number }) => void;
+    vi.mocked(refresh).mockReturnValue(new Promise((r) => (release = r)));
+    vi.mocked(api.get).mockResolvedValue(ctx());
+
+    const a = defaultSessionLoader(new AbortController().signal);
+    const b = defaultSessionLoader(new AbortController().signal);
+    release({ accessToken: "tok", expiresIn: 900 });
+
+    await expect(a).resolves.toEqual(ctx());
+    await expect(b).resolves.toEqual(ctx());
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(setAccessToken).toHaveBeenCalledTimes(1);
+    expect(setAccessToken).toHaveBeenCalledWith("tok");
+  });
+
+  it("an aborted caller stops waiting but the exchange still completes and stores the token", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(null);
+    let release!: (v: { accessToken: string; expiresIn: number }) => void;
+    vi.mocked(refresh).mockReturnValue(new Promise((r) => (release = r)));
+    vi.mocked(api.get).mockResolvedValue(ctx());
+    const ac = new AbortController();
+
+    const pending = defaultSessionLoader(ac.signal);
+    ac.abort(new DOMException("Aborted", "AbortError"));
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+
+    release({ accessToken: "late", expiresIn: 900 });
+    await vi.waitFor(() => expect(setAccessToken).toHaveBeenCalledWith("late"));
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
+  it("starts a fresh exchange after the previous one settled", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(null);
+    vi.mocked(refresh).mockResolvedValue({ accessToken: "t", expiresIn: 900 });
+    vi.mocked(api.get).mockResolvedValue(ctx());
+
+    await defaultSessionLoader(new AbortController().signal);
+    await defaultSessionLoader(new AbortController().signal);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs the exchange under the cross-tab Web Lock when available (two tabs never present one token)", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(null);
+    vi.mocked(api.get).mockResolvedValue(ctx());
+    const order: string[] = [];
+    vi.mocked(refresh).mockImplementation(async () => {
+      order.push("refresh");
+      return { accessToken: "locked", expiresIn: 900 };
+    });
+    const request = vi.fn(async (name: string, options: LockOptions, cb: () => Promise<unknown>) => {
+      order.push(`lock:${name}:${options.mode}`);
+      const r = await cb();
+      order.push("unlock");
+      return r;
+    });
+    Object.defineProperty(navigator, "locks", { configurable: true, value: { request } });
+    try {
+      await defaultSessionLoader(new AbortController().signal);
+    } finally {
+      delete (navigator as { locks?: unknown }).locks;
+    }
+    expect(order).toEqual([`lock:${REFRESH_LOCK_NAME}:exclusive`, "refresh", "unlock"]);
+    expect(setAccessToken).toHaveBeenCalledWith("locked");
   });
 
   it("re-throws a 5xx from refresh unchanged (real server error, not a sign-in signal)", async () => {

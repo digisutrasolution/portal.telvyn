@@ -5,7 +5,17 @@ import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-const DropdownMenu = DropdownMenuPrimitive.Root;
+/**
+ * Menus are NON-MODAL by default. A modal Radix menu sets `aria-hidden` on the rest of the
+ * page while open, which leaves focusable controls (skip link, shell) inside an aria-hidden
+ * subtree (axe `aria-hidden-focus`, found by the browser acceptance lane). Non-modal menus
+ * keep their keyboard model — focus moves into the menu, arrows move between items, Tab is
+ * held in the menu, Escape closes and returns focus to the trigger — and close on outside
+ * interaction. A caller can still pass `modal` explicitly.
+ */
+function DropdownMenu({ modal = false, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
+  return <DropdownMenuPrimitive.Root modal={modal} {...props} />;
+}
 const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
 
 const DropdownMenuContent = React.forwardRef<

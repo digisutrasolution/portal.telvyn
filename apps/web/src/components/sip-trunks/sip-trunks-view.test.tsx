@@ -22,6 +22,7 @@ import { SipTrunksView } from "./sip-trunks-view";
 const allPermsLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "RESELLER",
   roles: [],
   permissions: ["sip_trunk.read", "sip_trunk.create", "sip_trunk.update", "sip_trunk.delete", "carrier.read"],
@@ -182,7 +183,7 @@ describe("SipTrunksView", () => {
 
   it("hides New trunk without sip_trunk.create permission", async () => {
     vi.mocked(listSipTrunks).mockResolvedValue({ items: [], nextCursor: null });
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "RESELLER", roles: [], permissions: ["sip_trunk.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["sip_trunk.read"] }));
     await screen.findByText(/No SIP trunks are configured yet/i);
     expect(screen.queryByRole("button", { name: "New trunk" })).toBeNull();
   });

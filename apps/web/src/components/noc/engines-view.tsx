@@ -60,7 +60,7 @@ export function EnginesView() {
           <p className="text-[13px] text-ink-2">No engines are configured yet.</p>
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+        <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
           <table className="w-full text-left text-[13px]">
             <thead>
               <tr className="border-b border-line text-[11px] uppercase tracking-wide text-muted">

@@ -21,6 +21,7 @@ import { CarriersView } from "./carriers-view";
 const allPermsLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "RESELLER",
   roles: [],
   permissions: ["carrier.read", "carrier.create", "carrier.update", "carrier.delete"],
@@ -30,6 +31,7 @@ const allPermsLoader: SessionLoader = async () => ({
 const healthLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "RESELLER",
   roles: [],
   permissions: ["carrier.read", "telecom.health.read"],
@@ -171,7 +173,7 @@ describe("CarriersView", () => {
 
   it("hides New carrier without carrier.create permission", async () => {
     vi.mocked(listCarriers).mockResolvedValue({ items: [], nextCursor: null });
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "RESELLER", roles: [], permissions: ["carrier.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["carrier.read"] }));
     await screen.findByText(/No carriers are configured yet/i);
     expect(screen.queryByRole("button", { name: "New carrier" })).toBeNull();
   });
