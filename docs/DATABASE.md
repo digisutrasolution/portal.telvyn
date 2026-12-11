@@ -978,3 +978,45 @@ window is open (`telvyn_fin_gov` and `telvyn_ledger_fn` SET), the 13-3C / 13-3D 
   empty to 45 migrations with seed: drift 18 / 18 `_OK`, privilege 5 / 5 `_OK`; the checksums of all 45
   migrations match `verify-clean` (0 mismatch, 0 database-only). Migrations 43–45 were each dry-run in a
   rolled-back transaction on scratch 20 before being applied to `verify-clean`.
+
+## 13-3F WS-A financial hardening — migrations 48–53 (2026-12-08; not deployed)
+
+- **New NOLOGIN owners** (created by `scripts/db/trust-roles-bootstrap.sql`, never by a migration; unelevated,
+  NOINHERIT, no membership; `telvyn_migrator` gets `SET TRUE, INHERIT FALSE` only inside the
+  `ledger-migration-pre/post.sql` window): `telvyn_recon_fn` (reconciliation definers) and
+  `telvyn_identity_fn` (email-verification definers).
+- **48 `20261210000000_recon_owner_role`:** the 21 reconciliation definers are dropped as `telvyn_ledger_fn`
+  and re-created byte-for-byte as `telvyn_recon_fn` (md5 of each body asserted); `telvyn_recon_fn` gets
+  INSERT / UPDATE on the five reconciliation tables, INSERT on `FinancialAuditEvent`, column SELECT elsewhere;
+  `telvyn_ledger_fn` loses every privilege on the reconciliation tables; FA006 split per owner.
+- **49 `20261210000100_bank_recon_account_search`:** reader `billing.bank_recon_accounts_search(actor,
+  tenant, query, currency, status, cursor, limit)`: `financial_read_authorize` (limit 1–101), optional query
+  1–64 safe characters matched with `strpos` on label or hint, currency / status filters (RD002 otherwise),
+  keyset `id < cursor ORDER BY id DESC`; STABLE, `jit = off`, owner `telvyn_recon_fn`, EXECUTE `telvyn_app`
+  only.
+- **50 `20261210000200_financial_audit_content_binding`:** FA008 operation allow-list for `telvyn_finance`
+  ALLOWED rows; FA009 deferred constraint trigger `billing.financial_audit_content_bound` (SECURITY DEFINER,
+  owner `telvyn_ledger_fn`) binding ALLOWED provision / transition / mint rows to their change.
+- **51 `20261210000300_financial_audit_allowlist_scope`:** the allow-list becomes
+  `billing.financial_audit_operation_allowlist()` firing after the writer guard and FA006, adds the reserved
+  `test_only.` namespace (RR-2-AUD-TESTOP) and drops its duplicate network-field rule (the existing CHECK
+  keeps refusing `ipAddress` / `userAgent` with 23514).
+- **52 `20261210000400_bank_recon_import_item_locks`:** `bank_recon_import` re-created (as `telvyn_recon_fn`)
+  to take `bank:<id>` item locks for its identity conflicts through `billing.bank_recon_lock`.
+- **53 `20261210000500_email_verification_binding`:** invoker trigger `user_email_verification_guard`
+  (BEFORE INSERT OR UPDATE on `User`, owner `telvyn_migrator`: an email change clears `emailVerifiedAt`;
+  EV001 for any other writer of a non-NULL value); definer trigger `user_email_change_tokens` (AFTER UPDATE
+  OF `email`: open VERIFY_EMAIL tokens marked used); definer `billing.email_verification_confirm(text) →
+  uuid` (EXECUTE `telvyn_app` only; EV002 / EV003). `telvyn_identity_fn` holds only SELECT on `User` (`id`,
+  `deletedAt`, `emailVerifiedAt`), UPDATE (`emailVerifiedAt`, `updatedAt`), and the `EmailToken` verification
+  columns (UPDATE `usedAt` only). `telvyn_app` loses UPDATE on `User.emailVerifiedAt` (also removed from
+  `ci-bootstrap-grants.sql`).
+- **Temporary capabilities:** migrations that create definers grant `CREATE ON SCHEMA billing` to the owner,
+  `SET LOCAL ROLE` to it, then revoke and assert inside the same migration.
+- **Error codes:** FA008, FA009, EV001, EV002, EV003 (new); RD001 / RD002 reused by the search.
+- **Drift / privilege:** `RECON_OWNER_DRIFT_OK`, `AUDIT_CONTENT_DRIFT_OK`, `EMAIL_VERIFY_DRIFT_OK` (21 blocks in
+  all) and the TB-R2 allow-list line for `billing.email_verification_confirm(text)`; `PRIV_CHECK_EMAIL_VERIFY_OK`,
+  the search refusal and the `SET ROLE telvyn_recon_fn` denial in the privilege check.
+- **Rollback:** forward migration only; no existing migration or checksum edited.
+- **Evidence (EXECUTED 2026-12-08, `ws-a`):** 53/53 checksums equal the LF blobs, 0 rolled back; drift 21/21;
+  privilege 6 OK; `20261210000500` applied first time through `ws-env migrate`.

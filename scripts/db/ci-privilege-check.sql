@@ -98,6 +98,7 @@ DECLARE
     --  exercised here; telvyn_app's NOCREATEDB is asserted via pg_roles above.)
     'SET ROLE telvyn_migrator',
     'SET ROLE telvyn_ledger_fn',
+    'SET ROLE telvyn_recon_fn',
     'SET ROLE telvyn'
   ];
 BEGIN
@@ -735,7 +736,9 @@ DECLARE
     'SELECT billing.bank_recon_actor_hold(uuidv7(),uuidv7(),''billing.recon.read'',''ACTOR'')',
     'SELECT billing.bank_recon_classify(uuidv7(),uuidv7())',
     'SELECT billing.bank_recon_verified_posting(uuidv7())',
-    'SELECT billing.bank_recon_audit(''bank_recon.x'',NULL,''X_X'',uuidv7(),uuidv7(),NULL,uuidv7(),NULL,''OPEN'',NULL,NULL)'
+    'SELECT billing.bank_recon_audit(''bank_recon.x'',NULL,''X_X'',uuidv7(),uuidv7(),NULL,uuidv7(),NULL,''OPEN'',NULL,NULL)',
+    -- 13-3F RECON-OWNER-001: the reconciliation definer owner cannot be assumed.
+    'SET ROLE telvyn_recon_fn'
   ];
 BEGIN
   IF to_regclass('public."BankTransaction"') IS NULL OR to_regclass('public."ReconciliationMatch"') IS NULL THEN
@@ -757,9 +760,64 @@ BEGIN
     RAISE EXCEPTION 'PRIV_FAIL: bank_recon_summary_read answered an unauthorized actor';
   EXCEPTION WHEN SQLSTATE 'RD001' THEN NULL;
   END;
+  -- 13-3F: the keyset account search likewise (RD001).
+  BEGIN
+    PERFORM * FROM billing.bank_recon_accounts_search(uuidv7(), uuidv7(), NULL, NULL, NULL, NULL, 26);
+    RAISE EXCEPTION 'PRIV_FAIL: bank_recon_accounts_search answered an unauthorized actor';
+  EXCEPTION WHEN SQLSTATE 'RD001' THEN NULL;
+  END;
 END
 $$;
 
 \echo 'PRIV_CHECK_BANK_RECON_OK: runtime role denied the reconciliation tables, writers and helpers; reads refuse unauthorized actors.'
+
+-- =============================================================================
+-- Phase 13-3F (EMAIL-VERIFY-001, migration 20261210000500): the general runtime role
+-- cannot record an email verification. It holds no UPDATE on "User"."emailVerifiedAt"
+-- (42501), cannot insert an already-verified user (EV001), cannot assume the definer
+-- owner, and the confirmation definer refuses a malformed or unknown token.
+-- =============================================================================
+DO $$
+DECLARE
+  stmt text;
+  denied text[] := ARRAY[
+    'UPDATE "User" SET "emailVerifiedAt" = now() WHERE false',
+    'SELECT billing.user_email_change_tokens()',
+    'SET ROLE telvyn_identity_fn'
+  ];
+BEGIN
+  IF to_regprocedure('billing.email_verification_confirm(text)') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: 13-3F email verification definer missing (migration 20261210000500 not applied)';
+  END IF;
+  FOREACH stmt IN ARRAY denied LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on the email-verification surface: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: email-verification op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+  BEGIN
+    INSERT INTO "User" ("email", "passwordHash", "emailVerifiedAt", "updatedAt")
+    VALUES ('priv-check-' || uuidv7()::text || '@priv-check.invalid', 'x', now(), now());
+    RAISE EXCEPTION 'PRIV_FAIL: runtime role inserted an already-verified user';
+  EXCEPTION WHEN SQLSTATE 'EV001' THEN NULL;
+  END;
+  BEGIN
+    PERFORM billing.email_verification_confirm('not-a-token');
+    RAISE EXCEPTION 'PRIV_FAIL: email_verification_confirm accepted a malformed token';
+  EXCEPTION WHEN SQLSTATE 'EV002' THEN NULL;
+  END;
+  BEGIN
+    PERFORM billing.email_verification_confirm(repeat('0', 64));
+    RAISE EXCEPTION 'PRIV_FAIL: email_verification_confirm accepted an unknown token';
+  EXCEPTION WHEN SQLSTATE 'EV003' THEN NULL;
+  END;
+END
+$$;
+
+\echo 'PRIV_CHECK_EMAIL_VERIFY_OK: runtime role cannot record an email verification; the confirmation definer refuses malformed and unknown tokens.'
 
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'
