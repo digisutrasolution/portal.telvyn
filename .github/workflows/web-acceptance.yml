@@ -242,14 +242,16 @@ jobs:
           mkdir -p "$ACCEPTANCE_OUT"
           pnpm --filter @telvyn/api exec vitest run --config vitest.web-acceptance.config.ts
 
-      - name: Axe summary (report-only)
+      - name: Axe gate (critical/serious block; moderate/minor reported)
         if: always()
-        # Report-only this cycle (axe does not fail the job), but the counts are always
-        # stated explicitly; "NOT RUN" when the a11y spec produced no summary.
+        # Owner policy (Step 10, 2026-12-11): any critical or serious axe violation fails the job, and
+        # a missing summary (a11y spec not reached) also fails - NOT RUN is never a pass. Moderate and
+        # minor findings are reported in the job summary and artifact but do not block. No axe rule is
+        # disabled or excluded to pass this gate.
         run: |
           f="$ACCEPTANCE_OUT/axe/summary.json"
           {
-            echo "### axe (WCAG 2.0/2.1/2.2 A + AA) — report-only"
+            echo "### axe (WCAG 2.0/2.1/2.2 A + AA) — critical/serious blocking"
             if [ -f "$f" ]; then
               echo ""
               echo "| scans | critical | serious | moderate | minor | total findings |"
@@ -268,11 +270,14 @@ jobs:
               echo "**NOT RUN** — no axe/summary.json (the lane did not reach or complete the a11y spec)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ -f "$f" ]; then
-            jq -r '"AXE critical=\(.violationsByImpact.critical // 0) serious=\(.violationsByImpact.serious // 0) scans=\(.scans)"' "$f"
-          else
-            echo "AXE NOT RUN"
+          if [ ! -f "$f" ]; then
+            echo "::error::axe NOT RUN - no axe/summary.json"; exit 1
           fi
+          jq -r '"AXE critical=\(.violationsByImpact.critical // 0) serious=\(.violationsByImpact.serious // 0) moderate=\(.violationsByImpact.moderate // 0) minor=\(.violationsByImpact.minor // 0) scans=\(.scans)"' "$f"
+          scans=$(jq -r '.scans // 0' "$f")
+          blocking=$(jq -r '(.violationsByImpact.critical // 0) + (.violationsByImpact.serious // 0)' "$f")
+          if [ "$scans" -lt 1 ]; then echo "::error::axe ran zero scans"; exit 1; fi
+          if [ "$blocking" -gt 0 ]; then echo "::error::axe found $blocking critical/serious violation(s); see axe/summary.json"; exit 1; fi
 
       - name: Upload Playwright results + axe report
         if: always()

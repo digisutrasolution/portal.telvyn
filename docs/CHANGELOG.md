@@ -5,6 +5,12 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Changed
+- 2026-12-11 — **Web acceptance lane: axe critical/serious violations now block (owner policy, Step 10;
+  PR #58; CI only, not deployed).** `web-acceptance.yml` fails the job on any critical or serious axe
+  violation, on a missing `axe/summary.json`, or on zero scans. Moderate and minor findings stay
+  report-only (job summary + artifact). No axe rule is disabled or excluded.
+
 ### Fixed
 - 2026-12-08 — **WS-D session, shell and accessibility corrections (launch; branch
   `fix/ws-d-session-restore-shell`, PR #58; not deployed).** No migration and no schema change.

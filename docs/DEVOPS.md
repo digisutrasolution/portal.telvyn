@@ -512,8 +512,8 @@ Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod 
 ## Browser acceptance + axe lane (WS-D, WEB-E2E-001) — test tooling only; not deployed
 
 - **CI:** `.github/workflows/web-acceptance.yml`, triggered by `pull_request` and `workflow_dispatch`.
-  - It is separate from `ci.yml` (unchanged) and is **not a required check**. Making it required is an
-    owner decision after its first green run.
+  - It is separate from `ci.yml` (unchanged). The owner approved it (Step 10, 2026-12-11) as a release check
+    to be made required; the ruleset change itself still needs separate owner authorization.
   - Setup: ephemeral PG18 (55432) and Redis (56379) services, with the same restricted-role bootstrap,
     ledger grants, drift and privilege checks and `ci-ephemeral` markers as `ci.yml`. It then builds the web
     to `.next-acceptance` with the API at `127.0.0.1:3411`, and installs Playwright Chromium with OS deps.
@@ -521,8 +521,10 @@ Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod 
   - Hardening: actions pinned to commit SHAs, `persist-credentials: false`, `permissions: contents: read`, no
     repository secrets.
   - Runtime: **Node 22** in this job only (`@axe-core/playwright` 4.14 requires >= 22.12); `ci.yml` stays on 20.
-  - Output: **axe is report-only**. The job summary states the scan count and the critical / serious /
-    moderate / minor counts, or NOT RUN. The artifact `web-acceptance-<run>-<attempt>` holds the per-spec
+  - Output: **axe critical and serious violations fail the job** (owner policy, Step 10, 2026-12-11), as
+    does a missing `axe/summary.json` or zero scans. Moderate and minor findings are reported but do not
+    block. No axe rule is disabled or excluded to pass. The job summary states the scan count and the
+    critical / serious / moderate / minor counts. The artifact `web-acceptance-<run>-<attempt>` holds the per-spec
     Playwright JSON results, `axe/summary.json` and layout screenshots (synthetic data only). Playwright's
     per-test output directory is not uploaded.
 - **Locally:** run `scripts/test/web-acceptance-local.ps1 -Profile <profile> -OutDir <outside the repo>` as a
