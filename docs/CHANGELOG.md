@@ -15,6 +15,11 @@ Format: Keep a Changelog; SemVer once releases begin.
   application, schema or contract change.
 
 ### Security
+- 2026-12-11 — **SEC-IMG-POSTCSS-001: `postcss` kept out of the web runtime image (PR #56; not deployed).**
+  `next@15.5.29` (latest 15.x) pins `postcss@8.4.31` (CVE-2026-45623 and CVE-2026-73646 HIGH; fixed only in
+  Next 16's `postcss@8.5.23`). PostCSS is build-time only in `next` (source-inspected). The standalone build now
+  excludes it from the output trace (`outputFileTracingExcludes`). There is no version override and no
+  framework upgrade. Detail and acceptance criteria: `docs/deploy/IMAGE_REVIEW.md` §SEC-IMG-POSTCSS-001.
 - 2026-12-08 — **WS-A 13-3F financial hardening (launch Wave 1; branch `feat/ws-a-13-3f-financial-hardening`;
   not deployed).** Six additive migrations `20261210000000`…`20261210000500` (47 → 53); no existing migration
   edited.

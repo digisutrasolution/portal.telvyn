@@ -1,6 +1,7 @@
 # DISASTER_RECOVERY.md — Telvyn DID Portal PROMAX
 
 > Status taxonomy: see PROJECT_STATE.md.
+> Detailed design (PROPOSED, WS-F 2026-12-04): `docs/deploy/BACKUP_RECOVERY.md` — ledger-safe recovery, PITR to a side instance, restore drills, RPO/RTO proposal.
 
 ## Current state — EXISTING
 
