@@ -1,0 +1,294 @@
+openapi: 3.1.0
+info:
+  title: Telvyn tariffs, rating policies, call sessions and CDR reads (PROPOSAL — not implemented)
+  version: 0.0.1-proposal
+  description: >
+    PROPOSAL ONLY (ADR-0033, Proposed). Control-plane API additions that ADR-0033 implies, drafted
+    separately from telvyn.v1.yaml (a shared, leased file). Merging into telvyn.v1.yaml happens
+    only after acceptance and under a controller lease. Auth as telvyn.v1.yaml (Bearer access
+    token, deny-by-default RBAC). Tariff/policy authoring is PLATFORM-only with maker-checker
+    publish. Money = integer micros as decimal strings. RatingPolicy carries the rounding and
+    increment parameters as fields whose VALUES are open owner decisions (OD-C02..C04): a policy
+    cannot be published while any of them is null.
+servers:
+  - url: http://localhost:3311
+    description: local development (no implementation exists)
+security:
+  - bearerAuth: []
+tags:
+  - name: tariffs
+  - name: calls
+paths:
+  /v1/tariffs:
+    get:
+      tags: [tariffs]
+      operationId: listTariffs
+      summary: "PLATFORM: list tariffs (permission tariff.read, PlatformGuard)."
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Page of tariffs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Tariff" } }
+                  nextCursor: { type: [string, "null"] }
+    post:
+      tags: [tariffs]
+      operationId: createTariff
+      summary: "PLATFORM: create a tariff shell (tariff.manage). Audited."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, currency]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                currency: { $ref: "#/components/schemas/Currency" }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Tariff" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+  /v1/tariffs/{tariffId}/versions:
+    post:
+      tags: [tariffs]
+      operationId: createTariffVersion
+      summary: "PLATFORM: create a DRAFT version with its rate rows (tariff.manage)."
+      parameters: [{ $ref: "#/components/parameters/TariffId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [effectiveFrom, ratingPolicyId, rates]
+              properties:
+                effectiveFrom: { type: string, format: date-time }
+                ratingPolicyId: { type: string, format: uuid }
+                rates:
+                  type: array
+                  minItems: 1
+                  maxItems: 50000
+                  items: { $ref: "#/components/schemas/TariffRateInput" }
+      responses:
+        "201": { description: Draft created, content: { application/json: { schema: { $ref: "#/components/schemas/TariffVersion" } } } }
+        "400": { $ref: "#/components/responses/Problem" }
+  /v1/tariffs/{tariffId}/versions/{versionId}/publish:
+    post:
+      tags: [tariffs]
+      operationId: publishTariffVersion
+      summary: "PLATFORM maker-checker: approve + publish (tariff.publish; approver != author; step-up MFA)."
+      parameters: [{ $ref: "#/components/parameters/TariffId" }, { $ref: "#/components/parameters/VersionId" }]
+      responses:
+        "200": { description: Published (immutable from now), content: { application/json: { schema: { $ref: "#/components/schemas/TariffVersion" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422":
+          description: Referenced RatingPolicy not PUBLISHED, or effectiveFrom in the past.
+          content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } }
+  /v1/rating-policies:
+    post:
+      tags: [tariffs]
+      operationId: createRatingPolicy
+      summary: "PLATFORM: create a DRAFT rating policy (tariff.manage). Fields may be null in DRAFT."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/RatingPolicyInput" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/RatingPolicy" } } } }
+  /v1/rating-policies/{policyId}/publish:
+    post:
+      tags: [tariffs]
+      operationId: publishRatingPolicy
+      summary: "PLATFORM maker-checker publish (tariff.publish). 422 while any policy field is null (open owner decision)."
+      parameters:
+        - { name: policyId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Published, content: { application/json: { schema: { $ref: "#/components/schemas/RatingPolicy" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+  /v1/billing-accounts/{id}/tariff-assignments:
+    get:
+      tags: [tariffs]
+      operationId: listTariffAssignments
+      summary: "Tenant read of its own assignments (billing.account.read scope) / PLATFORM read."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Assignments, newest first
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/TariffAssignment" } }
+    post:
+      tags: [tariffs]
+      operationId: assignTariff
+      summary: "PLATFORM: assign a tariff from a future instant (tariff.manage). Overlaps rejected (409)."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tariffId, effectiveFrom]
+              properties:
+                tariffId: { type: string, format: uuid }
+                effectiveFrom: { type: string, format: date-time }
+      responses:
+        "201": { description: Assigned, content: { application/json: { schema: { $ref: "#/components/schemas/TariffAssignment" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { description: Currency differs from the billing account (no FX, OD-C10), content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+  /v1/calls:
+    get:
+      tags: [calls]
+      operationId: listCallSessions
+      summary: "Tenant-scoped call sessions (cdr.read). Time-bounded query required (partition pruning)."
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time }, description: "to - from <= 31 days" }
+        - { name: direction, in: query, schema: { type: string, enum: [INBOUND, OUTBOUND] } }
+        - { name: state, in: query, schema: { type: string } }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/CallSessionView" } }
+                  nextCursor: { type: [string, "null"] }
+  /v1/calls/{callSessionId}:
+    get:
+      tags: [calls]
+      operationId: getCallSession
+      summary: "Tenant-scoped session with its legs, CDRs and ratings (cdr.read). Foreign id -> 404."
+      parameters:
+        - { name: callSessionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Session detail, content: { application/json: { schema: { $ref: "#/components/schemas/CallSessionDetail" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    Cursor: { name: cursor, in: query, schema: { type: string, maxLength: 256 } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+    TariffId: { name: tariffId, in: path, required: true, schema: { type: string, format: uuid } }
+    VersionId: { name: versionId, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Problem:
+      description: RFC 7807 problem
+      content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } }
+  schemas:
+    Problem:
+      type: object
+      properties: { type: { type: string }, title: { type: string }, status: { type: integer }, detail: { type: string }, code: { type: string } }
+    Currency: { type: string, enum: [USD, EUR, GBP, INR, AUD, CAD, JPY] }
+    MicrosString: { type: string, pattern: "^(0|[1-9][0-9]{0,15})$", description: "Canonical non-negative integer micros; server rejects > 1e15 (ADR-0022 R5)." }
+    Tariff:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        currency: { $ref: "#/components/schemas/Currency" }
+        createdAt: { type: string, format: date-time }
+    TariffRateInput:
+      type: object
+      additionalProperties: false
+      required: [direction, prefix, ratePerMinuteMicros]
+      properties:
+        direction: { type: string, enum: [OUTBOUND, INBOUND] }
+        prefix: { type: string, pattern: "^[0-9]{1,15}$", description: "E.164 digits without '+'; longest prefix wins." }
+        destinationGroup: { type: string, maxLength: 64 }
+        ratePerMinuteMicros: { $ref: "#/components/schemas/MicrosString" }
+        connectFeeMicros: { $ref: "#/components/schemas/MicrosString" }
+    TariffVersion:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tariffId: { type: string, format: uuid }
+        version: { type: integer }
+        status: { type: string, enum: [DRAFT, PUBLISHED, RETIRED] }
+        effectiveFrom: { type: string, format: date-time }
+        ratingPolicyId: { type: string, format: uuid }
+        rateCount: { type: integer }
+        publishedAt: { type: [string, "null"], format: date-time }
+    RatingPolicyInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      description: Every parameter below is an OPEN OWNER DECISION; null is allowed only in DRAFT.
+      properties:
+        name: { type: string, maxLength: 120 }
+        minimumBilledSeconds: { type: [integer, "null"], minimum: 0, description: "OD-C02" }
+        initialIncrementSeconds: { type: [integer, "null"], minimum: 1, description: "OD-C02" }
+        subsequentIncrementSeconds: { type: [integer, "null"], minimum: 1, description: "OD-C02" }
+        subSecondMode: { type: [string, "null"], enum: [CEIL_TO_SECOND, FLOOR_TO_SECOND, HALF_UP_TO_SECOND, null], description: "OD-C03 (candidates only; none chosen)" }
+        residualMicrosMode: { type: [string, "null"], enum: [CEIL, FLOOR, HALF_EVEN, HALF_UP, null], description: "OD-C03 (candidates only; none chosen)" }
+        chargeUnanswered: { type: [boolean, "null"], description: "OD-C04 (connect fee on unanswered attempts)" }
+        ratingTimeBasis: { type: [string, "null"], enum: [ANSWERED_AT, INVITED_AT, null], description: "OD-C02 (which instant selects the effective tariff version)" }
+    RatingPolicy:
+      allOf:
+        - { $ref: "#/components/schemas/RatingPolicyInput" }
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            version: { type: integer }
+            status: { type: string, enum: [DRAFT, PUBLISHED, RETIRED] }
+    TariffAssignment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        billingAccountId: { type: string, format: uuid }
+        tariffId: { type: string, format: uuid }
+        effectiveFrom: { type: string, format: date-time }
+        effectiveTo: { type: [string, "null"], format: date-time }
+    CallSessionView:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        startedAt: { type: string, format: date-time }
+        endedAt: { type: [string, "null"], format: date-time }
+        direction: { type: string, enum: [INBOUND, OUTBOUND] }
+        state: { type: string }
+        callingNumber: { type: [string, "null"] }
+        calledNumber: { type: string }
+        didId: { type: [string, "null"], format: uuid }
+        totalChargeMicros: { oneOf: [{ $ref: "#/components/schemas/MicrosString" }, { type: "null" }] }
+        currency: { oneOf: [{ $ref: "#/components/schemas/Currency" }, { type: "null" }] }
+    CallSessionDetail:
+      allOf:
+        - { $ref: "#/components/schemas/CallSessionView" }
+        - type: object
+          properties:
+            legs:
+              type: array
+              items:
+                type: object
+                properties:
+                  callLegId: { type: string, format: uuid }
+                  legRole: { type: string, enum: [INGRESS, EGRESS] }
+                  attemptIndex: { type: integer }
+                  disposition: { type: string }
+                  talkMs: { type: integer }
+                  ratings:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        ratingId: { type: string, format: uuid }
+                        billedSeconds: { type: integer }
+                        totalChargeMicros: { $ref: "#/components/schemas/MicrosString" }
+                        tariffVersionId: { type: string, format: uuid }
+                        superseded: { type: boolean }

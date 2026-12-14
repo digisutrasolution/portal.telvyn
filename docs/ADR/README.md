@@ -35,3 +35,5 @@ ADR that references the old one. Template: `template.md`.
 | 0027 | Financial balances, transaction history and on-demand statements (13-3D) | Accepted (implements 0022 BA-12 balance / statement functions without a projection; new governed read key `billing.balance.read`) |
 | 0028 | Bank reconciliation and financial exception management (13-3E, FUND-RECON-001) | Accepted (development scope; receiving-account registry, strict CSV import, deterministic candidates, maker-checker matches and exceptions; never touches the ledger) |
 | 0030 | PostgreSQL Row-Level Security for tenant isolation (data-layer enforcement) | **Proposed** (WS-E, launch Wave 1; not accepted; would supersede 0005; prototype on profile `ws-e` only after owner approval) |
+| 0032 | SIP edge architecture: signalling, media, admission, call lifecycle | Proposed (WS-B; not accepted; owner decisions OD-B01…OD-B12) |
+| 0033 | Call/leg identity, CDR delivery, tariffs, rating, reservation and settlement contracts | Proposed (WS-C; not accepted; no monetary policy chosen — OD-C01…OD-C17) |
