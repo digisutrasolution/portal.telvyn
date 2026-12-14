@@ -8,7 +8,7 @@
 
   Checks (each PASS / FAIL, mandatory unless marked info):
     identity      image id (content digest), size, created, Config.User, healthcheck present
-    uid           runtime `id -u` / `id -g` = 1000 / 1000 (non-root)
+    uid           runtime uid / gid (probed with the image's node) = 1000 / 1000 (non-root)
     env-names     no secret-looking variable baked into the image config (names only are inspected)
     foreign       (api / authn / finance) the process refuses to start when a secret that belongs to
                   another service is present (ADR-0025 secret isolation); dummy value, no network
@@ -67,8 +67,9 @@ $hasHc = ($meta.Config.PSObject.Properties.Name -contains 'Healthcheck') -and $m
 Check 'HEALTHCHECK defined' ([bool]$hasHc)
 
 # ---- runtime uid ----
-$u = Docker-Out @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'id', $img, '-u')
-$g = Docker-Out @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'id', $img, '-g')
+# Probed with the image's own `node` (no `id` binary in shell-less images, IMG-MIN-001).
+$u = Docker-Out @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'node', $img, '-e', 'console.log(process.getuid())')
+$g = Docker-Out @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'node', $img, '-e', 'console.log(process.getgid())')
 Check 'runtime uid:gid = 1000:1000 (non-root)' (($u.out.Trim() -eq '1000') -and ($g.out.Trim() -eq '1000')) "$($u.out.Trim()):$($g.out.Trim())"
 
 # ---- baked env names (names only) ----

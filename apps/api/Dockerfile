@@ -30,6 +30,12 @@
 # Bump both together.
 ARG NODE_IMAGE=node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
 ARG PNPM_VERSION=9.12.0
+# Runtime base (IMG-MIN-001 EVALUATION, not adopted): Google distroless Node.js 22 on Debian 13,
+# `nonroot` variant, pinned by multi-arch index digest (resolved 2026-12-14 with
+# `docker buildx imagetools inspect gcr.io/distroless/nodejs22-debian13:nonroot`). It contains
+# glibc, libssl3t64, ca-certificates, tzdata, libstdc++ and the Node.js runtime under /nodejs;
+# no shell, no package manager, no coreutils. Build stages stay on NODE_IMAGE (same Debian 13 glibc).
+ARG RUNTIME_IMAGE=gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a195968208e02e7af9713e0941b395b71a0cc861f218991076a73a28533
 
 # ---------------------------------------------------------------------------------------------
 # OS base shared by every stage. The slim base ships no libssl: node links OpenSSL statically,
@@ -89,26 +95,28 @@ RUN node scripts/deploy/prune-runtime.cjs /prod
 RUN set -e; cd /prod;     test -f apps/api/dist/main.js; test -f apps/api/dist/authn/main.js; test -f apps/api/dist/finance/main.js;     if ls node_modules/.pnpm | grep -qE '^(@swc|@swc-node|typescript@|prisma@|vitest@|tsx@|@vitest|supertest@)'; then       echo "DEV_DEPENDENCY_IN_RUNTIME_TREE" >&2; ls node_modules/.pnpm | grep -E '^(@swc|typescript@|prisma@|vitest@|tsx@|@vitest|supertest@)' >&2; exit 1; fi;     find node_modules/.pnpm -path '*/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node' | grep -q .       || { echo "PRISMA_ENGINE_MISSING_IN_RUNTIME_TREE" >&2; exit 1; };     if find . -name '*.map' -path './apps/*' | grep -q .; then echo "SOURCE_MAP_IN_DIST" >&2; exit 1; fi
 
 # ---------------------------------------------------------------------------------------------
-FROM os-base AS runtime
+FROM ${RUNTIME_IMAGE} AS runtime
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.title="telvyn-control-plane" \
       org.opencontainers.image.source="https://github.com/digisutrasolution/portal.telvyn" \
       org.opencontainers.image.revision="${GIT_SHA}" \
       org.opencontainers.image.vendor="Telvyn" \
       org.opencontainers.image.description="Telvyn DID Portal control plane (api / authn / finance, ADR-0025)"
-ENV NODE_ENV=production
-# Shipped OS packages get the current Debian security updates (the pinned base snapshot lags
-# them; Trivy 2026-12-04 found fixable HIGH/CRITICAL in libpam, libzstd, zlib1g). Build stages are
-# not upgraded, so they stay cached. Package managers are not needed at run time: remove them
-# (smaller attack surface; nothing in the runtime path invokes npm, npx, corepack or yarn).
-RUN apt-get update  && apt-get -y upgrade --no-install-recommends  && rm -rf /var/lib/apt/lists/*  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
-           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-           /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
+# Distroless puts node at /nodejs/bin/node and sets ENTRYPOINT to it. Put it on PATH and clear the
+# ENTRYPOINT so the runtime contract is unchanged: CMD / compose `command: ["node", ...]` and the
+# exec-form HEALTHCHECKs below run exactly as on the Debian slim image. There is no `apt-get
+# upgrade` here (no package manager): OS updates arrive only by bumping RUNTIME_IMAGE's digest.
+# npm / npx / corepack / yarn are not part of the distroless image.
+ENV NODE_ENV=production \
+    PATH=/nodejs/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENTRYPOINT []
 WORKDIR /app
 # Root-owned and not writable by the runtime user; the processes write nothing to the image
 # filesystem, so run with a read-only root filesystem and a tmpfs /tmp.
 COPY --from=build /prod /app
-# Numeric UID:GID of the image's unprivileged `node` user (orchestrators can verify non-root).
+# Numeric UID:GID 1000:1000 kept for contract continuity (orchestrators / verify-image check it).
+# It has no /etc/passwd entry in distroless (its own `nonroot` user is 65532); nothing in the
+# runtime path resolves the user name (no os.userInfo / child processes).
 USER 1000:1000
 WORKDIR /app/apps/api
 # PID 1 is node; Nest shutdown hooks (enableShutdownHooks) handle SIGTERM and close the HTTP
