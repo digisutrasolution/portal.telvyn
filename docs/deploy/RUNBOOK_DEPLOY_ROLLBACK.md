@@ -31,6 +31,7 @@ One record per release candidate (RC), stored with the release evidence:
 | Previous images | the digests currently running, per service (the application-rollback target) |
 | Migrations | list of new migration directories; for each: expand-only? (yes/no), touches financial objects? (yes/no), lock-sensitive tables |
 | Rollback compatibility | "previous digests run on schema N" — yes / no (must be **yes**, otherwise the release is not expand-compatible and stops at R3) |
+| Mixed-version safety | can the previous and the RC `api` serve at the same time? yes / no, with the reason. **No** for any release that changes the call-admission contract (first case: Wave 2 fraud remediation, PR #59, migration 54). "No" selects the §5A admission drain and forbids the §5 overlap for `api`; it also needs the §7A rollback path |
 | Forward-fix owner | named person for a failed or wrong migration |
 | Gate evidence | R1–R9 links (CI run ids, staging rehearsal logs, backup drill record, review record, owner approval) |
 | Window | start/end UTC; confirmation that no incident, reconciliation import or financial close is running (R9) |
@@ -91,7 +92,9 @@ For each service:
 2. Wait for **healthy**: `finance` / `authn` `GET /readyz` (real `SELECT 1` as the service's own DB
    identity), `api` `GET /healthz`, `web` `GET /` status < 500. Timeout 120 s.
 3. Only then drain and stop the old container(s). With one replica, accept a short blue/green
-   overlap rather than a gap.
+   overlap rather than a gap — **except** for `api` when the release record says mixed-version safety
+   is **no**: then `api` follows §5A (stop the old version first; a short admission gap is the
+   intended, fail-closed behaviour).
 4. If the new container exits at start: read its log — a missing-variable or foreign-secret refusal
    prints **names only** — fix the configuration, never the image. The old container is still
    serving.
@@ -99,6 +102,33 @@ For each service:
 Abort criteria during rollout: a service does not become healthy within the timeout; error rate or
 latency alarms fire (MONITORING_ALERTING.md); any authz/tenant anomaly. Abort = §7 (application rollback) for the services
 already switched.
+
+## 5A. Admission drain (releases that are not mixed-version safe)
+
+Why: call admission keeps shared state in PostgreSQL (`SpendReservation`) and Redis
+(`fraud:conc:{tenant}`, `fraud:spend:…`). Two `api` versions with different admission rules on the same
+state can return a concurrent slot twice, lower the wrong spend key, or replay an un-admitted hold as
+ALLOW (RUNBOOK.md "Finalization and replay semantics"). So both versions must never serve call
+authorization at the same time.
+
+The drain uses the existing **global kill switch** (no global write-freeze exists yet, REL-FREEZE-001).
+Every version honours it, it fails closed, it is audited (`fraud.kill_switch.*`) and it emits a
+CRITICAL `KILL_SWITCH` alert, which is expected during the window. `complete` / `abandon` and the
+maintenance sweep keep working while it is active.
+
+| # | Step | Abort / note |
+|---|---|---|
+| D1 | Record the planned window in the release record and notify on-call (the CRITICAL alert is planned) | — |
+| D2 | Platform admin activates the global kill switch: `POST /v1/fraud/kill-switch/global/activate` (audited; step-up as configured). New authorizations now DENY `GLOBAL_KILL_SWITCH_ACTIVE`; replays of already admitted calls still answer from their hold | activation fails → abort, nothing has changed |
+| D3 | **In-flight calls.** Wait for live calls to finish: count `SpendReservation` rows with `status = 'ACTIVE'` (read-only query by the migration operator or the reconcile report). Calls keep finalizing through `complete` / `abandon` on the old version | waiting beyond the window → abandon the remaining holds through the **old** version, call by call, or accept that the sweep expires them after the 6 h TTL (fail-safe: their slots stay counted until then) |
+| D4 | Stop **every** old `api` instance. Do not start the new one yet | any old instance still serving → do not continue |
+| D5 | Migration window (§4), if the RC has migrations | as §4 |
+| D6 | Start the new `api` from the RC digest; health gate as §5 | not healthy → §7A |
+| D7 | Verify (read-only): `/healthz`; a fraud preview (`POST /v1/fraud/authorize/preview`) for the synthetic smoke tenant answers DENY `GLOBAL_KILL_SWITCH_ACTIVE`; `fraud:conc:{tenant}` equals the count of admitted ACTIVE holds per tenant (RUNBOOK.md residuals) | mismatch → reset per RUNBOOK.md before reopening, or keep the kill switch on and escalate |
+| D8 | Platform admin deactivates the global kill switch; watch admission DENY/ALLOW rates, `CALL_KEY_REUSED`, `AUTHORIZATION_IN_PROGRESS` and 5xx on `/v1/fraud/authorize*` for 30 minutes (§6) | anomaly → reactivate the kill switch, then §7A |
+
+Callers must retry `complete` / `abandon` on 5xx/connection errors during D4–D6. If they don't, the
+sweep expires the holds after the TTL; the result is over-counting, never extra calls.
 
 ## 6. Smoke and observation
 
@@ -125,6 +155,19 @@ If the previous digests do **not** run on schema N (should be impossible after R
 reverse the migration. Freeze the affected operation (disable the financial catalogue row, the
 `prepaid.funding.manual` precedent in `docs/DEVOPS.md`), keep the new version running where safe,
 and forward-fix. Escalate to the owner.
+
+## 7A. Rollback of a release that is not mixed-version safe
+
+The §7 rollback alone is not enough. The previous `api` misreads holds the new one created: it lowers
+the wrong spend key, replays un-admitted holds as ALLOW, and does not expect a NULL hold currency.
+Rolling back also re-opens the defects the release fixed (for Wave 2: F-BC-05..F-BC-08).
+
+1. Activate the global kill switch (§5A D2) and keep it active.
+2. Let holds created by the new version finish, or abandon them through the **new** version, until no
+   `ACTIVE` hold with a `requestFingerprint` remains.
+3. Stop the new `api`, then start the previous digest (no overlap). No database action.
+4. **Owner decision:** reopening admission on the previous version re-exposes the fixed defects. The
+   default is to keep the kill switch on and forward-fix (§8).
 
 ## 8. Wrong migration (data fine)
 
@@ -170,7 +213,10 @@ exists (constitution: no placeholder paths). Until then, this runbook is exercis
 
 ## 11. Open items
 
-- REL-FREEZE-001: no global write-freeze switch; only per-operation catalogue disablement.
+- REL-FREEZE-001: no global write-freeze switch; only per-operation catalogue disablement. Call
+  admission is drained with the global fraud kill switch (§5A).
+- DEPLOY-DRAIN-001: §5A / §7A are tabletop-only until a staging environment exists; rehearse them
+  at R5 before the first release that carries PR #59.
 - REL-RECORD-001: release-record template and storage location (with the evidence store).
 - DR-DRILL-001: drill tooling with the platform.
 - The first production deploy is additionally gated by the ADR-0025 production prerequisites
