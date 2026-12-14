@@ -20,8 +20,8 @@ target and overrides the command, so it is unchanged).
 
 ### Hardening (SOURCE-INSPECTED in the Dockerfiles)
 
-- **Pinned base:** `node:22.23.5-bookworm-slim@sha256:be979e55…d6eb` (multi-arch index digest, resolved
-  2026-12-04). Bump version and digest together; rebuild at least monthly for Debian security updates.
+- **Pinned base:** `node:22.23.5-trixie-slim@sha256:f0960f8d…b9e6` (Debian 13, multi-arch index digest,
+  resolved 2026-12-14; IMG-BASE-001 evaluation; previously `node:22.23.5-bookworm-slim@sha256:be979e55…d6eb`). Bump version and digest together; rebuild at least monthly for Debian security updates.
 - **Multi-stage:** dependency install and `prisma generate` happen in build stages; the pnpm store is a
   BuildKit cache mount, never an image layer.
 - **Non-root:** `USER 1000:1000` (numeric UID/GID of the image's `node` user); application files are root-owned and not writable by the
