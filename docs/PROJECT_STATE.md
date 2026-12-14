@@ -1497,10 +1497,14 @@ Owner-authorized (Step 11). Branch `fix/wave2-fraud-fbc-05-08` (worktree `portal
 - Before evidence (EXECUTED, CI job 151584792958 on the test-only commit `f1eb90a`): the new regression suite
   `fraud-call-lifecycle-hardening.e2e.test.ts` failed 10/10 against unmodified main code (full E2E 10 failed /
   672 passed / 3 skipped).
-- Remediation: gauge-slot ownership + guarded transitions (F-BC-05/06), request fingerprint + 409
-  `CALL_KEY_REUSED` (F-BC-07), currency-carrying holds and per-currency gauges with `CURRENCY_MISMATCH` (F-BC-08).
+- Remediation: creator-owned slot until admission + guarded two-phase transitions (F-BC-05/06), atomic spend
+  raise before the row exists (ambiguous creates retired), request fingerprint + 409 `call_key_reused` (F-BC-07),
+  currency-carrying holds and per-currency gauges with `CURRENCY_MISMATCH`, legacy holds returned to the legacy
+  key (F-BC-08). Independent security review findings 1–6 addressed in the same branch.
 - Residual / deferred: response bodies stay as built (`204` for complete/abandon) until OD-C15/OD-C16 decide the
   contract; the routes are still absent from `telvyn.v1.yaml` (F-BC-01); a gauge-release that fails on a Redis
-  outage after the database transition leaves the gauge over-counted (fail-safe: more denials) until the hold's
-  window — there is no gauge reconcile from ACTIVE holds yet; the estimate stays optional on this route (OD-C17
+  outage after the database transition leaves the gauge over-counted (fail-safe: more denials); spend keys roll
+  with their window, but `fraud:conc:{tenant}` has no TTL, so a lost concurrent decrement persists until an
+  operator resets it (RUNBOOK) — an automatic reconcile from admitted ACTIVE holds is a follow-up; a crash
+  between slot acquisition and admission also leaves that slot taken (fail-safe); the estimate stays optional on this route (OD-C17
   direction applies to the future prepaid admission gate, not yet built).

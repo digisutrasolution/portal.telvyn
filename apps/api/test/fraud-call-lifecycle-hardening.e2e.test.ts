@@ -164,6 +164,9 @@ describe("F-BC-05 — retried finalization cannot defeat the CONCURRENT_CALLS ca
 describe("F-BC-06 — a hold transitions out of ACTIVE exactly once", () => {
   it("concurrent complete + abandon of one hold return its spend exactly once", async () => {
     const a = await provision();
+    // Generous USD caps so holds are counted in the (USD) spend gauges without denying anything.
+    await request(http).post("/v1/fraud/policies/spend-limits").set(auth(a.token)).send({ period: "DAILY", amountMicros: 1_000_000_000 }).expect(201);
+    await request(http).post("/v1/fraud/policies/spend-limits").set(auth(a.token)).send({ period: "MONTHLY", amountMicros: 1_000_000_000 }).expect(201);
     await authorizeCall(a.token, { callKey: "s-a", destination: DEST, estimatedCostMicros: 1000 }).expect(200);
     await authorizeCall(a.token, { callKey: "s-b", destination: DEST, estimatedCostMicros: 500 }).expect(200);
     expect(await spendGauge(a.tenantId, "DAILY")).toBe(1500);
@@ -191,14 +194,26 @@ describe("F-BC-07 — a reused callKey cannot authorize a different call", () =>
     expect(replay.body.reservationId).toBe(first.body.reservationId);
     const otherDest = await authorizeCall(a.token, { callKey: "fp", destination: "+442071838750", estimatedCostMicros: 1000 });
     expect(otherDest.status).toBe(409);
-    expect(otherDest.body.code).toBe("CALL_KEY_REUSED");
+    expect(otherDest.body.code).toBe("call_key_reused");
     const otherCost = await authorizeCall(a.token, { callKey: "fp", destination: DEST, estimatedCostMicros: 999_000 });
     expect(otherCost.status).toBe(409);
-    expect(otherCost.body.code).toBe("CALL_KEY_REUSED");
+    expect(otherCost.body.code).toBe("call_key_reused");
     expect(await prisma.spendReservation.count({ where: { tenantId: a.tenantId } })).toBe(1);
     expect(await conc(a.tenantId)).toBe(1);
     const events = await prisma.fraudEvent.findMany({ where: { tenantId: a.tenantId, code: "CALL_KEY_REUSED" } });
     expect(events.length).toBeGreaterThanOrEqual(1); // monitored, not silent
+  });
+
+  it("a completion repeated with a different actual cost is 409 call_key_reused; the same cost is a safe retry", async () => {
+    const a = await provision();
+    await authorizeCall(a.token, { callKey: "settle-fp", destination: DEST, estimatedCostMicros: 1000 }).expect(200);
+    await request(http).post(`${AUTHORIZE}/complete`).set(auth(a.token)).send({ callKey: "settle-fp", actualCostMicros: 800 }).expect(204);
+    await request(http).post(`${AUTHORIZE}/complete`).set(auth(a.token)).send({ callKey: "settle-fp", actualCostMicros: 800 }).expect(204);
+    const diff = await request(http).post(`${AUTHORIZE}/complete`).set(auth(a.token)).send({ callKey: "settle-fp", actualCostMicros: 1 });
+    expect(diff.status).toBe(409);
+    expect(diff.body.code).toBe("call_key_reused");
+    const row = await prisma.spendReservation.findFirst({ where: { tenantId: a.tenantId, idempotencyKey: "settle-fp" } });
+    expect(Number(row?.settledMicros)).toBe(800);
   });
 });
 
@@ -213,6 +228,17 @@ describe("F-BC-08 — holds carry the tenant's spend-limit currency", () => {
     const over = await authorizeCall(a.token, { callKey: "eur2", destination: DEST, estimatedCostMicros: 3000 }).expect(200);
     expect(over.body.decision).toBe("DENY");
     expect(over.body.reasons[0].code).toBe("DAILY_SPEND_EXCEEDED");
+  });
+
+  it("holds of another currency never count against this currency's cap", async () => {
+    const a = await provision();
+    await request(http).post("/v1/fraud/policies/spend-limits").set(auth(a.token)).send({ period: "DAILY", amountMicros: 5000, currency: "EUR" }).expect(201);
+    // A large USD reserved total (e.g. from holds placed before the tenant switched its limits to EUR).
+    await redis.set(`fraud:spend:${a.tenantId}:USD:DAILY`, "999999999");
+    const r = await authorizeCall(a.token, { callKey: "eur-only", destination: DEST, estimatedCostMicros: 1000 }).expect(200);
+    expect(r.body.decision).toBe("ALLOW");
+    expect(await spendGauge(a.tenantId, "DAILY")).toBe(999999999 + 1000); // EUR gauge holds only the EUR hold
+    expect(Number(await redis.get(`fraud:spend:${a.tenantId}:EUR:DAILY`))).toBe(1000);
   });
 
   it("spend limits in more than one currency fail closed with CURRENCY_MISMATCH and take nothing", async () => {

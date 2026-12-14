@@ -13,8 +13,11 @@ ALTER TABLE "SpendReservation" ALTER COLUMN "currency" DROP NOT NULL;
 -- NULL only on rows created before this migration; such a row never matches a
 -- replay (fail closed).
 ALTER TABLE "SpendReservation" ADD COLUMN "requestFingerprint" TEXT;
+-- NOT VALID: the column was added just above, so every existing row is NULL and
+-- satisfies the CHECK; skipping the validation scan keeps the ACCESS EXCLUSIVE
+-- lock on this per-call table to a catalog change. New and updated rows are checked.
 ALTER TABLE "SpendReservation" ADD CONSTRAINT "SpendReservation_requestFingerprint_check"
-  CHECK ("requestFingerprint" IS NULL OR "requestFingerprint" ~ '^[0-9a-f]{64}$');
+  CHECK ("requestFingerprint" IS NULL OR "requestFingerprint" ~ '^[0-9a-f]{64}$') NOT VALID;
 
 -- F-BC-05: set by the authorizing request once every cap passed. A replay of a
 -- callKey whose hold is ACTIVE but not yet admitted (the original authorization

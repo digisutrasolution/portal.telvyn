@@ -7,16 +7,20 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ### Security
 - 2026-12-14 — **Wave 2 fraud remediation F-BC-05..F-BC-08 (call lifecycle; owner-authorized Step 11; not
-  deployed; no live traffic exists).** F-BC-05 (HIGH): the concurrent-call gauge slot is acquired before the
-  hold exists and returned only by the request that moves the hold out of ACTIVE, so retried or late
-  `complete` / `abandon`, sweeper expiry, and concurrent duplicate authorizations can no longer defeat the
-  `CONCURRENT_CALLS` cap; a hold is admitted only after every cap passed (replays of an in-flight
-  authorization DENY `AUTHORIZATION_IN_PROGRESS`). F-BC-06: settle / release use status-guarded updates and
+  deployed; no live traffic exists).** F-BC-05 (HIGH): only the request that creates a hold takes a
+  concurrent-call slot; it owns the slot until the hold is admitted (every cap passed), after which the slot
+  is returned only by the request or sweep that moves the admitted hold out of ACTIVE. Retried or late
+  `complete` / `abandon`, sweeper expiry, abandon racing an in-flight authorization, and concurrent duplicate
+  authorizations can no longer defeat the `CONCURRENT_CALLS` cap; replays of an in-flight authorization DENY
+  `AUTHORIZATION_IN_PROGRESS`. The spend gauge is raised atomically (both windows) before the hold row exists
+  and lowered again by any request that does not end up owning a row (incl. an ambiguous create). F-BC-06: settle / release use status-guarded updates and
   report the outcome (`SETTLED`, `RELEASED`, `ALREADY_*`, `NO_HOLD`). F-BC-07: holds store a SHA-256 request
-  fingerprint; a reused `callKey` with a different destination or estimate is `409 CALL_KEY_REUSED` (alerted).
+  fingerprint; a reused `callKey` with a different destination or estimate is `409` problem
+  `call_key_reused` (alerted); so is a `/complete` repeated with a different actual cost.
   F-BC-08: holds carry the tenant's spend-limit currency (never a silent USD), spend gauges are per currency,
   and mixed-currency spend limits DENY `CURRENCY_MISMATCH`. Additive migration
-  `20261214090000_fraud_hold_currency_fingerprint` (53 → 54). HTTP response shapes unchanged (the target
+  `20261214090000_fraud_hold_currency_fingerprint` (53 → 54; CHECK added `NOT VALID` to avoid a table scan).
+  Holds created before this change are returned to the legacy gauge key. HTTP response shapes unchanged (the target
   `FinalizationResult` body and `Money` contract remain OD-C15 / OD-C16).
 
 ### Changed

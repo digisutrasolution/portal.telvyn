@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { ConflictException, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma, type SpendReservation } from "@prisma/client";
-import { SpendReservationService, secondsUntilEndOfUtcDay, secondsUntilEndOfUtcMonth } from "./spend-reservation.service";
+import { ReserveFailedError, SpendReservationService, secondsUntilEndOfUtcDay, secondsUntilEndOfUtcMonth } from "./spend-reservation.service";
 import type { PrismaService } from "@/infra/prisma.service";
 import type { RedisService } from "@/infra/redis.service";
 import type { TenantContext } from "@/authz/tenant-context";
@@ -35,13 +35,19 @@ interface Fakes {
   baseUpdate?: ReturnType<typeof vi.fn>;
   findMany?: ReturnType<typeof vi.fn>;
   updateMany?: ReturnType<typeof vi.fn>;
+  baseFindFirst?: ReturnType<typeof vi.fn>;
   mget?: ReturnType<typeof vi.fn>;
   evalFn?: ReturnType<typeof vi.fn>;
 }
 function makeService(f: Fakes = {}) {
   const prisma = {
     scoped: { spendReservation: { findFirst: f.scopedFindFirst ?? vi.fn(), create: f.scopedCreate ?? vi.fn() } },
-    spendReservation: { update: f.baseUpdate ?? vi.fn(), findMany: f.findMany ?? vi.fn(), updateMany: f.updateMany ?? vi.fn() },
+    spendReservation: {
+      update: f.baseUpdate ?? vi.fn(),
+      findMany: f.findMany ?? vi.fn(),
+      updateMany: f.updateMany ?? vi.fn(),
+      findFirst: f.baseFindFirst ?? vi.fn().mockResolvedValue({ status: "SETTLED" }),
+    },
   } as unknown as PrismaService;
   const redis = { client: { mget: f.mget ?? vi.fn(), eval: f.evalFn ?? vi.fn() } } as unknown as RedisService;
   return new SpendReservationService(prisma, redis);
@@ -65,17 +71,17 @@ describe("SpendReservationService.readReserved", () => {
 });
 
 describe("SpendReservationService.reserve", () => {
-  it("creates a durable hold in the given currency and raises both of that currency's window gauges", async () => {
+  it("raises BOTH of the currency's window gauges in one atomic script, then creates the hold", async () => {
     const create = vi.fn().mockResolvedValue(row({ currency: "EUR" }));
-    const evalFn = vi.fn().mockResolvedValue(5000);
+    const evalFn = vi.fn().mockResolvedValue(1);
     const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(null), scopedCreate: create, evalFn });
     const v = await svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "EUR", requestFingerprint: "a".repeat(64), ttlSeconds: 300 });
     expect(v.created).toBe(true);
     expect(v.reservation.amountMicros).toBe(5000);
-    expect(v.reservation.status).toBe("ACTIVE");
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ currency: "EUR", requestFingerprint: "a".repeat(64) }) }));
-    expect(evalFn).toHaveBeenCalledTimes(2); // DAILY + MONTHLY
-    expect(evalFn.mock.calls.map((c) => c[2])).toEqual(["fraud:spend:t1:EUR:DAILY", "fraud:spend:t1:EUR:MONTHLY"]);
+    expect(evalFn).toHaveBeenCalledOnce();
+    expect(evalFn.mock.calls[0].slice(1, 4)).toEqual([2, "fraud:spend:t1:EUR:DAILY", "fraud:spend:t1:EUR:MONTHLY"]);
+    expect(evalFn.mock.invocationCallOrder[0]).toBeLessThan(create.mock.invocationCallOrder[0]);
   });
 
   it("never defaults a currency: a hold without one is stored with null and raises no gauge (F-BC-08)", async () => {
@@ -99,36 +105,67 @@ describe("SpendReservationService.reserve", () => {
     expect(evalFn).not.toHaveBeenCalled();
   });
 
-  it("fails closed — undoes the hold (guarded RELEASED) and throws when the gauge cannot be raised", async () => {
-    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
-    const svc = makeService({
-      scopedFindFirst: vi.fn().mockResolvedValue(null),
-      scopedCreate: vi.fn().mockResolvedValue(row()),
-      updateMany,
-      evalFn: vi.fn().mockRejectedValue(new Error("down")),
-    });
-    await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", ttlSeconds: 300 })).rejects.toThrow(ServiceUnavailableException);
-    expect(updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ status: "ACTIVE", tenantId: "t1" }), data: expect.objectContaining({ status: "RELEASED" }) }),
-    );
+  it("fails closed with nothing created when the gauge cannot be raised", async () => {
+    const create = vi.fn();
+    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(null), scopedCreate: create, evalFn: vi.fn().mockRejectedValue(new Error("down")) });
+    await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", ttlSeconds: 300 })).rejects.toThrow(ReserveFailedError);
+    expect(create).not.toHaveBeenCalled();
   });
 
-  it("returns the winner's hold when it loses a unique-key race (P2002)", async () => {
+  it("a P2002 loser lowers its own increment and returns the winner's hold (created: false)", async () => {
     const err = new Prisma.PrismaClientKnownRequestError("dup", { code: "P2002", clientVersion: "6" });
     const findFirst = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(row({ amountMicros: 9000n }));
-    const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(err), evalFn: vi.fn() });
+    const evalFn = vi.fn().mockResolvedValue(0);
+    const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(err), evalFn });
     const v = await svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", ttlSeconds: 300 });
-    expect(v.created).toBe(false); // the loser must take no further side effect
+    expect(v.created).toBe(false);
     expect(v.reservation.amountMicros).toBe(9000);
+    expect(evalFn).toHaveBeenCalledTimes(3); // 1 atomic raise + 2 window lowers of our own 5000
+    expect(evalFn.mock.calls[1][3]).toBe("5000");
+  });
+
+  it("an ambiguous create (row absent on re-read) lowers its own increment and fails closed", async () => {
+    const findFirst = vi.fn().mockResolvedValue(null);
+    const evalFn = vi.fn().mockResolvedValue(0);
+    const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(new Error("connection reset")), evalFn });
+    await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 })).rejects.toThrow(
+      ReserveFailedError,
+    );
+    expect(evalFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("an ambiguous create that DID commit retires our row with a guarded release and lowers spend once", async () => {
+    const committed = row({ requestFingerprint: "f".repeat(64), admittedAt: null });
+    const findFirst = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(committed);
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const evalFn = vi.fn().mockResolvedValue(0);
+    const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(new Error("connection reset")), updateMany, evalFn });
+    await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 })).rejects.toThrow(
+      ReserveFailedError,
+    );
+    expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ status: "ACTIVE" }), data: expect.objectContaining({ status: "RELEASED" }) }));
+    expect(evalFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("an ambiguous create whose row someone else already finalized does not lower spend again", async () => {
+    const committed = row({ requestFingerprint: "f".repeat(64), admittedAt: null });
+    const findFirst = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(committed);
+    const evalFn = vi.fn().mockResolvedValue(0);
+    const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(new Error("reset")), updateMany: vi.fn().mockResolvedValue({ count: 0 }), evalFn });
+    await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 })).rejects.toThrow(
+      ReserveFailedError,
+    );
+    expect(evalFn).toHaveBeenCalledOnce(); // only the raise
   });
 });
 
 describe("SpendReservationService.settle / release — single guarded transition (F-BC-06)", () => {
-  it("settle transitions an ACTIVE hold with a status guard, records the cost, lowers the gauge once", async () => {
+  const FP = "a".repeat(64);
+  it("settle of an ADMITTED hold transitions it (guarded), records the cost, lowers spend once, and returns the slot", async () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const evalFn = vi.fn().mockResolvedValue(0);
-    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row()), updateMany, evalFn });
-    expect(await svc.settle(ctx, "k1", 4200)).toBe("SETTLED");
+    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row({ requestFingerprint: FP, admittedAt: new Date() })), updateMany, evalFn });
+    expect(await svc.settle(ctx, "k1", 4200)).toEqual({ outcome: "SETTLED", returnsSlot: true });
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: "r1", tenantId: "t1", status: "ACTIVE" }),
@@ -136,51 +173,69 @@ describe("SpendReservationService.settle / release — single guarded transition
       }),
     );
     expect(evalFn).toHaveBeenCalledTimes(2);
+    expect(evalFn.mock.calls.map((c) => c[2])).toEqual(["fraud:spend:t1:USD:DAILY", "fraud:spend:t1:USD:MONTHLY"]);
   });
 
-  it("settle that loses the race (guard matched nothing) reports ALREADY_* and lowers no gauge", async () => {
+  it("releasing an UN-ADMITTED hold transitions it and lowers spend, but returns no slot", async () => {
+    const updateMany = vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row({ requestFingerprint: FP })), updateMany, evalFn: vi.fn().mockResolvedValue(0) });
+    expect(await svc.release(ctx, "k1")).toEqual({ outcome: "RELEASED", returnsSlot: false });
+  });
+
+  it("retries when an admit lands between the two guarded attempts", async () => {
+    const updateMany = vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    const svc = makeService({
+      scopedFindFirst: vi.fn().mockResolvedValue(row({ requestFingerprint: FP })),
+      updateMany,
+      baseFindFirst: vi.fn().mockResolvedValue({ status: "ACTIVE" }),
+      evalFn: vi.fn().mockResolvedValue(0),
+    });
+    expect(await svc.release(ctx, "k1")).toEqual({ outcome: "RELEASED", returnsSlot: true });
+  });
+
+  it("a legacy hold (no fingerprint) owns its slot and is returned to the legacy per-tenant gauge key", async () => {
+    const evalFn = vi.fn().mockResolvedValue(0);
+    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row()), updateMany: vi.fn().mockResolvedValue({ count: 1 }), evalFn });
+    expect(await svc.release(ctx, "k1")).toEqual({ outcome: "RELEASED", returnsSlot: true });
+    expect(evalFn.mock.calls.map((c) => c[2])).toEqual(["fraud:spend:t1:DAILY", "fraud:spend:t1:MONTHLY"]);
+  });
+
+  it("settle that loses the race (both guards matched nothing) reports ALREADY_* and lowers nothing", async () => {
     const evalFn = vi.fn();
     const findFirst = vi.fn().mockResolvedValueOnce(row()).mockResolvedValueOnce(row({ status: "RELEASED" }));
-    const svc = makeService({ scopedFindFirst: findFirst, updateMany: vi.fn().mockResolvedValue({ count: 0 }), evalFn });
-    expect(await svc.settle(ctx, "k1", 100)).toBe("ALREADY_RELEASED");
+    const svc = makeService({ scopedFindFirst: findFirst, updateMany: vi.fn().mockResolvedValue({ count: 0 }), baseFindFirst: vi.fn().mockResolvedValue({ status: "RELEASED" }), evalFn });
+    expect(await svc.settle(ctx, "k1", 100)).toEqual({ outcome: "ALREADY_RELEASED", returnsSlot: false });
     expect(evalFn).not.toHaveBeenCalled();
   });
 
-  it("a settle retry with the same cost is ALREADY_SETTLED; with a different cost it is 409 CALL_KEY_REUSED", async () => {
+  it("a settle retry with the same cost is ALREADY_SETTLED; with a different cost it is 409 call_key_reused", async () => {
     const settled = row({ status: "SETTLED", settledMicros: 100n });
     const same = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(settled), updateMany: vi.fn().mockResolvedValue({ count: 0 }) });
-    expect(await same.settle(ctx, "k1", 100)).toBe("ALREADY_SETTLED");
+    expect((await same.settle(ctx, "k1", 100)).outcome).toBe("ALREADY_SETTLED");
     const diff = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(settled), updateMany: vi.fn().mockResolvedValue({ count: 0 }) });
     await expect(diff.settle(ctx, "k1", 999)).rejects.toThrow(ConflictException);
   });
 
   it("settle after the sweeper expired the hold is ALREADY_EXPIRED", async () => {
-    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row({ status: "EXPIRED" })), updateMany: vi.fn().mockResolvedValue({ count: 0 }) });
-    expect(await svc.settle(ctx, "k1", 1)).toBe("ALREADY_EXPIRED");
-  });
-
-  it("release transitions an ACTIVE hold with a status guard and lowers the gauge once", async () => {
-    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
-    const evalFn = vi.fn().mockResolvedValue(0);
-    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row()), updateMany, evalFn });
-    expect(await svc.release(ctx, "k1")).toBe("RELEASED");
-    expect(updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ status: "ACTIVE" }), data: expect.objectContaining({ status: "RELEASED" }) }),
-    );
-    expect(evalFn).toHaveBeenCalledTimes(2);
+    const svc = makeService({
+      scopedFindFirst: vi.fn().mockResolvedValue(row({ status: "EXPIRED" })),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      baseFindFirst: vi.fn().mockResolvedValue({ status: "EXPIRED" }),
+    });
+    expect((await svc.settle(ctx, "k1", 1)).outcome).toBe("ALREADY_EXPIRED");
   });
 
   it("release of an absent hold is NO_HOLD and touches nothing", async () => {
     const updateMany = vi.fn();
     const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(null), updateMany });
-    expect(await svc.release(ctx, "missing")).toBe("NO_HOLD");
+    expect(await svc.release(ctx, "missing")).toEqual({ outcome: "NO_HOLD", returnsSlot: false });
     expect(updateMany).not.toHaveBeenCalled();
   });
 
-  it("releasing a currency-less hold transitions it but lowers no gauge (it was never counted)", async () => {
+  it("releasing a currency-less hold lowers no spend gauge (it was never counted)", async () => {
     const evalFn = vi.fn();
-    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row({ currency: null })), updateMany: vi.fn().mockResolvedValue({ count: 1 }), evalFn });
-    expect(await svc.release(ctx, "k1")).toBe("RELEASED");
+    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row({ currency: null, requestFingerprint: FP })), updateMany: vi.fn().mockResolvedValue({ count: 1 }), evalFn });
+    expect((await svc.release(ctx, "k1")).outcome).toBe("RELEASED");
     expect(evalFn).not.toHaveBeenCalled();
   });
 
@@ -190,7 +245,7 @@ describe("SpendReservationService.settle / release — single guarded transition
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       evalFn: vi.fn().mockRejectedValue(new Error("down")),
     });
-    await expect(svc.release(ctx, "k1")).resolves.toBe("RELEASED");
+    await expect(svc.release(ctx, "k1")).resolves.toMatchObject({ outcome: "RELEASED" });
   });
 });
 
@@ -215,6 +270,13 @@ describe("SpendReservationService.expireDue", () => {
     const svc = makeService({ findMany, updateMany, evalFn });
     expect(await svc.expireDue(new Date())).toEqual(["t1", "t2"]); // one tenantId per expired hold
     expect(evalFn).toHaveBeenCalledTimes(4); // 2 rows × 2 periods
+  });
+
+  it("returns a slot only for expired holds that owned one (admitted / legacy), never for an un-admitted hold", async () => {
+    const findMany = vi.fn().mockResolvedValue([row({ id: "adm", tenantId: "t1", requestFingerprint: "a".repeat(64), admittedAt: new Date() }), row({ id: "pend", tenantId: "t2", requestFingerprint: "b".repeat(64) })]);
+    const updateMany = vi.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    const svc = makeService({ findMany, updateMany, evalFn: vi.fn().mockResolvedValue(0) });
+    expect(await svc.expireDue(new Date())).toEqual(["t1"]);
   });
 
   it("lowers no gauge for an expired currency-less hold", async () => {

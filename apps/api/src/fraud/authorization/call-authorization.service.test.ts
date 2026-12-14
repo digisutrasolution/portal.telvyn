@@ -57,8 +57,8 @@ function make(m: Mocks = {}) {
   const find = m.find ?? vi.fn().mockResolvedValue(null);
   const reserve = m.reserve ?? vi.fn().mockResolvedValue({ reservation: reservationView({ admittedAt: null }), created: true });
   const readReserved = m.readReserved ?? vi.fn().mockResolvedValue({});
-  const release = m.release ?? vi.fn().mockResolvedValue("RELEASED");
-  const settle = m.settle ?? vi.fn().mockResolvedValue("SETTLED");
+  const release = m.release ?? vi.fn().mockResolvedValue({ outcome: "RELEASED", returnsSlot: false });
+  const settle = m.settle ?? vi.fn().mockResolvedValue({ outcome: "SETTLED", returnsSlot: true });
   const admit = m.admit ?? vi.fn().mockResolvedValue(true);
   const acquireConcurrent = m.acquireConcurrent ?? vi.fn().mockResolvedValue(1);
   const recordCall = m.recordCall ?? vi.fn().mockResolvedValue(undefined);
@@ -131,13 +131,14 @@ describe("authorizeCall — replay (F-BC-07, F-BC-05)", () => {
     expect(decide).not.toHaveBeenCalled();
   });
 
-  it("a concurrent retry that loses the create race returns its own gauge slot and replays", async () => {
-    const { svc, releaseConcurrent, recordCall, admit } = make({
+  it("a concurrent retry that loses the create race takes NO slot and replays", async () => {
+    const { svc, acquireConcurrent, releaseConcurrent, recordCall, admit } = make({
       reserve: vi.fn().mockResolvedValue({ reservation: reservationView({ id: "winner" }), created: false }),
     });
     const r = await svc.authorizeCall(ctx, input);
     expect(r).toMatchObject({ decision: "ALLOW", reservationId: "winner" });
-    expect(releaseConcurrent).toHaveBeenCalledOnce(); // its own slot, not the winner's
+    expect(acquireConcurrent).not.toHaveBeenCalled();
+    expect(releaseConcurrent).not.toHaveBeenCalled();
     expect(recordCall).not.toHaveBeenCalled();
     expect(admit).not.toHaveBeenCalled();
   });
@@ -158,13 +159,13 @@ describe("authorizeCall — decide (pre-state)", () => {
 });
 
 describe("authorizeCall — ALLOW commit", () => {
-  it("acquires the slot, reserves in the limits' currency with the fingerprint, records, and admits", async () => {
+  it("reserves in the limits' currency with the fingerprint, THEN acquires the slot, records, and admits", async () => {
     const { svc, reserve, acquireConcurrent, recordCall, admit, release, releaseConcurrent, alertOnDecision } = make({
       decide: vi.fn().mockResolvedValue(decision({ spendCurrency: "EUR" })),
     });
     const r = await svc.authorizeCall(ctx, input);
     expect(r).toMatchObject({ decision: "ALLOW", callKey: "call-1", reservationId: "resv-1" });
-    expect(acquireConcurrent.mock.invocationCallOrder[0]).toBeLessThan(reserve.mock.invocationCallOrder[0]);
+    expect(reserve.mock.invocationCallOrder[0]).toBeLessThan(acquireConcurrent.mock.invocationCallOrder[0]);
     expect(reserve).toHaveBeenCalledWith(ctx, expect.objectContaining({ idempotencyKey: "call-1", amountMicros: 1000, currency: "EUR", requestFingerprint: FP }));
     expect(recordCall).toHaveBeenCalledOnce();
     expect(admit).toHaveBeenCalledWith(ctx, "resv-1");
@@ -179,13 +180,13 @@ describe("authorizeCall — ALLOW commit", () => {
     expect(reserve).toHaveBeenCalledWith(ctx, expect.objectContaining({ currency: null }));
   });
 
-  it("denies when the hold was finalized under the in-flight authorization (admit fails) — no extra release", async () => {
+  it("denies when the hold was finalized under the in-flight authorization (admit fails), returning its OWN slot once", async () => {
     const { svc, releaseConcurrent, release } = make({ admit: vi.fn().mockResolvedValue(false) });
     const r = await svc.authorizeCall(ctx, input);
     expect(r.decision).toBe("DENY");
     expect(r.reasons[0].code).toBe("DUPLICATE_CALL_KEY");
-    expect(releaseConcurrent).not.toHaveBeenCalled(); // the finalizer already returned the slot
-    expect(release).not.toHaveBeenCalled();
+    expect(releaseConcurrent).toHaveBeenCalledOnce(); // the un-admitted hold never owned the slot; we do
+    expect(release).not.toHaveBeenCalled(); // the finalizer already returned the spend
   });
 
   it("enforces the concurrent cap on the POST-acquire count, compensating + alerting on breach", async () => {
@@ -197,19 +198,19 @@ describe("authorizeCall — ALLOW commit", () => {
     expect(r.decision).toBe("DENY");
     expect(r.reasons[0].code).toBe("CONCURRENT_CALLS_EXCEEDED");
     expect(release).toHaveBeenCalledOnce();
-    expect(releaseConcurrent).toHaveBeenCalledOnce(); // this request released the hold → returns its slot
+    expect(releaseConcurrent).toHaveBeenCalledOnce(); // our own (pre-admission) slot
     expect(recordCall).not.toHaveBeenCalled();
     expect(alertOnDecision).toHaveBeenCalledOnce();
   });
 
-  it("on a cap breach whose hold a concurrent abandon already released, returns no slot a second time", async () => {
+  it("on a cap breach whose hold a concurrent abandon already released, still returns exactly its own slot", async () => {
     const { svc, releaseConcurrent } = make({
       decide: vi.fn().mockResolvedValue(decision({ velocityLimits: [{ metric: "CONCURRENT_CALLS", limit: 1 }] })),
       acquireConcurrent: vi.fn().mockResolvedValue(2),
-      release: vi.fn().mockResolvedValue("ALREADY_RELEASED"),
+      release: vi.fn().mockResolvedValue({ outcome: "ALREADY_RELEASED", returnsSlot: false }),
     });
     expect((await svc.authorizeCall(ctx, input)).decision).toBe("DENY");
-    expect(releaseConcurrent).not.toHaveBeenCalled();
+    expect(releaseConcurrent).toHaveBeenCalledOnce();
   });
 
   it("enforces a period spend cap against the same-currency reserved total, compensating", async () => {
@@ -227,17 +228,18 @@ describe("authorizeCall — ALLOW commit", () => {
     expect(recordCall).not.toHaveBeenCalled();
   });
 
-  it("fails closed without taking anything when the gauge cannot be acquired (Redis down)", async () => {
-    const { svc, reserve, releaseConcurrent } = make({ acquireConcurrent: vi.fn().mockRejectedValue(new Error("redis down")) });
+  it("fails closed when the slot cannot be acquired (Redis down), returning the hold's spend and taking no slot", async () => {
+    const { svc, release, releaseConcurrent } = make({ acquireConcurrent: vi.fn().mockRejectedValue(new Error("redis down")) });
     await expect(svc.authorizeCall(ctx, input)).rejects.toThrow("redis down");
-    expect(reserve).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
     expect(releaseConcurrent).not.toHaveBeenCalled();
   });
 
-  it("fails closed and returns its slot when the hold cannot be placed", async () => {
-    const { svc, releaseConcurrent, release } = make({ reserve: vi.fn().mockRejectedValue(new Error("db down")) });
+  it("fails closed without taking a slot when the hold cannot be placed", async () => {
+    const { svc, acquireConcurrent, releaseConcurrent, release } = make({ reserve: vi.fn().mockRejectedValue(new Error("db down")) });
     await expect(svc.authorizeCall(ctx, input)).rejects.toThrow("db down");
-    expect(releaseConcurrent).toHaveBeenCalledOnce();
+    expect(acquireConcurrent).not.toHaveBeenCalled();
+    expect(releaseConcurrent).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
   });
 
@@ -249,29 +251,35 @@ describe("authorizeCall — ALLOW commit", () => {
   });
 });
 
-describe("lifecycle — the slot is returned only by the transitioning request (F-BC-05)", () => {
-  it("completeCall settles and returns the slot when it performed the transition", async () => {
+describe("lifecycle — the slot is returned only for a transition of an ADMITTED hold (F-BC-05)", () => {
+  it("completeCall settles and returns the slot when it transitioned an admitted hold", async () => {
     const { svc, settle, releaseConcurrent } = make();
     expect(await svc.completeCall(ctx, "call-1", 777)).toBe("SETTLED");
     expect(settle).toHaveBeenCalledWith(ctx, "call-1", 777);
     expect(releaseConcurrent).toHaveBeenCalledOnce();
   });
 
+  it("completeCall of an un-admitted hold (authorization still in flight) returns no slot", async () => {
+    const { svc, releaseConcurrent } = make({ settle: vi.fn().mockResolvedValue({ outcome: "SETTLED", returnsSlot: false }) });
+    expect(await svc.completeCall(ctx, "call-1", 1)).toBe("SETTLED");
+    expect(releaseConcurrent).not.toHaveBeenCalled();
+  });
+
   it.each(["ALREADY_SETTLED", "ALREADY_RELEASED", "ALREADY_EXPIRED", "NO_HOLD"] as const)("completeCall returns no slot on %s", async (outcome) => {
-    const { svc, releaseConcurrent } = make({ settle: vi.fn().mockResolvedValue(outcome) });
+    const { svc, releaseConcurrent } = make({ settle: vi.fn().mockResolvedValue({ outcome, returnsSlot: false }) });
     expect(await svc.completeCall(ctx, "call-1", 1)).toBe(outcome);
     expect(releaseConcurrent).not.toHaveBeenCalled();
   });
 
-  it("abandonCall releases the hold and returns the slot when it performed the transition", async () => {
-    const { svc, release, releaseConcurrent } = make();
+  it("abandonCall releases the hold and returns the slot when it transitioned an admitted hold", async () => {
+    const { svc, release, releaseConcurrent } = make({ release: vi.fn().mockResolvedValue({ outcome: "RELEASED", returnsSlot: true }) });
     expect(await svc.abandonCall(ctx, "call-1")).toBe("RELEASED");
     expect(release).toHaveBeenCalledWith(ctx, "call-1");
     expect(releaseConcurrent).toHaveBeenCalledOnce();
   });
 
   it.each(["ALREADY_SETTLED", "ALREADY_RELEASED", "ALREADY_EXPIRED", "NO_HOLD"] as const)("abandonCall returns no slot on %s", async (outcome) => {
-    const { svc, releaseConcurrent } = make({ release: vi.fn().mockResolvedValue(outcome) });
+    const { svc, releaseConcurrent } = make({ release: vi.fn().mockResolvedValue({ outcome, returnsSlot: false }) });
     expect(await svc.abandonCall(ctx, "call-1")).toBe(outcome);
     expect(releaseConcurrent).not.toHaveBeenCalled();
   });

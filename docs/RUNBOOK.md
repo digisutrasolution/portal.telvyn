@@ -501,24 +501,37 @@ not the sweep.
 
 ### Finalization and replay semantics (Wave 2, F-BC-05..F-BC-08)
 
-Every hold owns exactly one concurrent-gauge slot, returned exactly once — by the
-request (or sweep) that moves the hold out of ACTIVE with a status-guarded update.
-Retried or duplicate `complete` / `abandon` calls are therefore safe: they still
-answer `204` but return nothing a second time, and the API logs
-`complete|abandon callKey finalized=ALREADY_SETTLED|ALREADY_RELEASED|ALREADY_EXPIRED|NO_HOLD`.
+Only the request that creates a hold takes a concurrent-gauge slot. Until the hold
+is admitted (every cap passed) that request owns the slot and returns it itself on
+any deny or failure; once admitted, the slot is returned exactly once — by the
+request (or sweep) that moves the admitted hold out of ACTIVE with a status-guarded
+update. Retried or duplicate `complete` / `abandon` calls are therefore safe: they
+still answer `204` but return nothing a second time, and the API logs
+`complete|abandon callKey finalized=<outcome> … (no slot returned)`.
 A steady stream of those lines means the call path is retrying finalization —
 investigate the caller, not the gauge.
 
 | Signal | Meaning | Action |
 |---|---|---|
-| `409 CALL_KEY_REUSED` + fraud event `CALL_KEY_REUSED` | a `callKey` was reused with a different destination or estimate (or a `complete` repeated with a different actual cost) | treat as a misbehaving or compromised caller; the original hold is untouched |
-| DENY `idempotency/AUTHORIZATION_IN_PROGRESS` | a retry arrived while the original authorization was still deciding | caller retries after the original answer; never treat as ALLOW |
+| `409` problem `code: call_key_reused` (+ fraud event `CALL_KEY_REUSED` on `/authorize`) | a `callKey` was reused with a different destination or estimate, or a `/complete` was repeated with a different actual cost | treat as a misbehaving or compromised caller; the original hold is untouched. Retries that hit holds created before Wave 2 (no fingerprint) also get 409 — a one-off false positive during the cut-over |
+| DENY `idempotency/AUTHORIZATION_IN_PROGRESS` | a retry arrived while the original authorization was still deciding | caller retries after the original answer; never treat as ALLOW. If the original process crashed mid-authorization, every retry gets this until the 6 h TTL: recover with `/abandon` for that `callKey` (or use a new `callKey`) |
 | DENY `currency/CURRENCY_MISMATCH` (alerted) | the tenant's enabled spend limits use more than one currency | the tenant aligns its spend limits to one currency; no conversion is ever applied |
 
 Spend gauges are kept per currency: `fraud:spend:{tenantId}:{currency}:{DAILY|MONTHLY}`.
 Keys in the pre-Wave-2 format `fraud:spend:{tenantId}:{period}` are no longer read
-and expire with their window TTL. A hold with no currency (the tenant has no spend
-limit) is counted against no spend gauge.
+for decisions; holds created before Wave 2 (no fingerprint) are still returned to
+that legacy key when finalized or expired, so the new per-currency gauges are never
+lowered by money they did not count. The legacy keys expire with their window TTL.
+A hold with no currency (the tenant has no spend limit) is counted against no spend
+gauge.
+
+Known fail-safe residuals (over-count → extra denials, never an under-count): a
+`fraud:conc:{tenantId}` decrement lost to a Redis error after the database
+transition is not restored (the key has no TTL), and a process crash between
+acquiring the slot and admission leaves that slot taken. If a tenant's concurrent
+cap looks wedged with no live calls, compare `fraud:conc:{tenantId}` with its count
+of admitted ACTIVE `SpendReservation` rows and reset the key to that count while
+the tenant has no authorizations in flight.
 
 ## Authentication message delivery (TXSIG-DELIVERY-001; Phase 13-3C-V) — not deployed
 
