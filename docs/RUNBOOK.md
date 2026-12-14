@@ -525,6 +525,11 @@ lowered by money they did not count. The legacy keys expire with their window TT
 A hold with no currency (the tenant has no spend limit) is counted against no spend
 gauge.
 
+**Deploying this change:** do not run pre-Wave-2 and Wave-2 API instances side by
+side. An old instance releases the concurrent slot unconditionally, lowers the old
+spend key for new holds, and replays un-admitted holds as ALLOW. Drain call
+authorization (or stop all API instances) before starting the new version.
+
 Known fail-safe residuals (over-count → extra denials, never an under-count): a
 `fraud:conc:{tenantId}` decrement lost to a Redis error after the database
 transition is not restored (the key has no TTL), and a process crash between

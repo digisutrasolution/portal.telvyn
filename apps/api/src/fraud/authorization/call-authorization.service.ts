@@ -129,6 +129,11 @@ export class CallAuthorizationService {
       estimatedCostMicros: input.estimatedCostMicros,
     });
     if (decision.decision === "DENY") {
+      // A concurrent retry of this same call may have created (and counted) the hold
+      // after our idempotency lookup — e.g. its slot is what breached the concurrent
+      // cap here. Answer from that hold so every retry of one call gets one answer.
+      const raced = await this.reservations.find(ctx, input.callKey);
+      if (raced) return this.replay(input, raced, fingerprint);
       await this.alerts.alertOnDecision(decision, { correlationId: input.callKey });
       return this.deny(decision.reasons, decision.destinationE164, decision.destinationCountry);
     }
@@ -186,9 +191,18 @@ export class CallAuthorizationService {
       }
       return this.allow(input.callKey, hold.id, decision.destinationE164, decision.destinationCountry);
     } catch (e) {
-      // Compensate: return the (un-admitted) hold's spend and our own slot, then fail closed.
-      await this.reservations.release(ctx, input.callKey).catch(() => undefined);
-      await this.counters.releaseConcurrent(ctx.tenantId).catch(() => undefined);
+      // Compensate, then fail closed. Return our slot only once the hold is known to be
+      // finalized: if `release` itself fails, the row may even have been admitted by an
+      // ambiguous admit — the sweeper then returns the slot for it, so returning it here
+      // too could double-return. Leaving it is the fail-safe direction (over-count).
+      const released = await this.reservations.release(ctx, input.callKey).catch(() => null);
+      if (released !== null) {
+        // Ours to return unless the hold had been admitted and another finalizer already returned it.
+        const after = released.returnsSlot ? null : await this.reservations.find(ctx, input.callKey).catch(() => undefined);
+        if (released.returnsSlot || (after !== undefined && after?.admittedAt == null)) {
+          await this.counters.releaseConcurrent(ctx.tenantId).catch(() => undefined);
+        }
+      }
       throw e;
     }
   }

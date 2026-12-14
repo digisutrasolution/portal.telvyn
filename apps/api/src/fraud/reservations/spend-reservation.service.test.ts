@@ -36,11 +36,13 @@ interface Fakes {
   findMany?: ReturnType<typeof vi.fn>;
   updateMany?: ReturnType<typeof vi.fn>;
   baseFindFirst?: ReturnType<typeof vi.fn>;
+  queryRaw?: ReturnType<typeof vi.fn>;
   mget?: ReturnType<typeof vi.fn>;
   evalFn?: ReturnType<typeof vi.fn>;
 }
 function makeService(f: Fakes = {}) {
   const prisma = {
+    $queryRaw: f.queryRaw ?? vi.fn().mockResolvedValue([{ id: "r1" }]),
     scoped: { spendReservation: { findFirst: f.scopedFindFirst ?? vi.fn(), create: f.scopedCreate ?? vi.fn() } },
     spendReservation: {
       update: f.baseUpdate ?? vi.fn(),
@@ -88,7 +90,7 @@ describe("SpendReservationService.reserve", () => {
     const create = vi.fn().mockResolvedValue(row({ currency: null }));
     const evalFn = vi.fn();
     const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(null), scopedCreate: create, evalFn });
-    const v = await svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: null, ttlSeconds: 300 });
+    const v = await svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: null, requestFingerprint: "f".repeat(64), ttlSeconds: 300 });
     expect(v.reservation.currency).toBeNull();
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ currency: null }) }));
     expect(evalFn).not.toHaveBeenCalled();
@@ -98,17 +100,26 @@ describe("SpendReservationService.reserve", () => {
     const create = vi.fn();
     const evalFn = vi.fn();
     const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row({ amountMicros: 7000n })), scopedCreate: create, evalFn });
-    const v = await svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", ttlSeconds: 300 });
+    const v = await svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 });
     expect(v.created).toBe(false);
     expect(v.reservation.amountMicros).toBe(7000);
     expect(create).not.toHaveBeenCalled();
     expect(evalFn).not.toHaveBeenCalled();
   });
 
+  it("fails closed with nothing counted when the row id cannot be allocated", async () => {
+    const evalFn = vi.fn();
+    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(null), queryRaw: vi.fn().mockRejectedValue(new Error("db down")), evalFn });
+    await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 })).rejects.toThrow(
+      ReserveFailedError,
+    );
+    expect(evalFn).not.toHaveBeenCalled();
+  });
+
   it("fails closed with nothing created when the gauge cannot be raised", async () => {
     const create = vi.fn();
     const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(null), scopedCreate: create, evalFn: vi.fn().mockRejectedValue(new Error("down")) });
-    await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", ttlSeconds: 300 })).rejects.toThrow(ReserveFailedError);
+    await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 })).rejects.toThrow(ReserveFailedError);
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -117,41 +128,45 @@ describe("SpendReservationService.reserve", () => {
     const findFirst = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(row({ amountMicros: 9000n }));
     const evalFn = vi.fn().mockResolvedValue(0);
     const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(err), evalFn });
-    const v = await svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", ttlSeconds: 300 });
+    const v = await svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 });
     expect(v.created).toBe(false);
     expect(v.reservation.amountMicros).toBe(9000);
     expect(evalFn).toHaveBeenCalledTimes(3); // 1 atomic raise + 2 window lowers of our own 5000
     expect(evalFn.mock.calls[1][3]).toBe("5000");
   });
 
-  it("an ambiguous create (row absent on re-read) lowers its own increment and fails closed", async () => {
+  it("an ambiguous create (our pre-allocated row absent on re-read) lowers its own increment and fails closed", async () => {
     const findFirst = vi.fn().mockResolvedValue(null);
     const evalFn = vi.fn().mockResolvedValue(0);
-    const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(new Error("connection reset")), evalFn });
+    const svc = makeService({ scopedFindFirst: findFirst, baseFindFirst: vi.fn().mockResolvedValue(null), scopedCreate: vi.fn().mockRejectedValue(new Error("connection reset")), evalFn });
     await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 })).rejects.toThrow(
       ReserveFailedError,
     );
     expect(evalFn).toHaveBeenCalledTimes(3);
   });
 
-  it("an ambiguous create that DID commit retires our row with a guarded release and lowers spend once", async () => {
-    const committed = row({ requestFingerprint: "f".repeat(64), admittedAt: null });
-    const findFirst = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(committed);
+  it("an ambiguous create that DID commit retires OUR row (by its pre-allocated id) with a guarded release and lowers spend once", async () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const evalFn = vi.fn().mockResolvedValue(0);
-    const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(new Error("connection reset")), updateMany, evalFn });
+    const svc = makeService({
+      scopedFindFirst: vi.fn().mockResolvedValue(null),
+      baseFindFirst: vi.fn().mockResolvedValue({ id: "r1" }),
+      scopedCreate: vi.fn().mockRejectedValue(new Error("connection reset")),
+      updateMany,
+      evalFn,
+    });
     await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 })).rejects.toThrow(
       ReserveFailedError,
     );
-    expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ status: "ACTIVE" }), data: expect.objectContaining({ status: "RELEASED" }) }));
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "r1", tenantId: "t1", status: "ACTIVE", admittedAt: null }, data: expect.objectContaining({ status: "RELEASED" }) }),
+    );
     expect(evalFn).toHaveBeenCalledTimes(3);
   });
 
   it("an ambiguous create whose row someone else already finalized does not lower spend again", async () => {
-    const committed = row({ requestFingerprint: "f".repeat(64), admittedAt: null });
-    const findFirst = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(committed);
     const evalFn = vi.fn().mockResolvedValue(0);
-    const svc = makeService({ scopedFindFirst: findFirst, scopedCreate: vi.fn().mockRejectedValue(new Error("reset")), updateMany: vi.fn().mockResolvedValue({ count: 0 }), evalFn });
+    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(null), baseFindFirst: vi.fn().mockResolvedValue({ id: "r1" }), scopedCreate: vi.fn().mockRejectedValue(new Error("reset")), updateMany: vi.fn().mockResolvedValue({ count: 0 }), evalFn });
     await expect(svc.reserve(ctx, { idempotencyKey: "k1", amountMicros: 5000, currency: "USD", requestFingerprint: "f".repeat(64), ttlSeconds: 300 })).rejects.toThrow(
       ReserveFailedError,
     );

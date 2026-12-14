@@ -158,6 +158,20 @@ describe("authorizeCall — decide (pre-state)", () => {
   });
 });
 
+describe("authorizeCall — pre-state DENY racing a concurrent retry", () => {
+  it("answers from the hold a concurrent retry created after our lookup, without alerting", async () => {
+    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(reservationView({ admittedAt: null }));
+    const { svc, reserve, alertOnDecision } = make({
+      find,
+      decide: vi.fn().mockResolvedValue(decision({ decision: denyDecision("velocity", "CONCURRENT_CALLS_EXCEEDED") })),
+    });
+    const r = await svc.authorizeCall(ctx, input);
+    expect(r.reasons[0].code).toBe("AUTHORIZATION_IN_PROGRESS");
+    expect(reserve).not.toHaveBeenCalled();
+    expect(alertOnDecision).not.toHaveBeenCalled();
+  });
+});
+
 describe("authorizeCall — ALLOW commit", () => {
   it("reserves in the limits' currency with the fingerprint, THEN acquires the slot, records, and admits", async () => {
     const { svc, reserve, acquireConcurrent, recordCall, admit, release, releaseConcurrent, alertOnDecision } = make({

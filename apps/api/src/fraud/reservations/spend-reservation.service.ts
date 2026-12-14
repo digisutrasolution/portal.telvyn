@@ -63,8 +63,8 @@ export interface ReserveInput {
   amountMicros: number;
   /** The tenant's spend-limit currency, or null when none determined one (F-BC-08). Never defaulted. */
   currency: Currency | null;
-  /** SHA-256 hex of the canonical authorize request (F-BC-07). */
-  requestFingerprint?: string | null;
+  /** SHA-256 hex of the canonical authorize request (F-BC-07). Required: a row without one is treated as a pre-Wave-2 legacy hold. */
+  requestFingerprint: string;
   /** Ties the hold to the call attempt. */
   correlationId?: string;
   /** How long the hold stays ACTIVE before the sweeper returns it. */
@@ -171,6 +171,15 @@ export class SpendReservationService {
     if (existing) return { reservation: this.view(existing), created: false };
 
     const amount = BigInt(input.amountMicros);
+    // Allocate the row id first (as the financial audit writer does) so an ambiguous
+    // create can later be resolved against THIS request's row only.
+    let id: string;
+    try {
+      const ids = await this.prisma.$queryRaw<Array<{ id: string }>>`SELECT uuidv7()::text AS id`;
+      id = ids[0].id;
+    } catch {
+      throw new ReserveFailedError(); // nothing counted, nothing created
+    }
     if (input.currency !== null) {
       const now = new Date();
       try {
@@ -191,11 +200,12 @@ export class SpendReservationService {
     try {
       const row = await this.prisma.scoped.spendReservation.create({
         data: {
+          id,
           tenantId: ctx.tenantId, // server-derived; scoped client re-asserts it
           idempotencyKey: input.idempotencyKey,
           amountMicros: amount,
           currency: input.currency,
-          requestFingerprint: input.requestFingerprint ?? null,
+          requestFingerprint: input.requestFingerprint,
           correlationId: input.correlationId ?? null,
           expiresAt: new Date(Date.now() + input.ttlSeconds * 1000),
         },
@@ -209,29 +219,28 @@ export class SpendReservationService {
         if (won) return { reservation: this.view(won), created: false };
         throw new ReserveFailedError();
       }
-      // Ambiguous failure: the INSERT may have committed. If an un-admitted row with
-      // our fingerprint exists, retire it with a guarded transition — that settles
+      // Ambiguous failure: the INSERT may have committed. If OUR row (by its
+      // pre-allocated id) exists, retire it with a guarded transition — that settles
       // our increment against it. Otherwise our increment is orphaned: lower it.
-      await this.retireAmbiguous(ctx, input, amount).catch(() => undefined);
+      await this.retireAmbiguous(ctx, id, input.currency, amount).catch(() => undefined);
       throw new ReserveFailedError();
     }
   }
 
-  /** See `reserve`: resolve an ambiguous create without leaving spend counted for a row nobody owns. */
-  private async retireAmbiguous(ctx: TenantContext, input: ReserveInput, amount: bigint): Promise<void> {
-    const row = await this.prisma.scoped.spendReservation.findFirst({ where: { idempotencyKey: input.idempotencyKey } });
-    const ours = row !== null && row.admittedAt === null && row.requestFingerprint !== null && row.requestFingerprint === (input.requestFingerprint ?? null);
-    if (!ours) {
-      await this.releaseGauge(ctx.tenantId, input.currency, amount, false);
+  /** See `reserve`: resolve an ambiguous create of row `id` without leaving spend counted for a row nobody owns. */
+  private async retireAmbiguous(ctx: TenantContext, id: string, currency: Currency | null, amount: bigint): Promise<void> {
+    const row = await this.prisma.spendReservation.findFirst({ where: { id, tenantId: ctx.tenantId }, select: { id: true } });
+    if (!row) {
+      await this.releaseGauge(ctx.tenantId, currency, amount, false); // never committed
       return;
     }
+    // Our row committed. Nobody else can have admitted it (only its creator admits),
+    // but guard anyway; a concurrent finalizer that won already lowered its spend once.
     const res = await this.prisma.spendReservation.updateMany({
-      where: { id: row.id, tenantId: ctx.tenantId, status: "ACTIVE" },
+      where: { id, tenantId: ctx.tenantId, status: "ACTIVE", admittedAt: null },
       data: { status: "RELEASED", releasedAt: new Date() },
     });
-    // count 1: we retired it — our increment is its spend; lower it once.
-    // count 0: someone else transitioned it and already lowered its spend once.
-    if (res.count === 1) await this.releaseGauge(ctx.tenantId, input.currency, amount, false);
+    if (res.count === 1) await this.releaseGauge(ctx.tenantId, currency, amount, false);
   }
 
   /**
