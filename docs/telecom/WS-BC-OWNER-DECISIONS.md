@@ -76,3 +76,7 @@ routes as built for the `telvyn.v1.yaml` lease; Part B is the money-safe target)
 `docs/telecom/EDGE_SERVICE_PRINCIPAL_PROPOSAL.md`. The code fixes for F-BC-05..08 belong to a
 separately authorized fraud-plane slice. They are required **before any billing↔fraud integration**
 (ADR-0022 X-4) and before any live traffic.
+
+> **Status 2026-12-14:** F-BC-05..08 are fixed on `main` by PR #59 (merge `17487db`, migration 54;
+> Wave 2 fraud remediation; see `docs/PROJECT_STATE.md` and `docs/RUNBOOK.md`). F-BC-01..04 remain open
+> as documented above.

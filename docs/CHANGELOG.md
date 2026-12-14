@@ -161,6 +161,8 @@ Format: Keep a Changelog; SemVer once releases begin.
     - F-BC-07: a call-key replay ignores the request payload.
     - F-BC-08: spend holds are always stored as USD.
     - F-BC-05..08 are escalated to the owner for a separately authorized fraud-plane fix slice.
+    - *Update 2026-12-14:* F-BC-05..08 are fixed on `main` by PR #59 (merge `17487db`; Wave 2 fraud
+      remediation, migration 54). The findings below are kept as the original design-time record.
 - 2026-12-04 — **Launch C0: parallel-workstream test environments and launch control
   (`docs/LAUNCH_CONTROL.md`).** Branch `chore/launch-c0-test-environments` from `main` `f32a378`; no
   migration (still 47); no application code; not deployed. Owner decisions D9 (5434/6381 protected) and

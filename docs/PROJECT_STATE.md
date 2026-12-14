@@ -45,7 +45,8 @@
 >   - owner decisions OD-B01..B12 and OD-C01..C17;
 >   - findings F-BC-01..08, of which F-BC-05 is HIGH: retried call finalization can defeat the
 >     concurrent-call cap. F-BC-05..08 need a separately authorized fraud-plane fix before any live
->     traffic or billing↔fraud integration.
+>     traffic or billing↔fraud integration. **Fixed 2026-12-14 by PR #59 (`17487db`)** — see
+>     "Wave 2 — fraud remediation F-BC-05..F-BC-08".
 > - Phase 14 build is gated on OD-C01, DB-005 and ADR-0034.
 
 **Phase 13-1B+C MERGED (`main`, PR #21) — atomic financial ledger foundation
