@@ -3,6 +3,12 @@ import { NextRequest, NextResponse } from "next/server";
 /**
  * Nonce-based Content-Security-Policy (pre-Phase-12 hardening).
  *
+ * Next.js 16 proxy (WEB-NEXT16-001; formerly src/middleware.ts). The proxy always runs on
+ * the Node.js runtime (Edge is not supported for proxy); the code uses only Web-standard
+ * globals (crypto.getRandomValues, btoa, Headers), so the policy is unchanged. The CSP
+ * contract is pinned by src/csp.test.ts. Do not enable cacheComponents / PPR: they are
+ * incompatible with a per-request nonce CSP.
+ *
  * PRODUCTION ONLY: a strict, per-request nonce CSP. Next.js reads the nonce
  * from the request's `content-security-policy` header and stamps it onto its
  * own inline scripts (hydration/RSC flight); next-themes gets the same nonce
@@ -32,7 +38,7 @@ function apiConnectOrigin(): string {
   }
 }
 
-export function middleware(request: NextRequest): NextResponse {
+export function proxy(request: NextRequest): NextResponse {
   if (process.env.NODE_ENV !== "production") {
     return NextResponse.next();
   }

@@ -79,7 +79,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22 # Node 20 is EOL (2026-04-30); Next 16 needs >= 20.9 (WEB-NEXT16-001)
           cache: pnpm
 
       - name: Install (frozen lockfile)
@@ -251,7 +251,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22 # Node 20 is EOL (2026-04-30); Next 16 needs >= 20.9 (WEB-NEXT16-001)
           cache: pnpm
       - name: Install (frozen lockfile)
         run: pnpm install --frozen-lockfile
