@@ -249,7 +249,7 @@ findings across the four images are both in `postcss` 8.4.31 at
   also includes the non-fixable Debian 12 OS findings (e.g. `zlib1g` CVE-2023-45853: minizip, not used by the
   runtime; util-linux, ncurses, systemd, perl, gzip, acl HIGH with no Debian fix).
 
-### Durable fix: Next.js 16 (WEB-NEXT16-001, ADR-0034 Proposed, 2026-12-14)
+### Durable fix: Next.js 16 (WEB-NEXT16-001, ADR-0034 Accepted 2026-12-14)
 
 - `next` 16.5.1 pins `postcss@8.5.23`, which fixes all four advisories above (EXECUTED registry). The lockfile no
   longer contains `postcss@8.4.31` (SOURCE-INSPECTED `pnpm-lock.yaml` on `feat/ws-d-next16-upgrade`).

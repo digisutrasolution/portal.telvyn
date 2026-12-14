@@ -194,7 +194,7 @@ ok/danger. Destructive actions use `--danger` and are spatially separated.
 - No page-level horizontal scroll ever; wide content scrolls in-container.
 - `min-h-dvh`, viewport meta, zoom never disabled.
 - **Supported browsers:** Chrome / Edge / Firefox 111+ and Safari 16.4+. This is the Next.js 16 support floor
-  (ADR-0034, Proposed) and is acceptable for an operator console.
+  (ADR-0034, Accepted 2026-12-14) and is acceptable for an operator console.
 
 ---
 
