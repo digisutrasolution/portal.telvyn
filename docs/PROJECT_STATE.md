@@ -1529,3 +1529,19 @@ Owner-authorized (Step 11). Branch `fix/wave2-fraud-fbc-05-08` (worktree `portal
   operator resets it (RUNBOOK) — an automatic reconcile from admitted ACTIVE holds is a follow-up; a crash
   between slot acquisition and admission also leaves that slot taken (fail-safe); the estimate stays optional on this route (OD-C17
   direction applies to the future prepaid admission gate, not yet built).
+
+## WEB-NEXT16-001 — Next.js 16 upgrade (WS-D, 2026-12-14; Proposed, not merged, not deployed)
+
+Branch `feat/ws-d-next16-upgrade` (worktree `portal.telvyn-ws-d-next16`, base `main` `5869730`, 54 migrations; no
+migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
+- **Upgrade:**
+  - `next` 15.5.29 → **16.5.1** (exact pin);
+  - React / React DOM 19.2.8 → 19.3.1;
+  - `@types/react` 19.3.3, `@types/react-dom` 19.3.0;
+  - `postcss` 8.4.31 → 8.5.23, which closes the four SEC-IMG-POSTCSS-001 advisories in the toolchain.
+- **CSP:** `src/middleware.ts` → `src/proxy.ts` (Node.js runtime). The CSP is pinned by the new
+  `src/csp.test.ts` and `e2e/csp.spec.ts`.
+- **Config:** tracing-exclude keys `"/**"` and `"next-server"`.
+- **CI:** `ci.yml` moves from Node 20 (EOL) to Node 22.
+- **Evidence and gates:** see `portal.telvyn-launch/checkpoints/WS-D-NEXT16-UPGRADE-2026-12-14.md`. Merge needs
+  the 4 required checks and owner acceptance of ADR-0034.

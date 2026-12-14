@@ -37,3 +37,4 @@ ADR that references the old one. Template: `template.md`.
 | 0030 | PostgreSQL Row-Level Security for tenant isolation (data-layer enforcement) | **Proposed** (WS-E, launch Wave 1; not accepted; would supersede 0005; prototype on profile `ws-e` only after owner approval) |
 | 0032 | SIP edge architecture: signalling, media, admission, call lifecycle | Proposed (WS-B; not accepted; owner decisions OD-B01…OD-B12) |
 | 0033 | Call/leg identity, CDR delivery, tariffs, rating, reservation and settlement contracts | Proposed (WS-C; not accepted; no monetary policy chosen — OD-C01…OD-C17) |
+| 0034 | Frontend framework version: Next.js 16 | **Proposed** (WS-D, WEB-NEXT16-001; would supersede only the version clause of 0002; owner acceptance required before merge) |

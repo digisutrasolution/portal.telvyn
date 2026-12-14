@@ -2,7 +2,7 @@ import path from "node:path";
 import type { NextConfig } from "next";
 
 // HSTS is production-only so local HTTP dev is never pinned to HTTPS.
-// CSP is NOT set here — it is per-request (nonce-based) in src/middleware.ts.
+// CSP is NOT set here — it is per-request (nonce-based) in src/proxy.ts.
 const isProd = process.env.NODE_ENV === "production";
 
 // Container builds only (apps/web/Dockerfile sets NEXT_OUTPUT=standalone): emit the
@@ -20,11 +20,15 @@ const nextConfig: NextConfig = {
     ? {
         output: "standalone" as const,
         outputFileTracingRoot: path.resolve(process.cwd(), "../.."),
-        // SEC-IMG-POSTCSS-001: next 15.5.x pins postcss 8.4.31 (CVE-2026-45623, CVE-2026-73646 HIGH;
-        // fixed only in postcss >= 8.5.19, shipped by Next 16). PostCSS is a build-time dependency:
-        // next/dist/server, /lib, /shared and /client never load it (source-inspected), so it is kept
-        // out of the runtime trace instead of overriding Next's pinned version.
-        outputFileTracingExcludes: { "*": ["**/node_modules/.pnpm/postcss@*/**", "**/node_modules/postcss/**"] },
+        // SEC-IMG-POSTCSS-001 (defence in depth): Next 15.5.x pinned postcss 8.4.31 (CVE-2026-45623,
+        // CVE-2026-73646 HIGH; CVE-2026-69153, CVE-2026-41305 MEDIUM; all fixed in postcss 8.5.23, which
+        // Next 16.5.1 pins). PostCSS is build-time only (the server runtime never loads it), so it stays
+        // out of the runtime trace. Next 16 keys are route globs matched against route paths, plus
+        // "next-server" for the production server trace (route globs starting with "/" do not apply
+        // to it): both are listed so neither trace can carry PostCSS.
+        outputFileTracingExcludes: Object.fromEntries(
+          ["/**", "next-server"].map((key) => [key, ["**/node_modules/.pnpm/postcss@*/**", "**/node_modules/postcss/**"]]),
+        ),
       }
     : {}),
   // Defaults to ".next"; overridable so a build can run beside a live dev
