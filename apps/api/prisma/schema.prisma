@@ -1263,7 +1263,14 @@ model SpendReservation {
   // Reserved (estimated) cost in integer micros; actual recorded on settle.
   amountMicros   BigInt
   settledMicros  BigInt?
-  currency       Currency               @default(USD)
+  // F-BC-08: the currency of the tenant's spend limits; NULL when no limit
+  // determined one (then counted against no spend gauge). Never defaulted.
+  currency       Currency?
+  // F-BC-07: SHA-256 hex of the canonical authorize request (replay check).
+  requestFingerprint String?
+  // F-BC-05: set once the authorizing request passed every cap (replays of an
+  // un-admitted ACTIVE hold are denied, never ALLOWed).
+  admittedAt     DateTime?
   status         SpendReservationStatus @default(ACTIVE)
   // Ties to the call attempt; set by the future call-authorization path.
   correlationId  String?

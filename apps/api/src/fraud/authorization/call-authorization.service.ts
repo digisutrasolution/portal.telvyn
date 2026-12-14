@@ -1,8 +1,9 @@
-import { Injectable } from "@nestjs/common";
+import { createHash } from "node:crypto";
+import { ConflictException, Injectable, Logger } from "@nestjs/common";
 import type { TenantContext } from "@/authz/tenant-context";
 import { normalizeE164 } from "@/telecom/dids/e164";
 import { VelocityCounterService } from "../counters/velocity-counter.service";
-import { SpendReservationService } from "../reservations/spend-reservation.service";
+import { SpendReservationService, transitioned, type FinalizeOutcome, type SpendReservationView } from "../reservations/spend-reservation.service";
 import { FraudAlertService } from "../alerts/fraud-alert.service";
 import { FraudAuthorizationService } from "./fraud-authorization.service";
 import type { FraudDecision, FraudDecisionReason } from "./fraud-decision";
@@ -40,8 +41,28 @@ import type { FraudDecision, FraudDecisionReason } from "./fraud-decision";
  * Lifecycle: the caller reports the call's end so held resources are returned —
  * `completeCall` (settle the actual cost + release the concurrent gauge) or
  * `abandonCall` (release the hold + the gauge). An authorization that is never
- * finalized is swept by the reservation TTL (12R-6); the concurrent gauge for
- * such a leak self-heals on release-floor / a later reconcile.
+ * finalized is swept by the reservation TTL (12R-6), which also returns its
+ * concurrent-gauge slot (12R-9).
+ *
+ * **Gauge ownership (Wave 2, F-BC-05).** Every hold owns exactly one
+ * concurrent-gauge slot, and that slot is returned exactly once — by whichever
+ * request (or the sweeper) moves the hold out of ACTIVE with a status-guarded
+ * update (F-BC-06). To keep that true under retries and races:
+ *  - the slot is acquired BEFORE the hold is created, so a hold never exists
+ *    without its slot (an abandon racing an in-flight authorization returns a
+ *    slot that really was taken);
+ *  - a request that acquired a slot but did not create the hold (a concurrent
+ *    retry that lost the create race) returns its own slot at once;
+ *  - complete / abandon return the slot only when THEIR request transitioned the
+ *    hold (never on ALREADY_* / NO_HOLD);
+ *  - a hold is ADMITTED only after every cap passed; a replay of an ACTIVE but
+ *    un-admitted hold is denied (AUTHORIZATION_IN_PROGRESS), and an in-flight
+ *    authorization whose hold was finalized under it denies itself.
+ *
+ * **Replay safety (F-BC-07).** The hold stores a SHA-256 fingerprint of the
+ * canonical request (normalized destination + estimate). A replay with the same
+ * callKey and a different fingerprint is 409 `CALL_KEY_REUSED` (alerted), never
+ * an ALLOW for the original hold.
  */
 
 /** How long an authorized call holds its reservation before the TTL sweeper returns it (max call duration). */
@@ -68,8 +89,25 @@ export interface CallAuthorization {
   reservationId: string | null;
 }
 
+/**
+ * SHA-256 (hex) of the canonical authorize request: the normalized destination
+ * (or the trimmed raw value when it does not normalize) and the estimate as an
+ * integer string. Equivalent spellings of one number fingerprint identically.
+ */
+export function authorizeFingerprint(destinationRaw: string, estimatedCostMicros: number | undefined): string {
+  const norm = normalizeE164(destinationRaw);
+  const canonical = JSON.stringify({
+    v: 1,
+    destination: norm.ok ? norm.value.e164 : `raw:${destinationRaw.trim()}`,
+    estimatedCostMicros: String(estimatedCostMicros ?? 0),
+  });
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
 @Injectable()
 export class CallAuthorizationService {
+  private readonly logger = new Logger(CallAuthorizationService.name);
+
   constructor(
     private readonly authorization: FraudAuthorizationService,
     private readonly counters: VelocityCounterService,
@@ -79,20 +117,15 @@ export class CallAuthorizationService {
 
   /** Authorize a live call: decide, and on ALLOW commit the enforcing side effects. */
   async authorizeCall(ctx: TenantContext, input: AuthorizeCallInput): Promise<CallAuthorization> {
+    const fingerprint = authorizeFingerprint(input.destinationRaw, input.estimatedCostMicros);
+
     // 1. Idempotency — a retry of an already-authorized call takes nothing twice.
     const existing = await this.reservations.find(ctx, input.callKey);
-    if (existing) {
-      if (existing.status === "ACTIVE") {
-        const norm = normalizeE164(input.destinationRaw);
-        return this.allow(input.callKey, existing.id, norm.ok ? norm.value.e164 : null, norm.ok ? norm.value.country : null);
-      }
-      // The key was already used and finalized (settled/released/expired).
-      return this.deny([{ control: "idempotency", code: "DUPLICATE_CALL_KEY", message: "this call key was already finalized" }], null, null);
-    }
+    if (existing) return this.replay(input, existing, fingerprint);
 
-    // 2. Decide (pre-state). A DENY here is a kill-switch / destination / per-call
-    // spend / invalid-destination / fail-closed reject — no side effects taken.
-    const { decision, velocityLimits, spendLimits } = await this.authorization.decide(ctx, {
+    // 2. Decide (pre-state). A DENY here is a kill-switch / destination / currency /
+    // per-call spend / invalid-destination / fail-closed reject — no side effects taken.
+    const { decision, velocityLimits, spendLimits, spendCurrency } = await this.authorization.decide(ctx, {
       destinationRaw: input.destinationRaw,
       estimatedCostMicros: input.estimatedCostMicros,
     });
@@ -102,56 +135,112 @@ export class CallAuthorizationService {
     }
 
     // 3. ALLOW (pre-state) — commit the enforcing side effects, race-safe + fail-closed.
-    const estimate = input.estimatedCostMicros ?? 0;
-    let reservationId: string | null = null;
-    let acquired = false;
+    // The gauge slot is taken BEFORE the hold exists (see "Gauge ownership").
+    const concurrentNow = await this.counters.acquireConcurrent(ctx.tenantId); // throws → 503, nothing taken
+    let hold: SpendReservationView | null = null;
     try {
-      const reservation = await this.reservations.reserve(ctx, {
+      const reserved = await this.reservations.reserve(ctx, {
         idempotencyKey: input.callKey,
-        amountMicros: estimate,
+        amountMicros: input.estimatedCostMicros ?? 0,
+        currency: spendCurrency,
+        requestFingerprint: fingerprint,
         correlationId: input.callKey,
         ttlSeconds: CALL_RESERVATION_TTL_SECONDS,
       });
-      reservationId = reservation.id;
+      if (!reserved.created) {
+        // A concurrent retry created the hold first: it owns the slot, not us.
+        await this.counters.releaseConcurrent(ctx.tenantId);
+        return this.replay(input, reserved.reservation, fingerprint);
+      }
+      hold = reserved.reservation;
+    } catch (e) {
+      await this.counters.releaseConcurrent(ctx.tenantId).catch(() => undefined);
+      throw e; // fail closed (→ 503)
+    }
 
-      const concurrentNow = await this.counters.acquireConcurrent(ctx.tenantId);
-      acquired = true;
+    try {
       const concLimit = velocityLimits.find((v) => v.metric === "CONCURRENT_CALLS");
       if (concLimit && concurrentNow > concLimit.limit) {
-        return await this.denyAfterCommit(ctx, input.callKey, decision, "velocity", "CONCURRENT_CALLS_EXCEEDED", acquired, reservationId !== null);
+        return await this.denyAfterCommit(ctx, input.callKey, decision, "velocity", "CONCURRENT_CALLS_EXCEEDED");
       }
 
       const periodCaps = spendLimits.filter((s) => s.period !== "PER_CALL");
-      if (periodCaps.length > 0) {
-        const reservedTotals = await this.reservations.readReserved(ctx.tenantId);
+      if (periodCaps.length > 0 && spendCurrency !== null) {
+        const reservedTotals = await this.reservations.readReserved(ctx.tenantId, spendCurrency);
         for (const cap of periodCaps) {
           if ((reservedTotals[cap.period] ?? 0) > cap.amountMicros) {
-            return await this.denyAfterCommit(ctx, input.callKey, decision, "spend", `${cap.period}_SPEND_EXCEEDED`, acquired, reservationId !== null);
+            return await this.denyAfterCommit(ctx, input.callKey, decision, "spend", `${cap.period}_SPEND_EXCEEDED`);
           }
         }
       }
 
-      // Committed within every cap — advance the rate windows for this call.
+      // Committed within every cap — advance the rate windows, then admit the hold.
       await this.counters.recordCall(ctx.tenantId);
-      return this.allow(input.callKey, reservationId, decision.destinationE164, decision.destinationCountry);
+      if (!(await this.reservations.admit(ctx, hold.id))) {
+        // An abandon / complete / expiry finalized the hold while we were deciding;
+        // it already returned the slot. Never admit a call whose hold is gone.
+        return this.deny(
+          [{ control: "idempotency", code: "DUPLICATE_CALL_KEY", message: "this call key was finalized before its authorization completed" }],
+          decision.destinationE164,
+          decision.destinationCountry,
+        );
+      }
+      return this.allow(input.callKey, hold.id, decision.destinationE164, decision.destinationCountry);
     } catch (e) {
-      // Compensate any partial commit, then fail closed (propagate → 503).
-      if (acquired) await this.counters.releaseConcurrent(ctx.tenantId).catch(() => undefined);
-      if (reservationId !== null) await this.reservations.release(ctx, input.callKey).catch(() => undefined);
+      // Compensate (return the hold, and its slot iff we transitioned it), then fail closed.
+      await this.releaseHold(ctx, input.callKey).catch(() => undefined);
       throw e;
     }
   }
 
-  /** The call completed: record the actual cost and release the concurrent gauge. Idempotent. */
-  async completeCall(ctx: TenantContext, callKey: string, actualCostMicros: number): Promise<void> {
-    await this.reservations.settle(ctx, callKey, actualCostMicros);
-    await this.counters.releaseConcurrent(ctx.tenantId);
+  /** The call completed: record the actual cost and return the concurrent slot — only if this request settled the hold. Idempotent. */
+  async completeCall(ctx: TenantContext, callKey: string, actualCostMicros: number): Promise<FinalizeOutcome> {
+    const outcome = await this.reservations.settle(ctx, callKey, actualCostMicros);
+    if (transitioned(outcome)) await this.counters.releaseConcurrent(ctx.tenantId);
+    else this.logger.log(`complete callKey finalized=${outcome} tenant=${ctx.tenantId} (no resources returned)`);
+    return outcome;
   }
 
-  /** The call was never placed / failed: return the hold and the concurrent gauge. Idempotent. */
-  async abandonCall(ctx: TenantContext, callKey: string): Promise<void> {
-    await this.reservations.release(ctx, callKey);
-    await this.counters.releaseConcurrent(ctx.tenantId);
+  /** The call was never placed / failed: return the hold and the slot — only if this request released the hold. Idempotent. */
+  async abandonCall(ctx: TenantContext, callKey: string): Promise<FinalizeOutcome> {
+    const outcome = await this.releaseHold(ctx, callKey);
+    if (!transitioned(outcome)) this.logger.log(`abandon callKey finalized=${outcome} tenant=${ctx.tenantId} (no resources returned)`);
+    return outcome;
+  }
+
+  /** Release the hold; return its concurrent slot only when this request performed the transition. */
+  private async releaseHold(ctx: TenantContext, callKey: string): Promise<FinalizeOutcome> {
+    const outcome = await this.reservations.release(ctx, callKey);
+    if (transitioned(outcome)) await this.counters.releaseConcurrent(ctx.tenantId);
+    return outcome;
+  }
+
+  /** Answer a repeated callKey from its stored hold — never taking a side effect. */
+  private async replay(input: AuthorizeCallInput, existing: SpendReservationView, fingerprint: string): Promise<CallAuthorization> {
+    if (existing.status !== "ACTIVE") {
+      // The key was already used and finalized (settled/released/expired).
+      return this.deny([{ control: "idempotency", code: "DUPLICATE_CALL_KEY", message: "this call key was already finalized" }], null, null);
+    }
+    if (existing.requestFingerprint === null || existing.requestFingerprint !== fingerprint) {
+      const denied: FraudDecision = {
+        decision: "DENY",
+        reasons: [{ control: "idempotency", code: "CALL_KEY_REUSED", message: "this call key was already used for a different call" }],
+        destinationE164: null,
+        destinationCountry: null,
+      };
+      await this.alerts.alertOnDecision(denied, { correlationId: input.callKey });
+      throw new ConflictException({ message: "this call key was already used for a different call", code: "CALL_KEY_REUSED" });
+    }
+    if (existing.admittedAt === null) {
+      // The original authorization is still in flight (and may yet deny): never report ALLOW for it.
+      return this.deny(
+        [{ control: "idempotency", code: "AUTHORIZATION_IN_PROGRESS", message: "the original authorization for this call key has not completed" }],
+        null,
+        null,
+      );
+    }
+    const norm = normalizeE164(input.destinationRaw);
+    return this.allow(input.callKey, existing.id, norm.ok ? norm.value.e164 : null, norm.ok ? norm.value.country : null);
   }
 
   /** Release what the commit took, raise the alert, and return the enforced DENY. */
@@ -161,11 +250,8 @@ export class CallAuthorizationService {
     base: FraudDecision,
     control: string,
     code: string,
-    acquired: boolean,
-    reserved: boolean,
   ): Promise<CallAuthorization> {
-    if (acquired) await this.counters.releaseConcurrent(ctx.tenantId).catch(() => undefined);
-    if (reserved) await this.reservations.release(ctx, callKey).catch(() => undefined);
+    await this.releaseHold(ctx, callKey).catch(() => undefined);
     const denied: FraudDecision = {
       decision: "DENY",
       reasons: [{ control, code, message: `${code} (enforced at commit)` }],

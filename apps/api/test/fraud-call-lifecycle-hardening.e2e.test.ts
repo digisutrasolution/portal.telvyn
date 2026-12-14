@@ -144,9 +144,15 @@ describe("F-BC-05 — retried finalization cannot defeat the CONCURRENT_CALLS ca
     await request(http).post("/v1/fraud/policies/velocity-limits").set(auth(a.token)).send({ metric: "CONCURRENT_CALLS", limit: 1 }).expect(201);
     const results = await Promise.all(Array.from({ length: 8 }, () => authorizeCall(a.token, { callKey: "race", destination: DEST, estimatedCostMicros: 100 })));
     for (const r of results) expect(r.status).toBe(200);
+    // Every response either reports the one authorization, or (while the original
+    // is still in flight) a fail-closed AUTHORIZATION_IN_PROGRESS — never a second hold.
     const allowed = results.filter((r) => r.body.decision === "ALLOW");
-    expect(allowed.length).toBe(results.length); // every retry sees the same authorization
+    for (const r of results.filter((x) => x.body.decision !== "ALLOW")) expect(r.body.reasons[0].code).toBe("AUTHORIZATION_IN_PROGRESS");
+    expect(allowed.length).toBeGreaterThanOrEqual(1);
     expect(new Set(allowed.map((r) => r.body.reservationId)).size).toBe(1);
+    // A retry after the original completed sees the same authorization.
+    const later = await authorizeCall(a.token, { callKey: "race", destination: DEST, estimatedCostMicros: 100 }).expect(200);
+    expect(later.body).toMatchObject({ decision: "ALLOW", reservationId: allowed[0].body.reservationId });
     expect(await prisma.spendReservation.count({ where: { tenantId: a.tenantId, idempotencyKey: "race" } })).toBe(1);
     expect(await activeHolds(a.tenantId)).toBe(1);
     expect(await conc(a.tenantId)).toBe(1);

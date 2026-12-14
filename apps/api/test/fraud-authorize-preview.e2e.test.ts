@@ -132,7 +132,7 @@ describe("consumes real policies + kill-switch", () => {
     const a = await provision("aza", "admin");
     // Seed the live per-day reserved gauge directly (the real call path that
     // would place reservations is a later slice); the preview must read it.
-    await redis.set(`fraud:spend:${a.tenantId}:DAILY`, "5000");
+    await redis.set(`fraud:spend:${a.tenantId}:USD:DAILY`, "5000"); // per-currency gauge (F-BC-08); the limit below defaults to USD
     await request(http).post("/v1/fraud/policies/spend-limits").set(auth(a.token)).send({ period: "DAILY", amountMicros: 1000 }).expect(201);
     const r = await request(http).post(PREVIEW).set(auth(a.token)).send({ destination: "+14155550123" }).expect(200);
     expect(r.body.decision).toBe("DENY");

@@ -499,6 +499,27 @@ A sweep that repeatedly reports a high `concurrentReleased` means calls are bein
 authorized but not finalized — check the call path's complete/abandon reporting,
 not the sweep.
 
+### Finalization and replay semantics (Wave 2, F-BC-05..F-BC-08)
+
+Every hold owns exactly one concurrent-gauge slot, returned exactly once — by the
+request (or sweep) that moves the hold out of ACTIVE with a status-guarded update.
+Retried or duplicate `complete` / `abandon` calls are therefore safe: they still
+answer `204` but return nothing a second time, and the API logs
+`complete|abandon callKey finalized=ALREADY_SETTLED|ALREADY_RELEASED|ALREADY_EXPIRED|NO_HOLD`.
+A steady stream of those lines means the call path is retrying finalization —
+investigate the caller, not the gauge.
+
+| Signal | Meaning | Action |
+|---|---|---|
+| `409 CALL_KEY_REUSED` + fraud event `CALL_KEY_REUSED` | a `callKey` was reused with a different destination or estimate (or a `complete` repeated with a different actual cost) | treat as a misbehaving or compromised caller; the original hold is untouched |
+| DENY `idempotency/AUTHORIZATION_IN_PROGRESS` | a retry arrived while the original authorization was still deciding | caller retries after the original answer; never treat as ALLOW |
+| DENY `currency/CURRENCY_MISMATCH` (alerted) | the tenant's enabled spend limits use more than one currency | the tenant aligns its spend limits to one currency; no conversion is ever applied |
+
+Spend gauges are kept per currency: `fraud:spend:{tenantId}:{currency}:{DAILY|MONTHLY}`.
+Keys in the pre-Wave-2 format `fraud:spend:{tenantId}:{period}` are no longer read
+and expire with their window TTL. A hold with no currency (the tenant has no spend
+limit) is counted against no spend gauge.
+
 ## Authentication message delivery (TXSIG-DELIVERY-001; Phase 13-3C-V) — not deployed
 
 The authentication service (`src/authn/main.ts`) runs `AuthnMessageDeliveryService` every

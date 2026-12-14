@@ -53,6 +53,19 @@ export interface SpendLimitSnapshot {
   amountMicros: number;
   currency: string;
 }
+/**
+ * The single currency the tenant's enabled spend limits are expressed in
+ * (F-BC-08). `null` when there are no spend limits; `mixed` when they use more
+ * than one currency — then no cap can be compared without FX (OD-C10: none), so
+ * the decision fails closed with CURRENCY_MISMATCH.
+ */
+export function spendLimitCurrency(limits: readonly SpendLimitSnapshot[]): { mixed: false; currency: string | null } | { mixed: true } {
+  const currencies = new Set(limits.map((l) => l.currency));
+  if (currencies.size > 1) return { mixed: true };
+  const [only] = currencies;
+  return { mixed: false, currency: only ?? null };
+}
+
 export interface VelocityLimitSnapshot {
   metric: VelocityMetric;
   limit: number;
@@ -165,8 +178,14 @@ export function decideFraud(input: FraudDecisionInput): FraudDecision {
     return { decision: "DENY", reasons: [ruleReason], destinationE164: e164, destinationCountry: country };
   }
 
-  // 4. Spend limits. The per-call cap is deterministic (needs no usage) and is
-  // checked first; period caps need the reserved total from the ledger.
+  // 4. Spend limits. Every cap must share one currency (F-BC-08): the estimate
+  // and the reserved totals are compared within that currency only, never
+  // across currencies — mixed-currency limits fail closed.
+  if (spendLimitCurrency(input.spendLimits).mixed) {
+    return deny("currency", "CURRENCY_MISMATCH", "spend limits use more than one currency — failing closed (no conversion)", e164, country);
+  }
+  // The per-call cap is deterministic (needs no usage) and is checked first;
+  // period caps need the reserved total from the ledger.
   const est = input.request.estimatedCostMicros ?? 0;
   for (const sl of input.spendLimits) {
     if (sl.period === "PER_CALL" && est > sl.amountMicros) {

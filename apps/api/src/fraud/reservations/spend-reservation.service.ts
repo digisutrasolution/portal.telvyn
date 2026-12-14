@@ -1,4 +1,4 @@
-import { Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { ConflictException, Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma, type Currency, type SpendLimitPeriod, type SpendReservation } from "@prisma/client";
 import { PrismaService } from "@/infra/prisma.service";
 import { RedisService } from "@/infra/redis.service";
@@ -28,6 +28,19 @@ import type { TenantContext } from "@/authz/tenant-context";
  * period cap reflects in-flight reservations only.
  */
 
+/*
+ * Wave 2 remediation:
+ * - F-BC-06: `settle` / `release` transition a hold with a status-guarded
+ *   `updateMany(... status = 'ACTIVE')`, exactly like `expireDue`, so concurrent
+ *   settle + release + expire transition it — and return its spend gauge —
+ *   exactly once. Each reports a `FinalizeOutcome` so the caller returns the
+ *   concurrent-call gauge only when its own request performed the transition
+ *   (F-BC-05).
+ * - F-BC-08: the hot gauge is kept per CURRENCY (`fraud:spend:{tenant}:{cur}:{period}`)
+ *   and a hold carries the currency of the tenant's spend limits; a hold without
+ *   a currency (no spend limit determined one) is counted against no gauge.
+ */
+
 /** Periods that accumulate reserved spend over a window (PER_CALL is not one). */
 const RESERVE_PERIODS = ["DAILY", "MONTHLY"] as const satisfies readonly SpendLimitPeriod[];
 type ReservePeriod = (typeof RESERVE_PERIODS)[number];
@@ -44,7 +57,10 @@ export interface ReserveInput {
   idempotencyKey: string;
   /** Estimated cost of this call in integer micros. */
   amountMicros: number;
-  currency?: Currency;
+  /** The tenant's spend-limit currency, or null when none determined one (F-BC-08). Never defaulted. */
+  currency: Currency | null;
+  /** SHA-256 hex of the canonical authorize request (F-BC-07). */
+  requestFingerprint?: string | null;
   /** Ties the hold to the call attempt. */
   correlationId?: string;
   /** How long the hold stays ACTIVE before the sweeper returns it. */
@@ -56,11 +72,33 @@ export interface SpendReservationView {
   idempotencyKey: string;
   amountMicros: number;
   settledMicros: number | null;
-  currency: Currency;
+  currency: Currency | null;
+  requestFingerprint: string | null;
+  /** When the authorizing request passed every cap (null while in flight). */
+  admittedAt: Date | null;
   status: SpendReservation["status"];
   correlationId: string | null;
   expiresAt: Date;
   createdAt: Date;
+}
+
+/** `reserve` result: the hold, and whether THIS request created it (false = an existing / race-winning hold). */
+export interface ReserveResult {
+  reservation: SpendReservationView;
+  created: boolean;
+}
+
+/**
+ * How a settle / release ended. SETTLED / RELEASED: this request moved the hold
+ * out of ACTIVE and returned its spend gauge. ALREADY_*: an earlier request (or
+ * the TTL sweeper) did — nothing was returned again. NO_HOLD: the key never
+ * obtained a hold (e.g. admission timed out) — nothing to return.
+ */
+export type FinalizeOutcome = "SETTLED" | "RELEASED" | "ALREADY_SETTLED" | "ALREADY_RELEASED" | "ALREADY_EXPIRED" | "NO_HOLD";
+
+/** True when the outcome means this request performed the ACTIVE → final transition. */
+export function transitioned(outcome: FinalizeOutcome): boolean {
+  return outcome === "SETTLED" || outcome === "RELEASED";
 }
 
 @Injectable()
@@ -70,18 +108,19 @@ export class SpendReservationService {
     private readonly redis: RedisService,
   ) {}
 
-  private key(tenantId: string, period: ReservePeriod): string {
-    return `fraud:spend:${tenantId}:${period}`;
+  private key(tenantId: string, currency: Currency, period: ReservePeriod): string {
+    return `fraud:spend:${tenantId}:${currency}:${period}`;
   }
 
   /**
-   * Current reserved micros per window period. Fail-closed: throws
-   * ServiceUnavailable if Redis cannot be read, so the decision denies rather
-   * than evaluating a period cap against an unknown reserved total.
+   * Current reserved micros per window period, for holds in `currency` only
+   * (F-BC-08: caps are compared within one currency, never across). Fail-closed:
+   * throws ServiceUnavailable if Redis cannot be read, so the decision denies
+   * rather than evaluating a period cap against an unknown reserved total.
    */
-  async readReserved(tenantId: string): Promise<Partial<Record<SpendLimitPeriod, number>>> {
+  async readReserved(tenantId: string, currency: Currency): Promise<Partial<Record<SpendLimitPeriod, number>>> {
     try {
-      const [daily, monthly] = await this.redis.client.mget(this.key(tenantId, "DAILY"), this.key(tenantId, "MONTHLY"));
+      const [daily, monthly] = await this.redis.client.mget(this.key(tenantId, currency, "DAILY"), this.key(tenantId, currency, "MONTHLY"));
       return { DAILY: toMicros(daily), MONTHLY: toMicros(monthly) };
     } catch {
       throw new ServiceUnavailableException("spend reservation ledger unavailable");
@@ -96,13 +135,14 @@ export class SpendReservationService {
 
   /**
    * Hold `amountMicros` for the active tenant. Idempotent on `idempotencyKey`:
-   * an existing hold for the key is returned unchanged (never double-counted).
-   * Fail-closed: if the hot gauge cannot be raised, the durable hold is undone
-   * (RELEASED) and the call denies. Intended for the future call path.
+   * an existing hold for the key is returned unchanged with `created: false`
+   * (never double-counted) — the caller must then take NO further side effect
+   * for it. Fail-closed: if the hot gauge cannot be raised, the durable hold is
+   * undone (RELEASED) and the call denies.
    */
-  async reserve(ctx: TenantContext, input: ReserveInput): Promise<SpendReservationView> {
+  async reserve(ctx: TenantContext, input: ReserveInput): Promise<ReserveResult> {
     const existing = await this.prisma.scoped.spendReservation.findFirst({ where: { idempotencyKey: input.idempotencyKey } });
-    if (existing) return this.view(existing);
+    if (existing) return { reservation: this.view(existing), created: false };
 
     let row: SpendReservation;
     try {
@@ -111,7 +151,8 @@ export class SpendReservationService {
           tenantId: ctx.tenantId, // server-derived; scoped client re-asserts it
           idempotencyKey: input.idempotencyKey,
           amountMicros: BigInt(input.amountMicros),
-          currency: input.currency ?? "USD",
+          currency: input.currency,
+          requestFingerprint: input.requestFingerprint ?? null,
           correlationId: input.correlationId ?? null,
           expiresAt: new Date(Date.now() + input.ttlSeconds * 1000),
         },
@@ -120,40 +161,84 @@ export class SpendReservationService {
       // Lost a race for the same key — return the winner's hold (idempotent).
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
         const won = await this.prisma.scoped.spendReservation.findFirst({ where: { idempotencyKey: input.idempotencyKey } });
-        if (won) return this.view(won);
+        if (won) return { reservation: this.view(won), created: false };
       }
       throw e;
     }
 
-    try {
-      const now = new Date();
-      await this.redis.client.eval(INCR_LUA, 1, this.key(ctx.tenantId, "DAILY"), String(input.amountMicros), String(secondsUntilEndOfUtcDay(now)));
-      await this.redis.client.eval(INCR_LUA, 1, this.key(ctx.tenantId, "MONTHLY"), String(input.amountMicros), String(secondsUntilEndOfUtcMonth(now)));
-    } catch {
-      // Gauge unreachable — undo the durable hold so it is not counted twice on retry.
-      await this.prisma.spendReservation.update({ where: { id: row.id }, data: { status: "RELEASED", releasedAt: new Date() } }).catch(() => undefined);
-      throw new ServiceUnavailableException("spend reservation ledger unavailable");
+    if (input.currency !== null) {
+      const currency = input.currency;
+      try {
+        const now = new Date();
+        await this.redis.client.eval(INCR_LUA, 1, this.key(ctx.tenantId, currency, "DAILY"), String(input.amountMicros), String(secondsUntilEndOfUtcDay(now)));
+        await this.redis.client.eval(INCR_LUA, 1, this.key(ctx.tenantId, currency, "MONTHLY"), String(input.amountMicros), String(secondsUntilEndOfUtcMonth(now)));
+      } catch {
+        // Gauge unreachable — undo the durable hold so it is not counted twice on retry.
+        await this.prisma.spendReservation
+          .updateMany({ where: { id: row.id, tenantId: ctx.tenantId, status: "ACTIVE" }, data: { status: "RELEASED", releasedAt: new Date() } })
+          .catch(() => undefined);
+        throw new ServiceUnavailableException("spend reservation ledger unavailable");
+      }
     }
-    return this.view(row);
+    return { reservation: this.view(row), created: true };
   }
 
-  /** Record the actual cost of a completed call and release its hold from the gauge. No-op if not ACTIVE (idempotent). */
-  async settle(_ctx: TenantContext, idempotencyKey: string, settledMicros: number): Promise<void> {
+  /**
+   * Mark a hold admitted once its authorizing request passed every cap. Returns
+   * false when the hold is no longer ACTIVE (a concurrent abandon / complete /
+   * expiry finalized it first — and returned its resources), in which case the
+   * authorizing request must deny.
+   */
+  async admit(ctx: TenantContext, reservationId: string): Promise<boolean> {
+    const res = await this.prisma.spendReservation.updateMany({
+      where: { id: reservationId, tenantId: ctx.tenantId, status: "ACTIVE", admittedAt: null },
+      data: { admittedAt: new Date() },
+    });
+    return res.count === 1;
+  }
+
+  /**
+   * Record the actual cost of a completed call and return its hold from the
+   * gauge — only if THIS request moves it out of ACTIVE (status-guarded, F-BC-06).
+   * Idempotent: a retry with the same actual cost reports ALREADY_SETTLED; a
+   * retry with a DIFFERENT actual cost is 409 CALL_KEY_REUSED (the settled value
+   * is immutable).
+   */
+  async settle(ctx: TenantContext, idempotencyKey: string, settledMicros: number): Promise<FinalizeOutcome> {
     const row = await this.prisma.scoped.spendReservation.findFirst({ where: { idempotencyKey } });
-    if (!row || row.status !== "ACTIVE") return;
-    await this.prisma.spendReservation.update({
-      where: { id: row.id },
+    if (!row) return "NO_HOLD";
+    const res = await this.prisma.spendReservation.updateMany({
+      where: { id: row.id, tenantId: ctx.tenantId, status: "ACTIVE" },
       data: { status: "SETTLED", settledMicros: BigInt(settledMicros), settledAt: new Date() },
     });
-    await this.releaseGauge(row.tenantId, row.amountMicros);
+    if (res.count === 1) {
+      await this.releaseGauge(row.tenantId, row.currency, row.amountMicros);
+      return "SETTLED";
+    }
+    const final = await this.prisma.scoped.spendReservation.findFirst({ where: { id: row.id } });
+    if (final?.status === "SETTLED" && final.settledMicros !== null && final.settledMicros !== BigInt(settledMicros)) {
+      throw new ConflictException({ message: "this call key was already settled with a different actual cost", code: "CALL_KEY_REUSED" });
+    }
+    return alreadyOutcome(final?.status);
   }
 
-  /** Return a hold whose call was never placed / failed / cancelled. No-op if not ACTIVE (idempotent). */
-  async release(_ctx: TenantContext, idempotencyKey: string): Promise<void> {
+  /**
+   * Return a hold whose call was never placed / failed / cancelled — only if
+   * THIS request moves it out of ACTIVE (status-guarded, F-BC-06). Idempotent.
+   */
+  async release(ctx: TenantContext, idempotencyKey: string): Promise<FinalizeOutcome> {
     const row = await this.prisma.scoped.spendReservation.findFirst({ where: { idempotencyKey } });
-    if (!row || row.status !== "ACTIVE") return;
-    await this.prisma.spendReservation.update({ where: { id: row.id }, data: { status: "RELEASED", releasedAt: new Date() } });
-    await this.releaseGauge(row.tenantId, row.amountMicros);
+    if (!row) return "NO_HOLD";
+    const res = await this.prisma.spendReservation.updateMany({
+      where: { id: row.id, tenantId: ctx.tenantId, status: "ACTIVE" },
+      data: { status: "RELEASED", releasedAt: new Date() },
+    });
+    if (res.count === 1) {
+      await this.releaseGauge(row.tenantId, row.currency, row.amountMicros);
+      return "RELEASED";
+    }
+    const final = await this.prisma.scoped.spendReservation.findFirst({ where: { id: row.id } });
+    return alreadyOutcome(final?.status);
   }
 
   /**
@@ -177,17 +262,18 @@ export class SpendReservationService {
       });
       if (res.count === 1) {
         expiredTenantIds.push(row.tenantId);
-        await this.releaseGauge(row.tenantId, row.amountMicros);
+        await this.releaseGauge(row.tenantId, row.currency, row.amountMicros);
       }
     }
     return expiredTenantIds;
   }
 
-  /** Lower the hot gauge for a returned hold across every window. Best-effort. */
-  private async releaseGauge(tenantId: string, amountMicros: bigint): Promise<void> {
+  /** Lower the hot gauge for a returned hold across every window. Best-effort. A hold without a currency was never counted. */
+  private async releaseGauge(tenantId: string, currency: Currency | null, amountMicros: bigint): Promise<void> {
+    if (currency === null) return;
     try {
       await Promise.all(
-        RESERVE_PERIODS.map((p) => this.redis.client.eval(DECR_LUA, 1, this.key(tenantId, p), String(amountMicros))),
+        RESERVE_PERIODS.map((p) => this.redis.client.eval(DECR_LUA, 1, this.key(tenantId, currency, p), String(amountMicros))),
       );
     } catch {
       /* best-effort — a stuck gauge self-heals on the window roll or a reconcile. */
@@ -201,12 +287,24 @@ export class SpendReservationService {
       amountMicros: Number(r.amountMicros), // bounded ≤1e15 → JSON-safe
       settledMicros: r.settledMicros === null ? null : Number(r.settledMicros),
       currency: r.currency,
+      requestFingerprint: r.requestFingerprint,
+      admittedAt: r.admittedAt,
       status: r.status,
       correlationId: r.correlationId,
       expiresAt: r.expiresAt,
       createdAt: r.createdAt,
     };
   }
+}
+
+/** The outcome for a hold that a different request (or the sweeper) already finalized. */
+function alreadyOutcome(status: SpendReservation["status"] | undefined): FinalizeOutcome {
+  if (status === "SETTLED") return "ALREADY_SETTLED";
+  if (status === "RELEASED") return "ALREADY_RELEASED";
+  if (status === "EXPIRED") return "ALREADY_EXPIRED";
+  // Unreachable: the guarded update only misses a row that is no longer ACTIVE.
+  // Report it as already finalized — never as a transition — so nothing is released.
+  return "ALREADY_RELEASED";
 }
 
 function toMicros(raw: string | null): number {
