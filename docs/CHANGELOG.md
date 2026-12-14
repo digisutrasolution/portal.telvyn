@@ -6,6 +6,13 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Changed
+- 2026-12-14 — **Revert PR #60 (Debian 13 slim image base) on owner decision (Step 12 closure; not deployed).**
+  - PR #60 merged as `d8f2a21`, although the owner had asked to hold it. This revert restores the Debian 12
+    `node:22.23.5-bookworm-slim` pin in `apps/api/Dockerfile` and `apps/web/Dockerfile`, plus `docs/deploy/IMAGES.md`
+    and `IMAGE_REVIEW.md`, as of `960c131`. The `IMAGE_REVIEW.md` Next.js 16 section that #60 dropped returns with it.
+  - The reason is that Debian 13 slim scanned 0 CRITICAL / 46 HIGH per image, against 1 / 8 on Debian 12.
+  - The base image stays an owner decision (distroless evaluation: draft PR #65). No vulnerability exception is
+    approved. No code, migration or package change.
 - 2026-12-14 — **WEB-NEXT16-001: Next.js 16 upgrade (WS-D; branch `feat/ws-d-next16-upgrade`; ADR-0034
   Proposed; not deployed).** No migration, no API change.
   - *Dependencies:* `next` 15.5.29 → **16.5.1** (exact pin); React / React DOM 19.2.8 → 19.3.1; `@types/react`

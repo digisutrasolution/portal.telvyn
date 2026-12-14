@@ -260,3 +260,22 @@ findings across the four images are both in `postcss` 8.4.31 at
   `@next/safe-image-optimization@0.0.5` is part of that scan. Results are recorded in
   `portal.telvyn-launch/checkpoints/WS-D-NEXT16-UPGRADE-2026-12-14.md`; until then the closure is **NOT
   verified**.
+
+## IMG-BASE-001 — Debian 13 (trixie-slim) base: merged, then reverted (2026-12-14)
+
+- **What happened:**
+  - PR #60 (Debian 13 slim evaluation) merged to `main` 2026-12-14T15:34:00Z as `d8f2a21`.
+  - That was contrary to the owner's Step 12 closure instruction to hold it and keep Debian 12 as the engineering
+    baseline.
+  - The owner then decided to revert it; this revert restores the Debian 12 (bookworm-slim) Dockerfiles and image
+    docs exactly as they were at `960c131`.
+- **Why Debian 13 slim was not kept (EXECUTED, same Trivy DB, from the evaluations):**
+  - It removed the zlib CRITICAL and the gzip finding.
+  - It added 7 new HIGH findings: util-linux ×4 and libsqlite3 ×3.
+  - Each image carried 0 CRITICAL / 46 HIGH, against 1 CRITICAL / 8 HIGH on Debian 12.
+- **Still open:**
+  - The base-image decision is still the owner's. Draft PR #65 evaluates distroless Debian 13
+    (`gcr.io/distroless/nodejs22-debian13:nonroot`): 0 CRITICAL / 0 HIGH in all four images; evaluation only.
+  - EXC-OS-001..006 for the Debian 12 findings remain **undecided**; no vulnerability exception is approved.
+- **Evidence:** `portal.telvyn-launch/checkpoints/WS-F-DEBIAN13-EVALUATION-2026-12-14.md` and
+  `WS-F-MINIMAL-IMAGE-EVALUATION-2026-12-14.md`.
