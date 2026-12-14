@@ -117,6 +117,9 @@ recorded with the release.
 
 - Health-gated: a new container must pass its healthcheck (`/healthz` api, `/readyz` authn/finance)
   before old ones stop; with one replica, accept a short blue/green overlap rather than a gap.
+  **Exception:** an `api` release that changes the call-admission contract is not mixed-version
+  safe. It is drained with the global fraud kill switch and the old version is stopped before the
+  new one starts (RUNBOOK_DEPLOY_ROLLBACK.md §5A / §7A).
 - `readyz` checks the service's **own** database identity, so a credential or `pg_hba` mistake stops
   the rollout instead of serving errors.
 

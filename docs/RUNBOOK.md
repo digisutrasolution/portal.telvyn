@@ -528,7 +528,11 @@ gauge.
 **Deploying this change:** do not run pre-Wave-2 and Wave-2 API instances side by
 side. An old instance releases the concurrent slot unconditionally, lowers the old
 spend key for new holds, and replays un-admitted holds as ALLOW. Drain call
-authorization (or stop all API instances) before starting the new version.
+authorization (or stop all API instances) before starting the new version. The step-by-step
+procedure covers in-flight calls, migration sequencing, restart, verification and rollback; it is
+`docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` §5A (admission drain with the global kill switch) and §7A.
+Migration 54 is expand-compatible: the previous version always writes a currency. What is unsafe is
+running both versions at the same time, and rolling back while new-format holds are open.
 
 Known fail-safe residuals (over-count → extra denials, never an under-count): a
 `fraud:conc:{tenantId}` decrement lost to a Redis error after the database
