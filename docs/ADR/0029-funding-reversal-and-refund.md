@@ -2,8 +2,8 @@
 
 - **Status:** **Proposed** (2026-12-07). Engineering design only. **Nothing in this ADR is implemented,
   and no reversal or refund posting may be built until the owner accepts it** (Phase 13-3F launch
-  rule). Every "V" item below is an engineering proposal. Owner decisions **D2, D4 and D5 were
-  decided on 2026-12-14** (§"Owner decisions recorded"); the other decisions stay open, and D11
+  rule). Every "V" item below is an engineering proposal. Owner decisions **D1, D2, D4, D5 and D7
+  were decided on 2026-12-14** (§"Owner decisions recorded"); the other decisions stay open, and D11
   (accountant sign-off) remains the gate for acceptance. The ADR stays **Proposed**.
 - **Date:** 2026-12-07
 - **Deciders:** owner (pending); proposed by WS-A (13-3F financial hardening)
@@ -182,6 +182,8 @@ needs its own owner authorization, and no reversal or refund posting exists.
 |---|---|---|---|
 | D5 | Refund destination policy | **(c)** — option (a) by default, option (b) only as a separately governed exception | A refund is paid to the evidenced originating bank account of the customer's own approved fundings. A different destination is allowed only through a separate, governed, step-up destination approval with a cooling-off period (V5). |
 | D2 | Reversal when the funds are already spent | **(a)** — refuse | A funding reversal larger than the available prepaid balance is refused; recovery is handled outside the prepaid ledger (collections / receivables). No negative prepaid balance and no partial reversal of only the available part. Applies to Beta; to be re-evaluated once tenant receivables exist. |
+| D1 | Reversal scope | **(a)** — full reversal of one funding only | One reversal per original funding, linked 1:1, for its full amount; no partial reversals. A funding entered with the wrong amount is corrected by "reverse and re-fund": a full reversal, then a new, correct funding through the existing maker-checker, reconciled on its own. |
+| D7 | Segregation of duties | **The V1/V4 rules plus (s1)–(s3)** | Distinct, wildcard-excluded, explicitly assigned, MFA-protected permissions for reversal (`billing.funding.reverse`) and refund (`billing.refund.manual`). Maker-checker for **every** amount, no self-approval, no lower threshold. Both operations use digest-bound step-up (F8) and out-of-band confirmation (F9). A funding's requester and approver may **not** approve its reversal. A refund checker may not have changed that customer's payout destination. (s1) the importer of the bank DEBIT statement may not propose or decide the settlement; (s2) the refund approver may not be the settlement checker; (s3) the destination-approval maker or checker may not be the refund maker or checker. Governance locks serialize revocation with in-flight decisions. Any additional-approver threshold value is not set (ADR-0022 BA-15). |
 | D4 | Refund accounting model | **(a)** — two-step `refund_payable` + settlement | Approval posts Dr `customer_funds` / Cr `refund_payable:<CUR>` (the pending refund obligation). Settlement posts Dr `refund_payable:<CUR>` / Cr `cash_clearing` only after the outgoing payment is evidenced, through a governed maker-checker **settlement decision** that cites one imported bank DEBIT row (same currency, exact amount) and is posted by a `telvyn_ledger_fn` definer — never by a reconciliation definer (ADR-0028 R1). |
 
 Consequences and dependencies of these choices (no new decisions):
@@ -201,9 +203,14 @@ Consequences and dependencies of these choices (no new decisions):
   added by the refund foundation slice).
 - **D2** keeps ADR-0022 owner decision 4 literally intact (no negative available balance) and needs no
   new account.
-- Still open: D1, D3, D6, D7, D8, D9, D10, D12, and **D11** (external accounting sign-off — the gate
-  for moving this ADR to Accepted). The reversal slice (FUND-REV-001) also needs D1, D3, D7, D9 and D12;
-  the refund slice (FUND-REFUND-001) also needs D6, D7, D8 and D12.
+- **D1** needs a unique index on the reversal link so one funding can be reversed only once. The
+  schema column is `LedgerTransaction.reversalOfId` (V2 calls it `reversesTransactionId`; the
+  amendment aligns the name).
+- **D7** adds no journal; it fixes who may cause each posting. The (s1)–(s3) rules and the settlement
+  decision need the new permissions and the FA006 allow-list extension for `telvyn_ledger_fn`.
+- Still open: D3, D6, D8, D9, D10, D12, and **D11** (external accounting sign-off — the gate for moving
+  this ADR to Accepted). The reversal slice (FUND-REV-001) also needs D3, D9 and D12; the refund slice
+  (FUND-REFUND-001) also needs D6, D8 and D12.
 
 ## Consequences
 

@@ -1495,8 +1495,10 @@ Branch `feat/ws-a-13-3f-financial-hardening` (worktree `portal.telvyn-ws-a`, bas
   FUND-REFUND-001 not implemented. *Update 2026-12-14:* the owner decided D5 = (c) (originating
   account by default, governed alternative destination as the only exception), D2 = (a) (refuse when
   funds are spent) and D4 = (a) (two-step `refund_payable` + ledger-owned settlement decision); see
-  ADR-0029 §"Owner decisions recorded". D1, D3, D6–D12 stay open; D11 gates acceptance; nothing is
-  implemented.
+  ADR-0029 §"Owner decisions recorded". Also decided: D1 = (a) (full reversal only; wrong amounts are
+  reversed and re-funded) and D7 (V1/V4 segregation rules plus (s1)–(s3); a funding's approver may not
+  approve its reversal; maker-checker on every amount). D3, D6, D8–D12 stay open; D11 gates
+  acceptance; nothing is implemented.
 - Tests (EXECUTED 2026-12-08, profile `ws-a`, after merging `3261644`): API unit 1,080 (76 files); web unit 284;
   typecheck and lint clean; DB and Redis markers, 53/53 checksums, drift 21/21, privilege 6 OK; full guarded E2E
   51 files (48 passed / 3 skipped), 672 tests (669 passed / 0 failed / 3 skipped), 372.6 s. Focused E2E
