@@ -1011,6 +1011,12 @@ window is open (`telvyn_fin_gov` and `telvyn_ledger_fn` SET), the 13-3C / 13-3D 
   `deletedAt`, `emailVerifiedAt`), UPDATE (`emailVerifiedAt`, `updatedAt`), and the `EmailToken` verification
   columns (UPDATE `usedAt` only). `telvyn_app` loses UPDATE on `User.emailVerifiedAt` (also removed from
   `ci-bootstrap-grants.sql`).
+- **54 `20261214090000_fraud_hold_currency_fingerprint` (Wave 2 fraud remediation, F-BC-05/07/08):**
+  `SpendReservation.currency` loses its `USD` default and becomes nullable (NULL = no spend limit determined a
+  currency); new nullable `requestFingerprint` (CHECK lowercase 64-hex SHA-256, added `NOT VALID` — every
+  pre-existing row is NULL) and `admittedAt`. Additive / relaxing only; existing rows unchanged. Table-level
+  `telvyn_app` grants cover the new columns. Rollback limitation: once holds with NULL currency exist,
+  `currency` cannot be made NOT NULL again without deciding a value for them.
 - **Temporary capabilities:** migrations that create definers grant `CREATE ON SCHEMA billing` to the owner,
   `SET LOCAL ROLE` to it, then revoke and assert inside the same migration.
 - **Error codes:** FA008, FA009, EV001, EV002, EV003 (new); RD001 / RD002 reused by the search.
