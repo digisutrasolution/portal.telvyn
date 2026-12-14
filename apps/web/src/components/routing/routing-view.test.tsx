@@ -19,6 +19,7 @@ import { RoutingView } from "./routing-view";
 const allPermsLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "RESELLER",
   roles: [],
   permissions: ["routing.read", "routing.manage"],
@@ -174,7 +175,7 @@ describe("RoutingView", () => {
 
   it("hides New profile without routing.manage permission", async () => {
     vi.mocked(listRoutingProfiles).mockResolvedValue({ items: [], nextCursor: null });
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "RESELLER", roles: [], permissions: ["routing.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["routing.read"] }));
     await screen.findByText(/No routing profiles are configured yet/i);
     expect(screen.queryByRole("button", { name: "New profile" })).toBeNull();
   });
@@ -312,7 +313,7 @@ describe("RoutingView", () => {
     const row = profile({ name: "Inbound default" });
     vi.mocked(listRoutingProfiles).mockResolvedValue({ items: [row], nextCursor: null });
     vi.mocked(getRoutingProfile).mockResolvedValue(row);
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "RESELLER", roles: [], permissions: ["routing.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["routing.read"] }));
 
     fireEvent.click(await screen.findByRole("button", { name: "View Inbound default" }));
     await screen.findByText("Rules (2)"); // drawer loaded

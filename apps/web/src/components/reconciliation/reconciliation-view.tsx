@@ -65,7 +65,7 @@ export function ReconciliationView() {
       {/* The border lives outside the scrolling tab strip: an underline pulled over it (-mb-px)
           inside an overflow-x container would make the strip scroll vertically. */}
       <div className="border-b border-line">
-      <div role="tablist" aria-label="Reconciliation" className="flex gap-1 overflow-x-auto overflow-y-hidden" onKeyDown={onKey}>
+      <div role="tablist" aria-label="Reconciliation" className="relative flex gap-1 overflow-x-auto overflow-y-hidden" onKeyDown={onKey}>
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -74,7 +74,8 @@ export function ReconciliationView() {
             role="tab"
             id={`recon-tab-${t.id}`}
             aria-selected={tab === t.id}
-            aria-controls={`recon-panel-${t.id}`}
+            // Only the selected tab's panel is rendered, so only it is referenced.
+            aria-controls={tab === t.id ? `recon-panel-${t.id}` : undefined}
             tabIndex={tab === t.id ? 0 : -1}
             onClick={() => setTab(t.id)}
             className={`whitespace-nowrap border-b-2 px-3 py-1.5 text-[13px] font-medium ${tab === t.id ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink-2"}`}

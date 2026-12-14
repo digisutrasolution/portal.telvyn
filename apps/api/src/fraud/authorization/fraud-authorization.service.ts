@@ -1,16 +1,18 @@
 import { Injectable } from "@nestjs/common";
-import { KillSwitchScope, type SpendLimitPeriod } from "@prisma/client";
+import { KillSwitchScope, type Currency, type SpendLimitPeriod } from "@prisma/client";
 import { PrismaService } from "@/infra/prisma.service";
 import type { TenantContext } from "@/authz/tenant-context";
 import { VelocityCounterService, type VelocityCounts } from "../counters/velocity-counter.service";
 import { SpendReservationService } from "../reservations/spend-reservation.service";
-import { decideFraud, type FraudDecision, type SpendLimitSnapshot, type VelocityLimitSnapshot } from "./fraud-decision";
+import { decideFraud, spendLimitCurrency, type FraudDecision, type SpendLimitSnapshot, type VelocityLimitSnapshot } from "./fraud-decision";
 
 /** A decision plus the enabled limits it was evaluated against (the enforcing hook reuses these). */
 export interface DecisionResult {
   decision: FraudDecision;
   velocityLimits: VelocityLimitSnapshot[];
   spendLimits: SpendLimitSnapshot[];
+  /** The currency every enabled spend limit shares, or null when there are none (or they are mixed — then the decision is DENY). F-BC-08. */
+  spendCurrency: Currency | null;
 }
 
 /**
@@ -46,6 +48,8 @@ export class FraudAuthorizationService {
     ]);
     const velocityLimits: VelocityLimitSnapshot[] = velocityLimitRows.map((v) => ({ metric: v.metric, limit: v.limit }));
     const spendLimits: SpendLimitSnapshot[] = spendLimitRows.map((s) => ({ period: s.period, amountMicros: Number(s.amountMicros), currency: s.currency }));
+    const limitCurrency = spendLimitCurrency(spendLimits);
+    const spendCurrency: Currency | null = limitCurrency.mixed ? null : ((limitCurrency.currency as Currency | null) ?? null);
 
     // Live velocity counters — only read when velocity limits exist. Fail-closed:
     // if the read fails, flag it so the decision denies rather than guessing.
@@ -59,13 +63,14 @@ export class FraudAuthorizationService {
       }
     }
 
-    // Reserved period spend — only read when a period (non-PER_CALL) cap exists.
-    // Fail-closed, same as the counters above.
+    // Reserved period spend — only read when a period (non-PER_CALL) cap exists,
+    // and only for the limits' own currency (F-BC-08; mixed currencies deny in
+    // the evaluator without a read). Fail-closed, same as the counters above.
     let spentMicros: Partial<Record<SpendLimitPeriod, number>> = {};
     let reservationsAvailable = true;
-    if (spendLimits.some((s) => s.period !== "PER_CALL")) {
+    if (spendCurrency !== null && spendLimits.some((s) => s.period !== "PER_CALL")) {
       try {
-        spentMicros = await this.spendReservations.readReserved(ctx.tenantId);
+        spentMicros = await this.spendReservations.readReserved(ctx.tenantId, spendCurrency);
       } catch {
         reservationsAvailable = false;
       }
@@ -86,7 +91,7 @@ export class FraudAuthorizationService {
       reservationsAvailable,
       request,
     });
-    return { decision, velocityLimits, spendLimits };
+    return { decision, velocityLimits, spendLimits, spendCurrency };
   }
 
   /** Dry-run (read-only) preview — the decision only, no side effects (12R-4). */

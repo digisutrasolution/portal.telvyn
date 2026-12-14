@@ -543,7 +543,10 @@ surface. See ADR-0014.
 |---|---|
 | `GET /v1/me/context` | authenticated session + active membership (no permission) |
 
-Response: `{ userId, tenantId, tenantType (PLATFORM\|RESELLER\|CUSTOMER), roles[{id,key,name,isSystem}], permissions[] }`.
+Response: `{ userId, tenantId, tenantName, tenantType (PLATFORM\|RESELLER\|CUSTOMER), roles[{id,key,name,isSystem}], permissions[] }`.
+`tenantName` is the display name of the ACTIVE tenant (the session's `tenantId`, never a
+client-supplied id) — added for the shell's tenant indicator (SHELL-TENANT-001, WS-D,
+2026-12-04; additive, required in the contract).
 `permissions` are the **expanded concrete** keys (wildcards such as owner's `*`
 resolved), sorted — never the raw wildcard. `401` unauthenticated; `403` when
 the session has no active tenant/membership. Read-only; the server guards remain

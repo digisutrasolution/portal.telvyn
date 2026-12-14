@@ -19,6 +19,7 @@ import { NodesView } from "./nodes-view";
 const healthLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "PLATFORM",
   roles: [],
   permissions: ["telecom.read", "telecom.health.read"],
@@ -28,6 +29,7 @@ const healthLoader: SessionLoader = async () => ({
 const manageLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "PLATFORM",
   roles: [],
   permissions: ["telecom.read", "telecom.manage"],
@@ -99,7 +101,7 @@ describe("NodesView", () => {
 
   it("hides the Check button without telecom.health.read", async () => {
     vi.mocked(listNodes).mockResolvedValue([node()]);
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "PLATFORM", roles: [], permissions: ["telecom.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "PLATFORM", roles: [], permissions: ["telecom.read"] }));
     await screen.findByText("node-a");
     expect(screen.queryByRole("button", { name: /Check health of/ })).toBeNull();
   });
@@ -121,7 +123,7 @@ describe("NodesView", () => {
 
   it("hides the History button without telecom.health.read", async () => {
     vi.mocked(listNodes).mockResolvedValue([node()]);
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "PLATFORM", roles: [], permissions: ["telecom.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "PLATFORM", roles: [], permissions: ["telecom.read"] }));
     await screen.findByText("node-a");
     expect(screen.queryByRole("button", { name: /Health history of/ })).toBeNull();
   });

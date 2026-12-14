@@ -21,9 +21,12 @@ export function RegionSelector() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="gap-2 px-2.5">
+        <Button variant="ghost" className="relative gap-2 px-2.5">
           <Globe2 aria-hidden strokeWidth={1.5} />
-          <span className="font-data hidden text-[12px] md:inline">{active.label}</span>
+          {/* Named at every width (axe button-name at 375 px); the visible region label stays
+              part of the name (WCAG 2.5.3). */}
+          <span className="sr-only">Region: </span>
+          <span className="font-data sr-only text-[12px] md:not-sr-only">{active.label}</span>
           <ChevronsUpDown aria-hidden className="size-3.5 text-muted" strokeWidth={1.5} />
         </Button>
       </DropdownMenuTrigger>

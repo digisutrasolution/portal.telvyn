@@ -28,6 +28,7 @@ import { NumbersView } from "./numbers-view";
 const allPermsLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "RESELLER",
   roles: [],
   permissions: ["did.read", "did.manage", "carrier.read", "sip_trunk.read", "routing.read"],
@@ -222,7 +223,7 @@ describe("NumbersView", () => {
 
   it("hides New number without did.manage permission", async () => {
     vi.mocked(listDids).mockResolvedValue({ items: [], nextCursor: null });
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "RESELLER", roles: [], permissions: ["did.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["did.read"] }));
     await screen.findByText(/No numbers in your inventory yet/i);
     expect(screen.queryByRole("button", { name: "New number" })).toBeNull();
   });

@@ -22,7 +22,7 @@
 #>
 param(
   [Parameter(Mandatory = $true)][ValidateSet('ws-a', 'ws-e')][string]$Workstream,
-  [Parameter(Mandatory = $true)][ValidateSet('init-secrets', 'up', 'bootstrap', 'migrate', 'checks', 'status', 'stop')][string]$Action
+  [Parameter(Mandatory = $true)][ValidateSet('init-secrets', 'up', 'bootstrap', 'migrate', 'migrate-only', 'checks', 'status', 'stop')][string]$Action
 )
 # 'Continue': native tools (docker, psql, prisma) write progress to stderr; every step checks
 # its exit code explicitly and throws, which still terminates the script.
@@ -104,7 +104,20 @@ function Invoke-Prisma([string[]]$PArgs, $kv) {
   return $code
 }
 function Get-MigrationCount { return (Invoke-Admin -Sql "SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL" -Quiet) }
+# C0.1 (WS-A window incident): at rest telvyn_migrator must hold NO role membership. A
+# deployment that was interrupted before its always-run post step (for example a caller piping
+# this script into `Select-Object -First`, which stops the child early) would otherwise leave a
+# temporary SET/INHERIT grant open without any check noticing.
+function Get-OpenMigratorMemberships {
+  return (Invoke-Admin -Sql "SELECT coalesce(string_agg(g.rolname, ',' ORDER BY g.rolname), '') FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = 'telvyn_migrator'" -Quiet)
+}
+function Assert-NoOpenMigratorMembership {
+  $open = Get-OpenMigratorMemberships
+  if ($open) { throw "ABORT: telvyn_migrator still holds temporary membership(s): $open. A deployment window was left open; close it with its post script, then re-run." }
+  '== migrator memberships: none (deployment window closed)'
+}
 function Invoke-Checks($kv) {
+  Assert-NoOpenMigratorMembership
   '== drift (admin)'; Invoke-Admin -File scripts/db/ledger-drift-check.sql
   '== privilege (telvyn_app)'; Invoke-AsApp scripts/db/ci-privilege-check.sql $kv
   "== migrations applied: $(Get-MigrationCount)"
@@ -122,6 +135,9 @@ function Assert-MigrationBytes {
 }
 function Invoke-Migrate($kv) {
   Assert-MigrationBytes
+  # C0.1: close any ledger window a previously interrupted run left open before opening a new one
+  # (idempotent revoke + assertions).
+  '== post-migration (pre-flight close)'; Invoke-Admin -File scripts/db/ledger-migration-post.sql -Vars @("db_name=$($c.db)", 'allow_ci=1')
   '== pre-migration'; Invoke-Admin -File scripts/db/ledger-migration-pre.sql -Vars @("db_name=$($c.db)", 'allow_ci=1')
   $mrc = 1
   try {
@@ -185,10 +201,19 @@ switch ($Action) {
     "BOOTSTRAPPED: $($c.db)"
   }
   'migrate' { $kv = Read-Env; Assert-Identity; Invoke-Migrate $kv; Invoke-Checks $kv }
+  # Additive (SEC-RLS-001 / C0 tooling): the same migration path (identity, LF bytes, pre/post
+  # ledger scripts, deploy, seed, runtime grants) WITHOUT the checks, for callers that must
+  # revoke temporary deployment memberships before verifying. Run -Action checks next.
+  'migrate-only' { $kv = Read-Env; Assert-Identity; Invoke-Migrate $kv; '== checks NOT run (migrate-only); run -Action checks next' }
   'checks' { $kv = Read-Env; Assert-Identity; Invoke-Checks $kv }
   'status' {
     docker ps -a --filter "label=com.docker.compose.project=$($c.project)" --format '{{.Names}}  {{.Status}}  {{.Ports}}'
-    try { Assert-Identity; "migrations applied: $(Get-MigrationCount)" } catch { "not ready: $($_.Exception.Message)" }
+    try {
+      Assert-Identity; "migrations applied: $(Get-MigrationCount)"
+      $open = Get-OpenMigratorMemberships
+      if ($open) { "WARNING: telvyn_migrator holds open membership(s): $open (deployment window left open)"; exit 4 }
+      'migrator memberships: none'
+    } catch { "not ready: $($_.Exception.Message)" }
   }
   'stop' {
     docker compose --env-file $envFile -p $c.project -f $compose stop 2>&1 | ForEach-Object { "  $_" }

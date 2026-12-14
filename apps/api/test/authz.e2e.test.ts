@@ -215,6 +215,9 @@ describe("current authorization context (/v1/me/context)", () => {
     expect(res.body.userId).toBe(owner.userId);
     expect(res.body.tenantId).toBe(owner.tenantId);
     expect(res.body.tenantType).toBe("CUSTOMER");
+    // SHELL-TENANT-001: the active tenant's own display name, from the server-derived tenant.
+    const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: owner.tenantId } });
+    expect(res.body.tenantName).toBe(tenant.name);
     expect(res.body.roles.map((r: { key: string }) => r.key)).toContain("owner");
     // owner's "*" grant is expanded to concrete keys — never the raw wildcard.
     expect(res.body.permissions).toContain("role.read");

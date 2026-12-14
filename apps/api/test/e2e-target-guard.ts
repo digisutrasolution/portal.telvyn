@@ -374,7 +374,7 @@ export const PG_IDENTITY_SQL = `SELECT current_database() AS database,
   r.rolsuper AS "isSuperuser", r.rolcreaterole AS "canCreateRole", r.rolcreatedb AS "canCreateDb",
   r.rolbypassrls AS "bypassRls",
   has_database_privilege(current_database(), 'CREATE') AS "canCreateInDatabase",
-  (EXISTS (SELECT 1 FROM pg_roles p WHERE p.rolname IN ('telvyn_migrator','telvyn_ledger_fn','telvyn_ledger_admin','telvyn')
+  (EXISTS (SELECT 1 FROM pg_roles p WHERE p.rolname IN ('telvyn_migrator','telvyn_ledger_fn','telvyn_recon_fn','telvyn_identity_fn','telvyn_fin_gov','telvyn_ledger_admin','telvyn')
            AND p.rolname <> current_user AND pg_has_role(current_user, p.oid, 'MEMBER'))) AS "memberOfPrivileged"
 FROM pg_roles r WHERE r.rolname = current_user`;
 

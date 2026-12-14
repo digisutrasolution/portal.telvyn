@@ -59,7 +59,8 @@ export async function scanKeys(redis: Redis, pattern: string): Promise<string[]>
 }
 
 /** Callers the E2E harness itself presents to the rate limiter. */
-export const LOOPBACK_KEYS: readonly string[] = ["127.0.0.1", "::1", "::ffff:127.0.0.1"];
+// "0:0:0:0::/64" is the per-IP auth rate-limit key of ::1 (IPv6 clients are bucketed by /64, F-07).
+export const LOOPBACK_KEYS: readonly string[] = ["127.0.0.1", "::1", "::ffff:127.0.0.1", "0:0:0:0::/64"];
 
 /** True for a rate-limit key (`rl:<bucket>:<key>`) this run may reset. */
 export function isRunRateLimitKey(redisKey: string, extraOwnedKeys: readonly string[] = []): boolean {

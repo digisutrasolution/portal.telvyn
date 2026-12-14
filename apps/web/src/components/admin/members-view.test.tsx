@@ -17,6 +17,7 @@ import { MembersView } from "./members-view";
 const allPermsLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "RESELLER",
   roles: [],
   permissions: ["member.read", "member.manage", "role.read"],
@@ -109,7 +110,7 @@ describe("MembersView", () => {
 
   it("hides Manage roles without member.manage permission", async () => {
     vi.mocked(listMembers).mockResolvedValue([member({ user: { id: crypto.randomUUID(), email: "ada@example.com", fullName: "Ada Lovelace", status: "ACTIVE" }, roles: [] })]);
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "RESELLER", roles: [], permissions: ["member.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["member.read"] }));
     await screen.findByText("Ada Lovelace");
     expect(screen.queryByRole("button", { name: /Manage roles/ })).toBeNull();
   });

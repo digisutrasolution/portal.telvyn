@@ -25,14 +25,19 @@ export class TenancyService {
    * (tenantId = null) held by the membership are included.
    */
   async memberContext(ctx: TenantContext) {
-    const roles = await this.prisma.role.findMany({
-      where: { deletedAt: null, membershipRoles: { some: { membershipId: ctx.membershipId } } },
-      select: { id: true, key: true, name: true, isSystem: true },
-      orderBy: [{ isSystem: "desc" }, { name: "asc" }],
-    });
+    // The tenant comes from the server-derived context (ADR-0004), never the request.
+    const [tenant, roles] = await Promise.all([
+      this.prisma.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId }, select: { name: true } }),
+      this.prisma.role.findMany({
+        where: { deletedAt: null, membershipRoles: { some: { membershipId: ctx.membershipId } } },
+        select: { id: true, key: true, name: true, isSystem: true },
+        orderBy: [{ isSystem: "desc" }, { name: "asc" }],
+      }),
+    ]);
     return {
       userId: ctx.userId,
       tenantId: ctx.tenantId,
+      tenantName: tenant.name,
       tenantType: ctx.tenantType,
       roles,
       permissions: [...ctx.permissions].sort(),

@@ -53,9 +53,14 @@ describe("LoginScreen", () => {
 
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "a@b.co" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pw" } });
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const signIn = screen.getByRole("button", { name: "Sign in" });
+    signIn.focus(); // as a real click does
+    fireEvent.click(signIn);
 
     await waitFor(() => expect(screen.getByRole("heading", { name: "Two-factor code" })).toBeInTheDocument());
+    // A new field mounts and takes focus (the credentials inputs are not reused).
+    expect(screen.getByLabelText("Authentication code")).toHaveFocus();
+    expect(screen.getByLabelText("Authentication code")).toHaveValue("");
 
     fireEvent.change(screen.getByLabelText("Authentication code"), { target: { value: "654321" } });
     fireEvent.click(screen.getByRole("button", { name: "Verify" }));

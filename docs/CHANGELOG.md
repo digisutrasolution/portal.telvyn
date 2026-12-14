@@ -5,7 +5,136 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Security
+- 2026-12-14 — **Wave 2 fraud remediation F-BC-05..F-BC-08 (call lifecycle; owner-authorized Step 11; not
+  deployed; no live traffic exists).** F-BC-05 (HIGH): only the request that creates a hold takes a
+  concurrent-call slot; it owns the slot until the hold is admitted (every cap passed), after which the slot
+  is returned only by the request or sweep that moves the admitted hold out of ACTIVE. Retried or late
+  `complete` / `abandon`, sweeper expiry, abandon racing an in-flight authorization, and concurrent duplicate
+  authorizations can no longer defeat the `CONCURRENT_CALLS` cap; replays of an in-flight authorization DENY
+  `AUTHORIZATION_IN_PROGRESS`. The spend gauge is raised atomically (both windows) before the hold row exists
+  and lowered again by any request that does not end up owning a row (incl. an ambiguous create). F-BC-06: settle / release use status-guarded updates and
+  report the outcome (`SETTLED`, `RELEASED`, `ALREADY_*`, `NO_HOLD`). F-BC-07: holds store a SHA-256 request
+  fingerprint; a reused `callKey` with a different destination or estimate is `409` problem
+  `call_key_reused` (alerted); so is a `/complete` repeated with a different actual cost.
+  F-BC-08: holds carry the tenant's spend-limit currency (never a silent USD), spend gauges are per currency,
+  and mixed-currency spend limits DENY `CURRENCY_MISMATCH`. Additive migration
+  `20261214090000_fraud_hold_currency_fingerprint` (53 → 54; CHECK added `NOT VALID` to avoid a table scan).
+  Holds created before this change are returned to the legacy gauge key. HTTP response shapes unchanged (the target
+  `FinalizationResult` body and `Money` contract remain OD-C15 / OD-C16).
+
+### Changed
+- 2026-12-11 — **Web acceptance lane: axe critical/serious violations now block (owner policy, Step 10;
+  PR #58; CI only, not deployed).** `web-acceptance.yml` fails the job on any critical or serious axe
+  violation, on a missing `axe/summary.json`, or on zero scans. Moderate and minor findings stay
+  report-only (job summary + artifact). No axe rule is disabled or excluded.
+
+### Fixed
+- 2026-12-09 — **CI-FLAKE (S6-D1 class) ECONNRESET in concurrent HTTP e2e cases.** Three suites fired concurrent
+  supertest requests against a non-listening Nest server (a listener opened and closed per request, resetting
+  in-flight connections): `financial-permission-governance` ([15c] concurrent approval — failed once on PR #56,
+  run 48130561401), `billing-account-provisioning` (provision races) and `role-escalation` (concurrent role
+  changes). Each now listens once on an ephemeral loopback port, the pattern already used by the S6-D1, S8,
+  bank-reconciliation, balances and funding-verification suites. Test harness only: no assertion changed, no
+  application, schema or contract change.
+- 2026-12-08 — **WS-D session, shell and accessibility corrections (launch; branch
+  `fix/ws-d-session-restore-shell`, PR #58; not deployed).** No migration and no schema change.
+  - *AUTH-REFRESH-001:* a page reload restores the session from the refresh cookie. A cross-tab Web Lock
+    (`telvyn.auth.refresh`) serialises the refresh exchange, so tabs reloading together no longer trip
+    refresh-token reuse detection.
+  - *SHELL-TENANT-001:* the shell shows the session's own tenant. `GET /v1/me/context` adds `tenantName`
+    (contract first; `docs/API.md`).
+  - *SHELL-MOBILE-OVERFLOW-001:* wide tables scroll inside focusable, labelled regions (`ScrollRegion`) instead
+    of widening the page at 375 px. The billing and reconciliation tables use it; the other screens' tables
+    are a follow-up.
+  - *Accessibility:*
+    - label-in-name for the brand link, search button and region selector;
+    - roving tabindex on the account-activity tabs;
+    - focus moves to the MFA step;
+    - dialogs return focus to their opener;
+    - shell menus are non-modal, so no focusable content is `aria-hidden`.
+
+    Each fix has a unit test that fails without it.
+
 ### Added
+- 2026-12-08 — **WS-D receiving-account selector and browser acceptance lane (WEB-E2E-001; PR #58; not
+  deployed).**
+  - *Receiving-account selector:* the bank-statement import picks the receiving account from a searchable list.
+  - *Browser acceptance + axe lane:* `apps/api/test/web-acceptance/*` and `vitest.web-acceptance.config.ts`,
+    behind the E2E lane's Gate A + Gate B and run lease. Synthetic run-scoped users sign in through the real
+    login + MFA. The Playwright specs in `apps/web/e2e` cover session, tenant, layout (375 px, light/dark),
+    keyboard, forms/dialogs and axe (WCAG 2.0/2.1/2.2 A/AA). Dev dependencies: `@playwright/test` 1.65.2,
+    `@axe-core/playwright` 4.14.1. Local wrapper: `scripts/test/web-acceptance-local.ps1` (heavy job).
+  - *CI:* new workflow `.github/workflows/web-acceptance.yml` (`pull_request`, `workflow_dispatch`). It is
+    **not a required check** and `ci.yml` is unchanged. It uses ephemeral PG18 + Redis with the same bootstrap
+    and markers as `ci.yml`, actions pinned to SHAs, `persist-credentials: false` and no secrets. **axe is
+    report-only**: the job summary states the critical / serious / moderate / minor counts, or NOT RUN. The job
+    uses **Node 22** (`@axe-core/playwright` needs >= 22.12); `ci.yml` stays on Node 20. The lane passes WS-E's
+    CSRF origin check through `WEB_ORIGIN`, as asserted in `web-acceptance-safety.unit.test.ts`.
+  - *Evidence* (`docs/launch/WS-D-PLAYWRIGHT-LANE.md`, PR #58):
+    - EXECUTED at `b17ac00`: frozen install 0, typecheck 0, lint 0.
+    - EXECUTED: web unit 317/317 at `5936407`. **NOT RUN locally (memory)** at `b17ac00`.
+    - EXECUTED: lane safety unit tests 5/5.
+    - EXECUTED on verify-clean: browser runs 4b and 5, with axe at 36 scans and 0 violations. Run 5's tenant
+      spec was **NOT RUN**.
+    - **NOT RUN:** all six specs at the final SHA (they run in `web-acceptance.yml` on PR #58), the full API
+      unit suite after merging main, and actionlint.
+
+### Security
+- 2026-12-11 — **SEC-IMG-POSTCSS-001: `postcss` kept out of the web runtime image (PR #56; not deployed).**
+  `next@15.5.29` (latest 15.x) pins `postcss@8.4.31` (CVE-2026-45623 and CVE-2026-73646 HIGH; fixed only in
+  Next 16's `postcss@8.5.23`). PostCSS is build-time only in `next` (source-inspected). The standalone build now
+  excludes it from the output trace (`outputFileTracingExcludes`). There is no version override and no
+  framework upgrade. Detail and acceptance criteria: `docs/deploy/IMAGE_REVIEW.md` §SEC-IMG-POSTCSS-001.
+- 2026-12-08 — **WS-A 13-3F financial hardening (launch Wave 1; branch `feat/ws-a-13-3f-financial-hardening`;
+  not deployed).** Six additive migrations `20261210000000`…`20261210000500` (47 → 53); no existing migration
+  edited.
+  *RECON-OWNER-001:* the 21 reconciliation definers move to a dedicated NOLOGIN owner `telvyn_recon_fn`
+  (created by `trust-roles-bootstrap.sql`), so "reconciliation never writes the ledger" (ADR-0028 R1) is also
+  enforced by privileges; FA006 is split per owner.
+  *Receiving-account search:* `GET /v1/platform/bank-reconciliation/receiving-accounts/search` (PLATFORM,
+  `billing.recon.read`; keyset on id; optional query 1–64 safe characters matched as a plain substring of the
+  label or hint; reader `billing.bank_recon_accounts_search`, the 22nd reconciliation definer).
+  *RR-2-AUD-META:* FA008 limits `telvyn_finance` ALLOWED audit rows to provision / transition / mint (plus the
+  reserved `test_only.` namespace, residual RR-2-AUD-TESTOP); FA009 (deferred, owner `telvyn_ledger_fn`) binds
+  the content of those rows to the same-transaction change.
+  *RECON-LOCK-001 part 1:* `bank_recon_import` takes the `bank:<id>` item lock of every stored bank transaction
+  it opens an identity conflict on (E2E F4); part 2 is an owner decision (ADR-0028 A12).
+  *EMAIL-VERIFY-001:* an email change clears `emailVerifiedAt` and marks the user's open VERIFY_EMAIL tokens
+  used, for every writer; only `billing.email_verification_confirm` (owner NOLOGIN `telvyn_identity_fn`)
+  records a verification (EV001 / EV002 / EV003); `telvyn_app` loses UPDATE on the column. Residual
+  EMAIL-VERIFY-002.
+  *Design:* ADR-0029 reversal and refund accounting **Proposed** (owner decisions D1–D12 open); no reversal or
+  refund posting. *Deploy prerequisite:* rerun `trust-roles-bootstrap.sql` on every long-lived database before
+  migrating (`DEVOPS.md`).
+  *Evidence (EXECUTED 2026-12-08, profile `ws-a`, after merging `main` `3261644`):* API unit 1,080 passed, web
+  unit 284 passed, typecheck and lint clean; 53/53 migration checksums, drift 21/21, privilege 6 OK; full guarded
+  E2E 669 passed / 0 failed / 3 skipped (672).
+- 2026-12-04 — **WS-E security baseline (launch Wave 1; branch `feat/ws-e-security-baseline`; not deployed).**
+  No migration, schema or OpenAPI change. *Dependencies (F-03/F-05):* in-range lockfile remediation — `next`
+  15.5.29, `sharp` 0.35.6, `@nestjs/*` 11.2.12 (`multer` 2.5.0), and under Nest's pinned `express` 5.2.1:
+  `body-parser` 2.4.0, `qs` 6.17.1, `proxy-addr` 2.0.8; dev/build `cross-spawn` 7.1.2, `vite` 7.3.8, `ws` 8.23.1,
+  `brace-expansion`, `source-map-js`. `pnpm audit` 48 → 14 (OSV agrees); the rest need major upgrades or are
+  pinned upstream (zod 4, vitest 4, minimatch 11, Prisma's `effect`/`deepmerge-ts`, Next's `postcss`).
+  *Access control (F-01):* `PermissionGuard` refuses routes without declared permissions unless
+  `@AllowAnyMember(reason)`; public routes need an explicit `@Public(reason)` and a global `ExplicitAccessGuard`
+  refuses any route with neither a marker nor a guard; a route-coverage invariant test classifies all 210 handlers
+  into seven access classes. *CSRF (F-02):* `/v1/auth` refuses foreign `Origin`, `Sec-Fetch-Site: cross-site` and
+  non-JSON bodies (login CSRF via form posts). *Client IP (F-07):* `TRUSTED_PROXY_CIDRS` (default: trust nobody)
+  with a right-to-left `X-Forwarded-For` resolver for rate limits and audit; IPv4-mapped IPv6 normalised;
+  networks wider than /8 (IPv4) or /32 (IPv6) refused; production must set it (CIDR list or `none`); IPv6 per-IP
+  rate limits keyed by /64.
+  *QA:* S6-D1 ECONNRESET harness fix. *Design:* ADR-0030 RLS (Proposed). Evidence:
+  `docs/security/WS-E-*.md`. API unit 1,072 passed (after merging C0), web unit 284 passed, `next build` passed;
+  E2E on profile `ws-e`: new `ws-e-security-baseline` suite (13), full regression 646 passed / 3 skipped.
+
+### Added
+- 2026-12-07 — **Launch C0.1: deployment-window tooling.** `ws-env.ps1 -Action migrate-only` (same
+  migration path without the checks, for callers that must revoke temporary memberships first; from
+  WS-E `10937a5`); `checks` aborts and `status` exits 4 while `telvyn_migrator` holds any role
+  membership; `migrate` re-runs the idempotent ledger post step before opening a new window.
+  Prompted by a WS-A incident (an interrupted run left SET memberships open on `telvyn_ws_a`).
+  No migration; no application code; documentation in `docs/LAUNCH_CONTROL.md`.
 - 2026-12-07 — **WS-B/WS-C (launch Wave 1): SIP edge and call identity / CDR / tariff design
   proposals — docs only.** Branch `docs/ws-bc-sip-edge-cdr-contracts` (PR #52; commits `d3a9061`,
   `2eeefc3`). Both ADRs are **Proposed**, not accepted. No code, schema, migration, infrastructure or

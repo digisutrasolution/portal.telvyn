@@ -1,14 +1,19 @@
 import type { Request } from "express";
+import { resolveClientIp, trustedProxies } from "./client-ip";
 
 export interface RequestContext {
   ipAddress: string | null;
   userAgent: string | null;
 }
 
-/** Extract audit context. Trusts direct socket data; proxy headers are a deploy-time decision (Phase 20). */
+/**
+ * Extract audit / rate-limit context. The client IP is the socket peer unless that peer is a
+ * configured trusted proxy (TRUSTED_PROXY_CIDRS), in which case X-Forwarded-For is walked
+ * right-to-left over trusted hops only — see common/client-ip.ts (F-07).
+ */
 export function requestContext(req: Request): RequestContext {
   return {
-    ipAddress: req.socket.remoteAddress ?? null,
+    ipAddress: resolveClientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], trustedProxies()),
     userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 512) : null,
   };
 }

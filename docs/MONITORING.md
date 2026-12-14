@@ -1,6 +1,7 @@
 # MONITORING.md — Telvyn DID Portal PROMAX
 
 > Status taxonomy: see PROJECT_STATE.md.
+> Detailed design (PROPOSED, WS-F 2026-12-04): `docs/deploy/MONITORING_ALERTING.md` — signals, SLO proposal, alert severities, instrumentation gaps.
 
 ## Current state — EXISTING
 

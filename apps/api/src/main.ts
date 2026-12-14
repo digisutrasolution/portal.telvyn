@@ -10,6 +10,7 @@ import { isInProcessTestTopology, parseApiInternalConfig, type ApiInternalConfig
 import { loadServiceEnvFile } from "./config/env-file";
 import { startInProcessServices } from "./config/inprocess-services";
 import { ProblemFilter } from "./common/problem.filter";
+import { configureTrustedProxies } from "./common/client-ip";
 
 /** The statement preview / import routes (ADR-0028 R3) and their JSON body limit. */
 const STATEMENT_UPLOAD_PATH = "/v1/platform/bank-reconciliation/imports";
@@ -25,6 +26,8 @@ const STATEMENT_UPLOAD_JSON_LIMIT = "1536kb";
 export async function createApp(): Promise<NestExpressApplication> {
   const env = loadEnv();
   const isProd = env.NODE_ENV === "production";
+  // F-07: the trusted-proxy boundary for client IPs (default: trust nobody).
+  configureTrustedProxies(env.TRUSTED_PROXY_CIDRS);
   let internal: ApiInternalConfig;
   let closeServices: (() => Promise<void>) | null = null;
   if (isInProcessTestTopology(process.env)) {

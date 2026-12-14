@@ -508,3 +508,50 @@ Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod 
   load); a 2,000-row preview + import takes ~2.2–2.8 s locally; summary ≤ 0.6 s at ~15,000 bank
   transactions with reader JIT off (§4G). The drift check also fails if `jit=off` appears on any function
   other than the ten readers (acceptance §4H); the server-wide `jit` setting stays `on`.
+
+## Browser acceptance + axe lane (WS-D, WEB-E2E-001) — test tooling only; not deployed
+
+- **CI:** `.github/workflows/web-acceptance.yml`, triggered by `pull_request` and `workflow_dispatch`.
+  - It is separate from `ci.yml` (unchanged). The owner approved it (Step 10, 2026-12-11) as a release check
+    to be made required; the ruleset change itself still needs separate owner authorization.
+  - Setup: ephemeral PG18 (55432) and Redis (56379) services, with the same restricted-role bootstrap,
+    ledger grants, drift and privilege checks and `ci-ephemeral` markers as `ci.yml`. It then builds the web
+    to `.next-acceptance` with the API at `127.0.0.1:3411`, and installs Playwright Chromium with OS deps.
+  - Guards: the guarded lane runs under `TELVYN_E2E_PROFILE=ci-ephemeral` (Gate A + Gate B).
+  - Hardening: actions pinned to commit SHAs, `persist-credentials: false`, `permissions: contents: read`, no
+    repository secrets.
+  - Runtime: **Node 22** in this job only (`@axe-core/playwright` 4.14 requires >= 22.12); `ci.yml` stays on 20.
+  - Output: **axe critical and serious violations fail the job** (owner policy, Step 10, 2026-12-11), as
+    does a missing `axe/summary.json` or zero scans. Moderate and minor findings are reported but do not
+    block. No axe rule is disabled or excluded to pass. The job summary states the scan count and the
+    critical / serious / moderate / minor counts. The artifact `web-acceptance-<run>-<attempt>` holds the per-spec
+    Playwright JSON results, `axe/summary.json` and layout screenshots (synthetic data only). Playwright's
+    per-test output directory is not uploaded.
+- **Locally:** run `scripts/test/web-acceptance-local.ps1 -Profile <profile> -OutDir <outside the repo>` as a
+  heavy job (`scripts/launch/heavy-job.ps1`, estimate 2000 MB). The command and evidence layout are in
+  `docs/launch/WS-D-PLAYWRIGHT-LANE.md`.
+- **Fixed ports:** the API listens on 127.0.0.1:3411 and `next start` on 127.0.0.1:3421. The harness refuses
+  to start if either port is in use.
+- **CSRF:** the lane sets `WEB_ORIGIN=http://127.0.0.1:3421`, which is the auth surface's allowed origin; the
+  CSRF middleware itself is unchanged.
+- **Data:** the harness creates run-scoped synthetic tenants and users and writes a 0600 manifest to the OS
+  temp directory. At teardown it deletes the manifest and revokes the run's sessions and fixture assignments.
+  Nothing is deleted from financial or governance tables.
+- No new service, production environment variable, queue, secret or migration.
+
+## 13-3F WS-A financial hardening — not deployed
+
+- **Bootstrap prerequisite.** `scripts/db/trust-roles-bootstrap.sql` (admin, idempotent; refuses to adopt an
+  elevated or member role) now also creates `telvyn_recon_fn` and `telvyn_identity_fn`. Run it once more on
+  every long-lived database before migrating this release; `ledger-migration-pre.sql` fails closed if either
+  role is missing or elevated. CI already runs it before migrating (`ci.yml`; SOURCE-INSPECTED).
+- **Migration window.** `ledger-migration-pre.sql` grants both roles to `telvyn_migrator` with
+  `INHERIT FALSE, SET TRUE` and asserts the shape; `ledger-migration-post.sql` revokes them and fails closed
+  if a membership remains. Run `ws-env migrate` (or the pre → deploy → post sequence) without truncating its
+  output (for example never pipe it into `Select-Object -First`), so the post step always runs.
+- **Order:** restricted-role bootstrap → `trust-roles-bootstrap.sql` → `ledger-migration-pre.sql` →
+  `prisma migrate deploy` (48–53) → `ledger-migration-post.sql` → grants scripts → drift and privilege checks.
+- No new service, environment variable, queue or secret. Email verification runs on the existing
+  `telvyn_app` pool; the search on the general API.
+- `ci-bootstrap-grants.sql` no longer grants `telvyn_app` UPDATE on `User.emailVerifiedAt`.
+- Rollback: forward migration only (ADR-0028 R16 for reconciliation).

@@ -1432,3 +1432,81 @@ Evidence: `FINANCIAL_FOUNDATION_ACCEPTANCE.md` §4G; E2E `bank-reconciliation.e2
   - production needs real bank evidence and an operational acceptance (ADR-0028 Consequences).
   - all reconciliation evidence so far is synthetic (test CSVs): it is not live bank verification and not
     commercial readiness (ADR-0028 A11).
+
+## WS-E security baseline (launch Wave 1, 2026-12-04; branch `feat/ws-e-security-baseline`; NOT deployed)
+
+Reports: [`security/WS-E-SECURITY-BASELINE.md`](security/WS-E-SECURITY-BASELINE.md) (Phase 1 inventory, CSRF
+review, findings F-01..F-10), [`security/WS-E-STEP5-REMEDIATION.md`](security/WS-E-STEP5-REMEDIATION.md)
+(advisory-by-advisory remediation evidence, access review, trusted proxy) and the generated
+[`security/WS-E-ROUTE-COVERAGE.md`](security/WS-E-ROUTE-COVERAGE.md).
+
+- **Deny-by-default is now enforced, not conventional.** `PermissionGuard` refuses a route without permission
+  metadata unless `@AllowAnyMember(reason)` (only `GET /v1/me/context`). Public routes carry an explicit
+  `@Public(reason)`; the global `ExplicitAccessGuard` refuses any route with neither a marker nor a guard, or both.
+  `route-coverage.test.ts` fails the unit lane on any unclassified route, unknown permission key, platform route
+  without `PlatformGuard`, `billing.*` key outside the financially governed class, or unvalidated input.
+- **CSRF on the cookie surface.** Only the refresh cookie exists (`/v1/auth`). `CsrfOriginMiddleware` refuses
+  unsafe requests with a foreign `Origin`, `Sec-Fetch-Site: cross-site`, or a non-JSON body (closes login CSRF via
+  urlencoded form posts). Bearer-authenticated routes are not CSRF-exposed.
+- **Client IP / proxies.** `TRUSTED_PROXY_CIDRS` (API env; default empty = trust nobody, `X-Forwarded-For`
+  ignored; `/0` refused at boot). With proxies configured, `X-Forwarded-For` is walked right-to-left over trusted
+  hops only; IPv4-mapped IPv6 is normalised. Express `trust proxy` is not used. Networks wider than IPv4 /8 or
+  IPv6 /32 are refused; `NODE_ENV=production` refuses to boot unless the variable is set to a CIDR list or `none`.
+  Per-IP auth rate limits key IPv6 clients by their /64 (audit keeps the full address). Per-environment values
+  are a deploy setting (ADR-0031, WS-F, `docs/deploy/TRUSTED_PROXY.md`); nothing is activated.
+- **Dependencies.** `pnpm audit` 48 → 14 after an in-range remediation; the 14 remaining are dev/build/CLI-only
+  except `zod` 3 (GHSA-mrhx-c7xc-m3w5, bounded by body limits; fix needs zod 4). SEC-DEP-001 remains open for
+  those majors.
+- **RLS.** ADR-0030 (Proposed) designs data-layer tenant isolation without any unrestricted bypass role. The
+  staged `apps/api/prisma/rls/enable-rls.sql` must **not** be applied: its `current_setting(...)::uuid` cast
+  errors after a pooled session resets the GUC (F-04). SEC-RLS-001 stays open.
+- Verified end-to-end on profile `ws-e` (2026-12-04): CSRF, explicit access policy, trusted-proxy rate-limit
+  bucket + audit IP, and S6-D1 (`ws-e-security-baseline.e2e.test.ts`; full regression 646 passed / 3 skipped).
+  F-07 still needs WS-F's staging check (spoofed XFF from outside does not change the recorded IP).
+
+## 13-3F WS-A financial hardening (launch Wave 1, 2026-12-08; branch `feat/ws-a-13-3f-financial-hardening`; NOT deployed)
+
+Migrations `20261210000000`…`20261210000500`; design record ADR-0028 A12. This section supersedes the
+RECON-OWNER-001, RECON-LOCK-001 and RR-2-AUD-META residual lines in the 13-3E and 13-3C-V sections once the
+branch merges.
+- **RECON-OWNER-001 — CLOSED.** The 22 reconciliation SECURITY DEFINER functions (21 moved, plus the new
+  search reader) are owned by `telvyn_recon_fn`: NOLOGIN, unelevated, no membership, created by
+  `trust-roles-bootstrap.sql`. It holds INSERT / UPDATE only on the five reconciliation tables and INSERT on
+  `FinancialAuditEvent`, column SELECT only on ledger, funding, billing-account and identity tables, so R1
+  ("reconciliation never writes the ledger") is enforced by privileges as well as by the drift check.
+  `telvyn_ledger_fn` holds nothing on the reconciliation tables. FA006 is split per owner. Pinned by
+  `RECON_OWNER_DRIFT_OK`; no runtime identity can `SET ROLE` to it (privilege check).
+- **RR-2-AUD-META — CLOSED for provision / transition / mint.** FA008 (BEFORE INSERT, after FA006): ALLOWED
+  rows from `telvyn_finance` only for `billing_account.provision`, `billing_account.transition`,
+  `ledger_context.mint` and the reserved `test_only.` namespace. FA009 (deferred, definer owned by
+  `telvyn_ledger_fn`): every ALLOWED row of those three operations must equal its same-transaction change
+  (permission, reason, before / after, details, the actor's own consumed step-up grant; mint bound to its
+  `LedgerPostingAuthorization`). Documented residual: `correlationId` is free text; the mint row's
+  `accountStatus` is range-checked, not bound. Pinned by `AUDIT_CONTENT_DRIFT_OK`.
+- **RECON-LOCK-001 part 1 — CLOSED.** The import takes the sorted `bank:<id>` item lock of every stored bank
+  transaction it opens an `IDENTITY_CONFLICT` exception on (lock order tenant → user → items). E2E F4: while
+  the lock is held elsewhere the import fails closed (503 `busy`, nothing stored); after release it imports.
+- **EMAIL-VERIFY-001 — CLOSED.** An email change clears `emailVerifiedAt` for every writer and marks the
+  user's open VERIFY_EMAIL tokens used (RESET_PASSWORD tokens untouched), so a link sent to the old address
+  cannot verify the new one. Only `billing.email_verification_confirm` (SECURITY DEFINER, owner NOLOGIN
+  `telvyn_identity_fn` with column-only privileges, EXECUTE `telvyn_app` only, `lock_timeout` 2 s, lock order
+  user → token) records a verification: EV001 refuses any other writer, EV002 a malformed token, EV003 an
+  unknown / used / expired token or deleted user; the API answers 400. `telvyn_app` has no UPDATE on
+  `User.emailVerifiedAt`. E2E V1–V8 and auth replay / unknown-token cases; pinned by `EMAIL_VERIFY_DRIFT_OK`
+  and `PRIV_CHECK_EMAIL_VERIFY_OK`.
+- **Receiving-account search:** PLATFORM, `billing.recon.read`, through `financial_read_authorize`; the query
+  is validated (`isSafeReconText` / `bank_recon_safe_text`, 1–64 characters) and matched with `strpos`, so `%`
+  and `_` are not patterns; unauthorized actors are refused (RD001, privilege check), invalid filters RD002.
+- **Residuals (OPEN):**
+  - **RECON-LOCK-001 part 2 (medium, availability; owner decision):** actor holds still take the platform
+    governance locks exclusively, so an import blocks other platform finance actions for its duration.
+    Options in ADR-0028 A12; (a) shared-mode actor locks recommended. Not implemented.
+  - **RR-2-AUD-TESTOP (low):** `telvyn_finance` may still write ALLOWED `test_only.*` audit rows (used by the
+    S2 foundation suite; in no production catalogue). Owner decision: a release gate asserting zero
+    `test_only.%` rows in production, or rewrite the suite and remove the exception.
+  - **EMAIL-VERIFY-002 (low):** the general API still mints the VERIFY_EMAIL token and queues the email, so a
+    compromised general API can verify an address it controls. Closing it moves issuance into the
+    authentication-trust process.
+  - Unchanged: RECON-RATE-001, GOV-RATE-001.
+- **Evidence (EXECUTED 2026-12-08, profile `ws-a`, after merging `main` `3261644`):** drift 21/21, privilege
+  6 OK, 53/53 checksums; full guarded E2E 669 passed / 0 failed / 3 skipped (672); API unit 1,080, web 284.

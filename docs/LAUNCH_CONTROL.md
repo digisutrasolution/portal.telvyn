@@ -55,7 +55,8 @@ powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action init-secrets
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action up             # port-ownership + identity checks
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action bootstrap      # ONLY on an empty, never-bootstrapped DB
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action migrate        # additive: pre, deploy+seed, post, grants, checks
-powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action checks         # drift + privilege + migrations + marker
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action migrate-only   # as migrate, WITHOUT checks (run checks next)
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action checks         # open-window guard + drift + privilege + migrations + marker
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action stop           # this workstream's containers only; data kept
 ```
 
@@ -68,6 +69,17 @@ action that drops a database, resets it or deletes a volume — those need expli
 Migration bytes must equal the LF repository blobs: `.gitattributes` pins `migration.sql` to `eol=lf`
 and `ws-env.ps1` refuses to migrate if any migration file contains a CR byte (Prisma would otherwise
 apply CR bytes into function bodies and record CRLF checksums; the drift check pins `md5(prosrc)`).
+
+Deployment windows (C0.1): at rest `telvyn_migrator` holds **no** role membership. `checks` aborts and
+`status` exits 4 if any membership is still open (a temporary SET/INHERIT grant left by an interrupted
+deployment). `migrate` first re-runs the idempotent ledger post step to close a window a previous run
+left open, then opens its own, and always closes it in `finally`. A migration that needs extra admin
+capabilities (a new definer owner, CREATE on a schema) ships committed, marker-guarded, idempotent
+pre/post scripts with an always-run revoke, and its caller uses `migrate-only`, runs the post script,
+then `checks`. **Never pipe `ws-env.ps1` into `Select-Object -First`**: it stops the child process
+early, before the `finally` post step runs. A failed attempt leaves a rolled-back `_prisma_migrations`
+row that E2E Gate B refuses (`MIGRATION_INCOMPLETE`); history rows are never edited or deleted to
+pass the guard - the owner decides on a controlled rebuild of that disposable database.
 
 To use the environment from the workstream's own worktree, copy the env file across (a file copy;
 never print it): `Copy-Item ..\portal.telvyn-launch-control\.env.ws-e .\.env.ws-e`.

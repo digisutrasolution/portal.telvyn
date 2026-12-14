@@ -12,9 +12,20 @@ export const MfaVerifyDto = z.object({
   code: z.string().trim().min(6).max(32),
 });
 
-export const RefreshDto = z.object({
-  refreshToken: z.string().min(16).max(512).optional(),
-});
+/**
+ * The contract marks the refresh body optional (`requestBody.required: false`):
+ * cookie clients send no body at all. Express 5 leaves `req.body` undefined for a
+ * bodiless request, so an absent body is normalised to `{}` before validation
+ * (AUTH-REFRESH-001 — previously a bodiless cookie refresh failed with 400 and a
+ * page reload signed the user out). Any body that IS present is still validated
+ * strictly; `null` or a non-object body is rejected.
+ */
+export const RefreshDto = z.preprocess(
+  (value) => (value === undefined ? {} : value),
+  z.object({
+    refreshToken: z.string().min(16).max(512).optional(),
+  }),
+);
 
 export const PasswordResetRequestDto = z.object({
   email: z.string().trim().toLowerCase().email().max(320),

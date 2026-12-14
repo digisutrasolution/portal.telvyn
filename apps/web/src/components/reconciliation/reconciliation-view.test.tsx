@@ -35,11 +35,12 @@ vi.mock("@/lib/billing/reconciliation-actions", async (orig) => {
 import * as A from "@/lib/billing/reconciliation-actions";
 import { SessionProvider, type SessionLoader } from "@/lib/session/session-context";
 import { ReconciliationView } from "./reconciliation-view";
+import { expectAccessible } from "@/test/a11y";
 
 const ME = "01960000-0000-7000-8000-0000000000a1";
 const OTHER = "01960000-0000-7000-8000-0000000000b2";
 const ALL = ["billing.recon.read", "billing.recon.import", "billing.recon.propose", "billing.recon.approve"];
-const loader = (permissions: string[] = ALL, tenantType: "PLATFORM" | "CUSTOMER" = "PLATFORM"): SessionLoader => async () => ({ userId: ME, tenantId: "t", tenantType, roles: [], permissions });
+const loader = (permissions: string[] = ALL, tenantType: "PLATFORM" | "CUSTOMER" = "PLATFORM"): SessionLoader => async () => ({ userId: ME, tenantId: "t", tenantName: "Test tenant", tenantType, roles: [], permissions });
 
 const money = (display: string, micros: string) => ({ micros, display, exact: true });
 const ca = (count: number, display = "0.00", micros = "0"): ReconCountAmount => ({ count, amount: money(display, micros) }) as ReconCountAmount;
@@ -339,5 +340,28 @@ describe("reconciliation helpers", () => {
     expect(A.safeFileName("../evil<>.csv")).toBe("evil__.csv");
     expect(A.safeFileName("***")).toBe("statement.csv");
     expect(A.normalizeAccountIdentifier("de89 3704-0044")).toBe("DE8937040044");
+  });
+});
+
+describe("ReconciliationView accessibility (automated structural checks; axe NOT used)", () => {
+  it("every tab passes the structural a11y checks", async () => {
+    vi.mocked(A.listHistory).mockResolvedValue({ items: [], nextCursor: null } as never);
+    renderView();
+    await screen.findByRole("article", { name: "USD reconciliation" });
+    expectAccessible();
+    for (const name of ["Import", "Matching", "Exceptions", "History"]) {
+      fireEvent.click(screen.getByRole("tab", { name }));
+      await waitFor(() => expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true"));
+      await waitFor(() => expect(screen.queryByText(/^Loading/)).toBeNull());
+      expectAccessible();
+    }
+  });
+
+  it("the step-up dialog passes the structural a11y checks", async () => {
+    vi.mocked(A.listAccounts).mockResolvedValue({ items: [acct({ status: "PENDING" })] } as never);
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve/ }));
+    await screen.findByRole("dialog");
+    expectAccessible();
   });
 });

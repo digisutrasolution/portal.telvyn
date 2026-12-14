@@ -17,7 +17,7 @@ import { ZodPipe } from "@/common/zod.pipe";
 import { JwtAuthGuard } from "@/auth/jwt-auth.guard";
 import { TenantGuard } from "./tenant.guard";
 import { PermissionGuard } from "./permission.guard";
-import { CurrentTenant, RequirePermissions } from "./authz.decorators";
+import { AllowAnyMember, CurrentTenant, RequirePermissions } from "./authz.decorators";
 import type { TenantContext } from "./tenant-context";
 import { TenancyService } from "./tenancy.service";
 import { RolesService } from "./roles.service";
@@ -55,10 +55,11 @@ export class AuthzController {
   }
 
   // ---- current session's authorization context (self-scoped "whoami") ----
-  // No @RequirePermissions: the frontend calls this at bootstrap BEFORE it knows
-  // any permissions. JwtAuthGuard + TenantGuard still require an authenticated
+  // No permission: the frontend calls this at bootstrap BEFORE it knows any
+  // permissions. JwtAuthGuard + TenantGuard still require an authenticated
   // session with a live, active membership; the context is server-derived.
   @Get("me/context")
+  @AllowAnyMember("self-scoped bootstrap context: returns only the caller's own membership and permissions")
   meContext(@CurrentTenant() ctx: TenantContext) {
     return this.tenancy.memberContext(ctx);
   }

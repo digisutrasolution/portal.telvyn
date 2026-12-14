@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { decideFraud, type FraudDecisionInput } from "./fraud-decision";
+import { decideFraud, spendLimitCurrency, type FraudDecisionInput } from "./fraud-decision";
 
 /** A baseline input that ALLOWs — individual tests override one slice at a time. */
 function base(overrides: Partial<FraudDecisionInput> = {}): FraudDecisionInput {
@@ -121,6 +121,40 @@ describe("decideFraud — spend limits", () => {
       }),
     );
     expect(d.decision).toBe("ALLOW");
+  });
+});
+
+describe("decideFraud — spend-limit currency (F-BC-08)", () => {
+  it("DENYs (fail-closed, CURRENCY_MISMATCH) when enabled spend limits use more than one currency", () => {
+    const d = decideFraud(
+      base({
+        spendLimits: [
+          { period: "DAILY", amountMicros: 1_000_000, currency: "EUR" },
+          { period: "MONTHLY", amountMicros: 9_000_000, currency: "USD" },
+        ],
+      }),
+    );
+    expect(d.decision).toBe("DENY");
+    expect(d.reasons[0]).toMatchObject({ control: "currency", code: "CURRENCY_MISMATCH" });
+  });
+  it("still evaluates normally when every limit shares one non-USD currency", () => {
+    const d = decideFraud(
+      base({
+        spendLimits: [
+          { period: "PER_CALL", amountMicros: 10_000, currency: "EUR" },
+          { period: "DAILY", amountMicros: 1_000_000, currency: "EUR" },
+        ],
+      }),
+    );
+    expect(d.decision).toBe("ALLOW");
+  });
+  it("spendLimitCurrency reports none / one / mixed", () => {
+    expect(spendLimitCurrency([])).toEqual({ mixed: false, currency: null });
+    expect(spendLimitCurrency([{ period: "DAILY", amountMicros: 1, currency: "GBP" }, { period: "MONTHLY", amountMicros: 1, currency: "GBP" }])).toEqual({
+      mixed: false,
+      currency: "GBP",
+    });
+    expect(spendLimitCurrency([{ period: "DAILY", amountMicros: 1, currency: "GBP" }, { period: "MONTHLY", amountMicros: 1, currency: "USD" }])).toEqual({ mixed: true });
   });
 });
 

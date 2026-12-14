@@ -25,6 +25,7 @@ import { LcrView } from "./lcr-view";
 const allPermsLoader: SessionLoader = async () => ({
   userId: "u",
   tenantId: "t",
+  tenantName: "Test tenant",
   tenantType: "RESELLER",
   roles: [],
   permissions: ["routing.read", "routing.manage"],
@@ -213,7 +214,7 @@ describe("LcrView", () => {
 
   it("hides New policy without routing.manage permission", async () => {
     vi.mocked(listLcrPolicies).mockResolvedValue({ items: [], nextCursor: null });
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "RESELLER", roles: [], permissions: ["routing.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["routing.read"] }));
     await screen.findByText(/No LCR policies are configured yet/i);
     expect(screen.queryByRole("button", { name: "New policy" })).toBeNull();
   });
@@ -378,7 +379,7 @@ describe("LcrView", () => {
     const row = policy({ name: "UK least cost" });
     vi.mocked(listLcrPolicies).mockResolvedValue({ items: [row], nextCursor: null });
     vi.mocked(getLcrPolicy).mockResolvedValue(row);
-    renderView(async () => ({ userId: "u", tenantId: "t", tenantType: "RESELLER", roles: [], permissions: ["routing.read"] }));
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["routing.read"] }));
 
     fireEvent.click(await screen.findByRole("button", { name: "View UK least cost" }));
     await screen.findByText("Candidates (2)"); // drawer loaded

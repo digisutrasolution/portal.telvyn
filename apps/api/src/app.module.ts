@@ -7,10 +7,12 @@ import { TelecomModule } from "./telecom/telecom.module";
 import { FraudModule } from "./fraud/fraud.module";
 import { BillingModule } from "./billing/billing.module";
 import { TenantContextMiddleware } from "./authz/tenant-context.middleware";
+import { Public } from "./common/public.decorator";
 
 @Controller()
 class HealthController {
   @Get("healthz")
+  @Public("liveness probe; returns a constant, no data")
   health() {
     return { status: "ok" };
   }

@@ -40,7 +40,7 @@ x-api-image: &api-image
     dockerfile: apps/api/Dockerfile
   image: telvyn-api:isolation-local
   # Non-root (the image already ends with USER node; stated here so an image change cannot silently run as root).
-  user: node
+  user: "1000:1000"
   restart: unless-stopped
   read_only: true
   tmpfs:
@@ -53,7 +53,7 @@ x-api-image: &api-image
 services:
   api:
     <<: *api-image
-    command: ["node", "-r", "@swc-node/register", "src/main.ts"]
+    command: ["node", "dist/main.js"]
     environment:
       NODE_ENV: production
       API_PORT: "3311"
@@ -91,7 +91,7 @@ services:
 
   authn:
     <<: *api-image
-    command: ["node", "-r", "@swc-node/register", "src/authn/main.ts"]
+    command: ["node", "dist/authn/main.js"]
     environment:
       NODE_ENV: production
       AUTHN_PORT: "3312"
@@ -119,7 +119,7 @@ services:
 
   finance:
     <<: *api-image
-    command: ["node", "-r", "@swc-node/register", "src/finance/main.ts"]
+    command: ["node", "dist/finance/main.js"]
     environment:
       NODE_ENV: production
       FINANCE_PORT: "3313"

@@ -1,0 +1,291 @@
+# Telvyn browser acceptance + axe (WS-D, WEB-E2E-001; docs/launch/WS-D-PLAYWRIGHT-LANE.md).
+#
+# A SEPARATE, non-required workflow: the required CI job (ci.yml, "typecheck · lint ·
+# test · build") is not changed. It runs the guarded browser lane against the same
+# kind of fresh, ephemeral PG18 + Redis service containers as ci.yml, with the same
+# restricted-role bootstrap, ledger pre/post grants, runtime grants, drift and
+# privilege checks, and the same ci-ephemeral instance markers. Gate A + Gate B in
+# apps/api/test/e2e-global-setup.ts then refuse any target that is not this marked
+# ephemeral instance.
+#
+# Inside the job:
+#   - the web is built for production (NEXT_DIST_DIR=.next-acceptance, API at
+#     127.0.0.1:3411) and Playwright's Chromium is installed;
+#   - the guarded Vitest harness boots the API on 127.0.0.1:3411 (authn + finance
+#     in-process), seeds run-scoped SYNTHETIC tenants and users (random passwords,
+#     fixture TOTP secrets, @*.test-style run emails), signs in through the real login
+#     flow including MFA, and runs each apps/web/e2e/*.spec.ts in its own Playwright
+#     process against `next start` on 127.0.0.1:3421.
+# No repository secrets, no owner credentials, no auth/MFA bypass, no cookie import,
+# no storageState. JWT_ACCESS_SECRET / APP_ENCRYPTION_KEY are the same non-secret CI
+# literals as ci.yml; role passwords are generated per run and masked.
+#
+# Artifacts: the Playwright JSON results per spec and the axe summary (report-only;
+# violations are listed by impact, they do not fail the job yet). Playwright's
+# per-test output dir is NOT uploaded (an error-context page snapshot could contain
+# typed synthetic values); traces, videos and screenshots are off in the config.
+#
+# Requires the WS-D lane files (apps/api/vitest.web-acceptance.config.ts and
+# apps/web/e2e). The job fails closed with an explicit message when they are absent.
+name: Web acceptance (Playwright + axe)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-acceptance:
+    name: browser acceptance · axe (ephemeral PG + Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: telvyn
+          POSTGRES_PASSWORD: telvyn_dev
+          POSTGRES_DB: telvyn
+        # Same published ports as ci.yml (the ci-ephemeral guard profile pins them).
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U telvyn -d telvyn"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Privileged bootstrap target, used ONLY by the verify/bootstrap/grant/marker
+      # steps; never exported as DATABASE_URL (see ci.yml for the libpq note).
+      CI_PG_ADMIN_URL: postgresql://telvyn:telvyn_dev@localhost:55432/telvyn
+      REDIS_URL: redis://localhost:56379
+      JWT_ACCESS_SECRET: ci-secret-ci-secret-ci-secret-ci-secret-01
+      APP_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      COOKIE_SECURE: "false"
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Evidence directory (outside the repository)
+        # The harness refuses an output directory inside the checkout.
+        run: echo "ACCEPTANCE_OUT=$RUNNER_TEMP/web-acceptance" >> "$GITHUB_ENV"
+
+      - name: Require the WS-D browser lane
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in apps/api/vitest.web-acceptance.config.ts apps/api/test/web-acceptance/web-acceptance.acceptance.ts apps/web/playwright.config.ts; do
+            if [ ! -f "$f" ]; then echo "::error::missing $f"; missing=1; fi
+          done
+          if ! ls apps/web/e2e/*.spec.ts >/dev/null 2>&1; then echo "::error::no apps/web/e2e/*.spec.ts"; missing=1; fi
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::The browser acceptance lane (WS-D) is not on this ref; nothing was run."
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          # @axe-core/playwright 4.14 declares node >= 22.12 (ci.yml stays on 20).
+          node-version: 22
+          cache: pnpm
+
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium (+ OS deps)
+        run: pnpm --filter @telvyn/web exec playwright install --with-deps chromium
+
+      - name: Prisma generate
+        env:
+          DATABASE_URL: ${{ env.CI_PG_ADMIN_URL }} # generate reads the var; it does not connect
+        run: pnpm --filter @telvyn/api exec prisma generate
+
+      - name: Verify CI database target
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
+            echo "Refusing: not running in GitHub Actions."; exit 1
+          fi
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF current_setting('server_version_num')::int < 180000 THEN
+              RAISE EXCEPTION 'CI target: PostgreSQL % (< 18)', current_setting('server_version');
+            END IF;
+            IF current_database() <> 'telvyn' THEN
+              RAISE EXCEPTION 'CI target: wrong database %', current_database();
+            END IF;
+            IF current_user <> 'telvyn' THEN
+              RAISE EXCEPTION 'CI target: wrong bootstrap user %', current_user;
+            END IF;
+          END $$;
+          SQL
+
+      - name: Bootstrap least-privilege database roles (ephemeral CI)
+        run: |
+          set -euo pipefail
+          MIG_PW="$(openssl rand -hex 24)"
+          APP_PW="$(openssl rand -hex 24)"
+          AUTHN_PW="$(openssl rand -hex 24)"
+          FINANCE_PW="$(openssl rand -hex 24)"
+          echo "::add-mask::$MIG_PW"
+          echo "::add-mask::$APP_PW"
+          echo "::add-mask::$AUTHN_PW"
+          echo "::add-mask::$FINANCE_PW"
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=telvyn \
+            -f scripts/db/ci-bootstrap-roles.sql
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v confirm_target=1 -v db_name=telvyn \
+            -f scripts/db/trust-roles-bootstrap.sql
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 \
+            -c "ALTER ROLE telvyn_migrator PASSWORD '$MIG_PW'" \
+            -c "ALTER ROLE telvyn_app PASSWORD '$APP_PW'" \
+            -c "ALTER ROLE telvyn_authn PASSWORD '$AUTHN_PW'" \
+            -c "ALTER ROLE telvyn_finance PASSWORD '$FINANCE_PW'"
+          {
+            echo "MIGRATOR_DATABASE_URL=postgresql://telvyn_migrator:$MIG_PW@localhost:55432/telvyn"
+            echo "APP_DATABASE_URL=postgresql://telvyn_app:$APP_PW@localhost:55432/telvyn"
+            echo "CI_AUTHN_DATABASE_URL=postgresql://telvyn_authn:$AUTHN_PW@localhost:55432/telvyn"
+            echo "CI_FINANCE_DATABASE_URL=postgresql://telvyn_finance:$FINANCE_PW@localhost:55432/telvyn"
+          } >> "$GITHUB_ENV"
+
+      - name: Grant ledger deployment capabilities (pre-migration)
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v db_name=telvyn -v allow_ci=1 \
+            -f scripts/db/ledger-migration-pre.sql
+
+      - name: Apply migrations + seed (as telvyn_migrator)
+        env:
+          DATABASE_URL: ${{ env.MIGRATOR_DATABASE_URL }}
+        run: |
+          pnpm --filter @telvyn/api exec prisma migrate deploy
+          pnpm --filter @telvyn/api exec prisma db seed
+
+      - name: Revoke ledger deployment capabilities (post-migration)
+        if: always()
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v db_name=telvyn -v allow_ci=1 \
+            -f scripts/db/ledger-migration-post.sql
+
+      - name: Apply runtime grants (telvyn_app)
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=telvyn \
+            -f scripts/db/ci-bootstrap-grants.sql
+
+      - name: Verify ledger schema + privilege drift (as admin)
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/ledger-drift-check.sql
+
+      - name: Verify restricted runtime-role privileges (negatives)
+        env:
+          APP_DATABASE_URL: ${{ env.APP_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          psql "$APP_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/db/ci-privilege-check.sql
+
+      - name: Mark ephemeral E2E instance (DB + Redis markers)
+        env:
+          TELVYN_E2E_PROFILE: ci-ephemeral
+          DATABASE_URL: ${{ env.APP_DATABASE_URL }}
+          E2E_FIXTURE_DATABASE_URL: ${{ env.MIGRATOR_DATABASE_URL }}
+          AUTHN_DATABASE_URL: ${{ env.CI_AUTHN_DATABASE_URL }}
+          FINANCE_DATABASE_URL: ${{ env.CI_FINANCE_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v db_name=telvyn \
+            -v marker=telvyn-e2e/ci-ephemeral -v ci_ephemeral=1 -f scripts/db/e2e-instance-marker.sql
+          pnpm --filter @telvyn/api e2e:mark-redis
+
+      - name: Web production build (acceptance dist)
+        env:
+          NEXT_DIST_DIR: .next-acceptance
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:3411
+        run: pnpm --filter @telvyn/web exec next build
+
+      - name: Browser acceptance + axe (guarded lane, restricted roles)
+        env:
+          # Gate A (profile / URL allowlist) then Gate B (database, user, markers,
+          # migrations, role attributes) run before the harness file loads.
+          TELVYN_E2E_PROFILE: ci-ephemeral
+          DATABASE_URL: ${{ env.APP_DATABASE_URL }}
+          E2E_FIXTURE_DATABASE_URL: ${{ env.MIGRATOR_DATABASE_URL }}
+          AUTHN_DATABASE_URL: ${{ env.CI_AUTHN_DATABASE_URL }}
+          FINANCE_DATABASE_URL: ${{ env.CI_FINANCE_DATABASE_URL }}
+          NEXT_DIST_DIR: .next-acceptance
+          TELVYN_WEB_ACCEPTANCE_OUT: ${{ env.ACCEPTANCE_OUT }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$ACCEPTANCE_OUT"
+          pnpm --filter @telvyn/api exec vitest run --config vitest.web-acceptance.config.ts
+
+      - name: Axe gate (critical/serious block; moderate/minor reported)
+        if: always()
+        # Owner policy (Step 10, 2026-12-11): any critical or serious axe violation fails the job, and
+        # a missing summary (a11y spec not reached) also fails - NOT RUN is never a pass. Moderate and
+        # minor findings are reported in the job summary and artifact but do not block. No axe rule is
+        # disabled or excluded to pass this gate.
+        run: |
+          f="$ACCEPTANCE_OUT/axe/summary.json"
+          {
+            echo "### axe (WCAG 2.0/2.1/2.2 A + AA) — critical/serious blocking"
+            if [ -f "$f" ]; then
+              echo ""
+              echo "| scans | critical | serious | moderate | minor | total findings |"
+              echo "|---|---|---|---|---|---|"
+              jq -r '[.scans,
+                      (.violationsByImpact.critical // 0),
+                      (.violationsByImpact.serious // 0),
+                      (.violationsByImpact.moderate // 0),
+                      (.violationsByImpact.minor // 0),
+                      (.findings | length)] | "| " + (map(tostring) | join(" | ")) + " |"' "$f"
+              echo ""
+              echo "Findings count screen×theme×rule; per-rule detail is in the uploaded axe/summary.json."
+              jq -r '.byRule | to_entries[] | "- \(.key) (\(.value.impact)): \(.value.screens) scan(s), \(.value.nodes) node(s)"' "$f"
+            else
+              echo ""
+              echo "**NOT RUN** — no axe/summary.json (the lane did not reach or complete the a11y spec)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -f "$f" ]; then
+            echo "::error::axe NOT RUN - no axe/summary.json"; exit 1
+          fi
+          jq -r '"AXE critical=\(.violationsByImpact.critical // 0) serious=\(.violationsByImpact.serious // 0) moderate=\(.violationsByImpact.moderate // 0) minor=\(.violationsByImpact.minor // 0) scans=\(.scans)"' "$f"
+          scans=$(jq -r '.scans // 0' "$f")
+          blocking=$(jq -r '(.violationsByImpact.critical // 0) + (.violationsByImpact.serious // 0)' "$f")
+          if [ "$scans" -lt 1 ]; then echo "::error::axe ran zero scans"; exit 1; fi
+          if [ "$blocking" -gt 0 ]; then echo "::error::axe found $blocking critical/serious violation(s); see axe/summary.json"; exit 1; fi
+
+      - name: Upload Playwright results + axe report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.ACCEPTANCE_OUT }}
+            !${{ env.ACCEPTANCE_OUT }}/artifacts/**
+          if-no-files-found: warn
+          retention-days: 14

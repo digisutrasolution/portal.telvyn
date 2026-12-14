@@ -202,20 +202,22 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
            AND has_function_privilege(p.oid, 'EXECUTE') ORDER BY 1`).then((r) => r.map((x) => x.f));
     // Phase 13-3D (ADR-0027 D5): + the five balance / history / statement / entry / platform-balance reads.
     // Phase 13-3E (ADR-0028 R15): + the ten bank-reconciliation reads (migration 47 added the by-id account read).
+    // Phase 13-3F (WS-A): + the keyset receiving-account search; EMAIL-VERIFY-001 + the email-verification confirm.
     expect(await definers(app)).toEqual([
-      "bank_recon_account_read", "bank_recon_accounts_read", "bank_recon_candidates_read", "bank_recon_exceptions_read",
+      "bank_recon_account_read", "bank_recon_accounts_read", "bank_recon_accounts_search", "bank_recon_candidates_read", "bank_recon_exceptions_read",
       "bank_recon_fundings_read", "bank_recon_history_read", "bank_recon_imports_read",
       "bank_recon_matches_read", "bank_recon_summary_read", "bank_recon_transactions_read",
       "billing_account_balances_read", "billing_account_ledger_accounts_read",
       "billing_account_ledger_entries_read", "billing_account_ledger_entry_read",
       "billing_account_read", "billing_account_read_list", "billing_account_statement_read",
-      "billing_account_transitions_read", "financial_audit_read", "platform_ledger_balances_read",
+      "billing_account_transitions_read", "email_verification_confirm", "financial_audit_read", "platform_ledger_balances_read",
     ]);
     // Phase 13-3C (ADR-0026 F9): the read-only confirmation rendering (empty unless the actor may fund).
     expect(await definers(authn)).toEqual(["funding_confirmation_view"]);
     // Phase 13-3B (ADR-0024 G10): + the six governance entry points (owner telvyn_fin_gov).
     // Phase 13-3C (ADR-0026 F5): + the four prepaid funding workflow functions (owner telvyn_ledger_fn).
-    // Phase 13-3E (ADR-0028 R15): + the ten bank-reconciliation writers (owner telvyn_ledger_fn).
+    // Phase 13-3E (ADR-0028 R15): + the ten bank-reconciliation writers (owner telvyn_recon_fn since
+    // 13-3F RECON-OWNER-001, migration 20261210000000).
     expect(await definers(finance)).toEqual([
       "bank_recon_account_decide", "bank_recon_account_propose", "bank_recon_exception_decide",
       "bank_recon_exception_open", "bank_recon_exception_propose", "bank_recon_import",
@@ -237,7 +239,7 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
         SELECT (SELECT count(*)::int FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = current_user) AS n,
                r.rolsuper AS su, r.rolcreaterole AS cr, r.rolbypassrls AS br FROM pg_roles r WHERE r.rolname = current_user`);
       expect(r[0]).toEqual({ n: 0, su: false, cr: false, br: false });
-      const others = ["telvyn_migrator", "telvyn_ledger_fn", "telvyn_fin_gov", "telvyn_app", "telvyn_authn", "telvyn_finance"].filter((t) => t !== self);
+      const others = ["telvyn_migrator", "telvyn_ledger_fn", "telvyn_fin_gov", "telvyn_recon_fn", "telvyn_app", "telvyn_authn", "telvyn_finance"].filter((t) => t !== self);
       for (const target of others) {
         expect(await code(c, `SET LOCAL ROLE ${target}`)).toBe("42501");
       }

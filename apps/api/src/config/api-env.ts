@@ -1,6 +1,7 @@
 import type { KeyObject } from "node:crypto";
 import { z } from "zod";
 import { parseEd25519PrivateKey } from "@/common/internal/keys";
+import { parseTrustedProxies, TRUST_NONE_LITERAL, TrustedProxyConfigError } from "@/common/client-ip";
 import { ConfigError, assertNoForeignSecrets, resolveSecrets, type EnvSource } from "./secrets";
 import { API_FOREIGN_SECRETS, API_SECRET_NAMES } from "./service-secrets";
 
@@ -33,6 +34,20 @@ export const ApiEnvSchema = z.object({
   // OPS-POOL-001: bounded pool for the telvyn_app client.
   DB_POOL_SIZE: PoolSize.default(10),
   DB_POOL_TIMEOUT_SECONDS: PoolTimeout.default(5),
+  // F-07: reverse-proxy networks whose X-Forwarded-For is honoured (comma-separated IPs/CIDRs).
+  // Empty (default) or `none` = trust nobody; X-Forwarded-For is then ignored. /0 and anything
+  // wider than IPv4 /8 or IPv6 /32 are refused. Production must state it (see parseApiEnv).
+  TRUSTED_PROXY_CIDRS: z
+    .string()
+    .default("")
+    .transform((v, ctx) => {
+      try {
+        return parseTrustedProxies(v);
+      } catch (e) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: e instanceof TrustedProxyConfigError ? e.message : "invalid TRUSTED_PROXY_CIDRS" });
+        return z.NEVER;
+      }
+    }),
 });
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;
@@ -52,8 +67,22 @@ export function isInProcessTestTopology(source: EnvSource): boolean {
   return true;
 }
 
+/**
+ * F-07: in production the proxy boundary must be stated, never defaulted — a CIDR list or the
+ * literal `none` (directly exposed). Absent or blank is a boot failure naming the variable.
+ */
+export function assertTrustedProxiesDeclared(source: EnvSource): void {
+  if (source.NODE_ENV !== "production") return;
+  if ((source.TRUSTED_PROXY_CIDRS ?? "").trim() === "") {
+    throw new ConfigError(
+      `TRUSTED_PROXY_CIDRS is required when NODE_ENV=production: set the proxy CIDR list, or "${TRUST_NONE_LITERAL}" if the API is directly exposed`,
+    );
+  }
+}
+
 export function parseApiEnv(source: EnvSource): ApiEnv {
   if (!isInProcessTestTopology(source)) assertNoForeignSecrets("api", source, API_FOREIGN_SECRETS);
+  assertTrustedProxiesDeclared(source);
   const secrets = resolveSecrets(source, API_SECRET_NAMES);
   return ApiEnvSchema.parse({ ...pick(source, Object.keys(ApiEnvSchema.shape)), ...secrets });
 }

@@ -69,7 +69,7 @@ export function LoginScreen() {
   return (
     <AuthCard>
       {stage.step === "credentials" ? (
-        <form onSubmit={onCredentials} noValidate className="space-y-4">
+        <form key="credentials" onSubmit={onCredentials} noValidate className="space-y-4">
           <div className="space-y-1">
             <h1 className="font-display text-[18px] font-semibold text-ink">Sign in</h1>
             <p className="text-[12px] text-muted">Access the Telvyn control plane.</p>
@@ -112,7 +112,9 @@ export function LoginScreen() {
           </div>
         </form>
       ) : (
-        <form onSubmit={onMfa} noValidate className="space-y-4">
+        // Distinct keys: the MFA step mounts a NEW form, so its autoFocus moves focus to the
+        // code field (reusing the credentials DOM would leave focus on <body>).
+        <form key="mfa" onSubmit={onMfa} noValidate className="space-y-4">
           <div className="space-y-1">
             <h1 className="font-display text-[18px] font-semibold text-ink">Two-factor code</h1>
             <p className="text-[12px] text-muted">

@@ -12,6 +12,7 @@ import {
   type ListMatchesInput,
   type ListReconFundingsInput,
   type ReconHistoryInput,
+  type SearchReceivingAccountsInput,
 } from "./bank-reconciliation.contract";
 
 /**
@@ -79,6 +80,18 @@ export interface ReceivingAccountView {
   latestImportAt: string | null;
   /** As declared by the bank on the latest statement that carried one — never compared with the ledger. */
   latestBankReportedClosingBalance: MoneyAmount | null;
+}
+/** Compact receiving-account row for selectors (13-3F search): no aggregates, no identifier. */
+export interface ReceivingAccountSearchItem {
+  id: string;
+  status: string;
+  currency: Currency;
+  label: string;
+  /** Last four characters of the identifier; the identifier itself is never stored. */
+  accountHint: string;
+  ledgerAccountCode: string;
+  valueDateWindowDays: number;
+  createdAt: string;
 }
 export interface StatementImportView {
   id: string;
@@ -263,6 +276,10 @@ type AccountRow = {
   import_count: bigint; coverage_from: Date | null; coverage_to: Date | null; latest_import_at: Date | null;
   latest_bank_closing_micros: bigint | null;
 };
+type AccountSearchRow = {
+  id: string; status: string; currency: Currency; label: string; account_hint: string; ledger_account_code: string;
+  value_date_window_days: number; created_at: Date;
+};
 type ImportRow = {
   id: string; receiving_account_id: string; account_hint: string; currency: Currency; file_name: string; content_sha256: string;
   row_count: number; new_count: number; duplicate_count: number; conflict_count: number; debit_count: number;
@@ -350,6 +367,16 @@ const accountView = (r: AccountRow): ReceivingAccountView => ({
   coverageTo: dateOrNull(r.coverage_to),
   latestImportAt: isoOrNull(r.latest_import_at),
   latestBankReportedClosingBalance: moneyOrNull(r.latest_bank_closing_micros, r.currency),
+});
+const accountSearchView = (r: AccountSearchRow): ReceivingAccountSearchItem => ({
+  id: r.id,
+  status: r.status,
+  currency: r.currency,
+  label: r.label,
+  accountHint: r.account_hint,
+  ledgerAccountCode: r.ledger_account_code,
+  valueDateWindowDays: r.value_date_window_days,
+  createdAt: iso(r.created_at),
 });
 const importView = (r: ImportRow): StatementImportView => ({
   id: r.id,
@@ -538,6 +565,25 @@ export class BankReconciliationReadService {
     );
     await this.audit(caller, "bank_recon.accounts_read", undefined, { returned: rows.length });
     return { items: rows.map(accountView) };
+  }
+
+  /** Keyset search over every receiving account (billing.bank_recon_accounts_search, 13-3F):
+   *  newest first, `nextCursor` = last id; the query text is never logged (only its length). */
+  async searchAccounts(caller: ReadCaller, q: SearchReceivingAccountsInput): Promise<Page<ReceivingAccountSearchItem>> {
+    const { ctx } = caller;
+    const rows = await this.reads.read((tx) =>
+      tx.$queryRaw<AccountSearchRow[]>`
+        SELECT * FROM billing.bank_recon_accounts_search(${ctx.userId}::uuid, ${ctx.tenantId}::uuid, ${q.q ?? null}::text,
+          ${q.currency ?? null}::"Currency", ${q.status ?? null}::text, ${q.cursor ?? null}::uuid, ${q.limit + 1}::int)`,
+    );
+    const page = pageOf(rows.map(accountSearchView), q.limit);
+    await this.audit(caller, "bank_recon.accounts_search", undefined, {
+      returned: page.items.length,
+      queryLength: q.q?.length ?? 0,
+      currency: q.currency ?? null,
+      status: q.status ?? null,
+    });
+    return page;
   }
 
   /** One account by id (billing.bank_recon_account_read, migration 47); the list is bounded at 200. */

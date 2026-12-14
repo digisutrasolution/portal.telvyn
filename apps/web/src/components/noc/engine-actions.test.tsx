@@ -13,7 +13,7 @@ import { checkEngineHealth, rollbackEngine, syncEngine } from "@/lib/telecom/tel
 import { EngineActions } from "./engine-actions";
 
 function ctx(permissions: string[]) {
-  return { userId: "u", tenantId: "t", tenantType: "PLATFORM" as const, roles: [], permissions };
+  return { userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "PLATFORM" as const, roles: [], permissions };
 }
 
 function Probe() {

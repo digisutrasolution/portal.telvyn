@@ -18,7 +18,8 @@ import {
   safeFileName,
   type ImportInput,
 } from "@/lib/billing/reconciliation-actions";
-import { ListState, LoadMore, Money, Notice, SelectField, Table, td, usePagedList } from "./shared";
+import { ListState, LoadMore, Money, Notice, Table, td, usePagedList } from "./shared";
+import { AccountCombobox } from "./account-combobox";
 
 const BALANCE = /^-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,6})?$/;
 
@@ -117,7 +118,7 @@ export function ImportPanel({ reloadKey, onChanged }: { reloadKey: number; onCha
             <p className="text-[13px] text-ink-2">No ACTIVE receiving account. Register one on the Overview tab and have another approver approve it.</p>
           ) : (
             <form onSubmit={(e) => { e.preventDefault(); void run("preview"); }} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <SelectField id="imp-account" label="Receiving account" value={accountId} onChange={(v) => { setAccountId(v); setPreview(null); }} options={accounts.map((a) => ({ value: a.id, label: `${a.label} · ${a.currency} · •••• ${a.accountHint}` }))} />
+              <AccountCombobox id="imp-account" label="Receiving account" accounts={accounts} value={accountId} onChange={(v) => { setAccountId(v); setPreview(null); }} />
               <Field id="imp-file" label="Statement file (CSV)" error={fileError}>
                 <input ref={fileRef} id="imp-file" type="file" accept=".csv,text/csv" onChange={(e) => void onFile(e)} className="block w-full text-[13px] text-ink file:mr-3 file:rounded-md file:border file:border-line-strong file:bg-surface file:px-2.5 file:py-1 file:text-[12px] file:text-ink" />
               </Field>
