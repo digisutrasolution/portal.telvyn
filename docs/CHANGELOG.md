@@ -54,6 +54,19 @@ Format: Keep a Changelog; SemVer once releases begin.
   `FinalizationResult` body and `Money` contract remain OD-C15 / OD-C16).
 
 ### Changed
+- 2026-12-14 — **ADR-0029: owner decisions D5, D2, D4, D7 and D1 recorded (Step 12; docs only; nothing
+  implemented).**
+  - D5 = (c): refunds go to the evidenced originating account by default; another destination only by a
+    governed exception.
+  - D2 = (a): a reversal larger than the available balance is refused; recovery happens outside the
+    prepaid ledger.
+  - D4 = (a): two-step `refund_payable` + a ledger-owned settlement decision citing a bank DEBIT row.
+  - D7: V1/V4 segregation rules plus (s1)–(s3); a funding's requester or approver may not approve its
+    reversal; maker-checker on every amount with no lower threshold.
+  - D1 = (a): full reversal of one funding only; a wrong amount is reversed and re-funded.
+  - Dependencies are recorded: an ADR-0028 amendment for payer-account capture and DEBIT references, and a
+    new `refund_payable:<CUR>` account. ADR-0029 stays Proposed (D3, D6, D8–D12 open; D11 gates
+    acceptance).
 - 2026-12-14 — **Deployment procedure: admission drain for releases that are not mixed-version safe (Step 12;
   docs only; nothing deployed).** `docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` gains a release-record field for
   mixed-version safety, §5A and §7A.
