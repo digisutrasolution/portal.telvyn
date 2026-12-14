@@ -24,6 +24,18 @@ Format: Keep a Changelog; SemVer once releases begin.
   `FinalizationResult` body and `Money` contract remain OD-C15 / OD-C16).
 
 ### Changed
+- 2026-12-14 — **Deployment procedure: admission drain for releases that are not mixed-version safe (Step 12;
+  docs only; nothing deployed).** `docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` gains a release-record field for
+  mixed-version safety, §5A and §7A.
+  - §5A (admission drain): the global fraud kill switch is the drain; then in-flight call and hold handling,
+    stop of every old `api` instance, the migration window, start of the new version, read-only checks
+    (gauge vs admitted holds), reopening, and abort paths.
+  - §7A (rollback): rollback across the Wave 2 admission change needs a drain and the open holds of the new
+    version finished first, and reopening admission on the old version is an owner decision.
+  - The general "accept a short blue/green overlap" rule (also in `STAGING_AND_RELEASE.md` §4.2) no longer
+    applies to such `api` releases; previously it contradicted the RUNBOOK drain requirement for PR #59.
+  - Migration 54 is recorded as expand-compatible (the previous version always writes a currency).
+  - DEPLOY-DRAIN-001: rehearse at R5 before the first release that carries PR #59.
 - 2026-12-11 — **Web acceptance lane: axe critical/serious violations now block (owner policy, Step 10;
   PR #58; CI only, not deployed).** `web-acceptance.yml` fails the job on any critical or serious axe
   violation, on a missing `axe/summary.json`, or on zero scans. Moderate and minor findings stay
