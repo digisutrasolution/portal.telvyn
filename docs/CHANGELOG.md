@@ -24,6 +24,16 @@ Format: Keep a Changelog; SemVer once releases begin.
   `FinalizationResult` body and `Money` contract remain OD-C15 / OD-C16).
 
 ### Changed
+- 2026-12-14 — **ADR-0029: owner decisions D5, D2 and D4 recorded (Step 12; docs only; nothing
+  implemented).**
+  - D5 = (c): refunds go to the evidenced originating account by default; another destination only by a
+    governed exception.
+  - D2 = (a): a reversal larger than the available balance is refused; recovery happens outside the
+    prepaid ledger.
+  - D4 = (a): two-step `refund_payable` + a ledger-owned settlement decision citing a bank DEBIT row.
+  - Dependencies are recorded: an ADR-0028 amendment for payer-account capture and DEBIT references, and a
+    new `refund_payable:<CUR>` account. ADR-0029 stays Proposed (D1, D3, D6–D12 open; D11 gates
+    acceptance).
 - 2026-12-11 — **Web acceptance lane: axe critical/serious violations now block (owner policy, Step 10;
   PR #58; CI only, not deployed).** `web-acceptance.yml` fails the job on any critical or serious axe
   violation, on a missing `axe/summary.json`, or on zero scans. Moderate and minor findings stay

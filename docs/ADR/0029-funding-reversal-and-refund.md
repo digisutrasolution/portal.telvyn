@@ -2,8 +2,9 @@
 
 - **Status:** **Proposed** (2026-12-07). Engineering design only. **Nothing in this ADR is implemented,
   and no reversal or refund posting may be built until the owner accepts it** (Phase 13-3F launch
-  rule). Every "V" item below is an engineering proposal. The decisions in §"Owner decisions
-  required" are open.
+  rule). Every "V" item below is an engineering proposal. Owner decisions **D2, D4 and D5 were
+  decided on 2026-12-14** (§"Owner decisions recorded"); the other decisions stay open, and D11
+  (accountant sign-off) remains the gate for acceptance. The ADR stays **Proposed**.
 - **Date:** 2026-12-07
 - **Deciders:** owner (pending); proposed by WS-A (13-3F financial hardening)
 - **Related:**
@@ -169,6 +170,40 @@ These are **owner decisions**. None may be assumed by the implementation.
 | D10 | Customer communication | Statement presentation of reversals and refunds (ADR-0027 statements), notifications |
 | D11 | External accounting sign-off | Review of V2 and V3 by the owner's accountant; record-retention period for correction evidence; jurisdiction-specific requirements |
 | D12 | Reason-code catalogue | The closed set of reversal and refund reason codes, such as `POSTED_IN_ERROR`, `BANK_RECALL`, `DUPLICATE_RECEIPT`, `CLOSURE_REFUND`, `CUSTOMER_REQUEST` |
+
+## Owner decisions recorded
+
+Decided by the owner on 2026-12-14, on the basis of
+`portal.telvyn-launch\checkpoints\ADR-0029-OWNER-APPROVAL-PACKAGE-2026-12-14.md` (Step 12). These
+decisions fix accounting policy only. They authorize **no** implementation: each slice below still
+needs its own owner authorization, and no reversal or refund posting exists.
+
+| # | Decision | Owner choice | What it means |
+|---|---|---|---|
+| D5 | Refund destination policy | **(c)** — option (a) by default, option (b) only as a separately governed exception | A refund is paid to the evidenced originating bank account of the customer's own approved fundings. A different destination is allowed only through a separate, governed, step-up destination approval with a cooling-off period (V5). |
+| D2 | Reversal when the funds are already spent | **(a)** — refuse | A funding reversal larger than the available prepaid balance is refused; recovery is handled outside the prepaid ledger (collections / receivables). No negative prepaid balance and no partial reversal of only the available part. Applies to Beta; to be re-evaluated once tenant receivables exist. |
+| D4 | Refund accounting model | **(a)** — two-step `refund_payable` + settlement | Approval posts Dr `customer_funds` / Cr `refund_payable:<CUR>` (the pending refund obligation). Settlement posts Dr `refund_payable:<CUR>` / Cr `cash_clearing` only after the outgoing payment is evidenced, through a governed maker-checker **settlement decision** that cites one imported bank DEBIT row (same currency, exact amount) and is posted by a `telvyn_ledger_fn` definer — never by a reconciliation definer (ADR-0028 R1). |
+
+Consequences and dependencies of these choices (no new decisions):
+
+- **D5 needs data that does not exist yet.** `BankTransaction` records only the platform's own
+  receiving account, not the payer's account, so the default path (a) has nothing to verify against.
+  Until an ADR-0028 amendment adds counterparty-account capture (fingerprint plus last-4 hint only),
+  every refund would have to use the exception path (b). That amendment is a precondition of the
+  refund slice and needs its own authorization.
+- **D4 differs from the V3 wording.** V3 says settlement follows a reconciliation "match", but
+  ADR-0028 R5 excludes DEBIT rows from matching and R1 forbids reconciliation from posting. The
+  owner-approved settlement is the ledger-owned settlement decision described above; V3 is to be
+  restated accordingly in the ADR-0029 amendment. A DEBIT-row reference type in reconciliation is part
+  of the same ADR-0028 amendment.
+- **D4 needs a new platform account.** `refund_payable:<CUR>` is not in the chart of accounts yet
+  (reserved-prefix CHECK, per-currency unique index, drift pin and BA-11 posting-matrix entries to be
+  added by the refund foundation slice).
+- **D2** keeps ADR-0022 owner decision 4 literally intact (no negative available balance) and needs no
+  new account.
+- Still open: D1, D3, D6, D7, D8, D9, D10, D12, and **D11** (external accounting sign-off — the gate
+  for moving this ADR to Accepted). The reversal slice (FUND-REV-001) also needs D1, D3, D7, D9 and D12;
+  the refund slice (FUND-REFUND-001) also needs D6, D7, D8 and D12.
 
 ## Consequences
 
