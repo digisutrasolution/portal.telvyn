@@ -32,7 +32,7 @@ target and overrides the command, so it is unchanged).
   `<NAME>_FILE=/run/secrets/…` and each process refuses another process's secret
   (`src/config/service-secrets.ts`).
 - **Package managers removed** from runtime stages (npm, npx, corepack, yarn).
-- **OpenSSL + CA certificates** installed in the API base: `bookworm-slim` has no libssl, and the Prisma
+- **OpenSSL + CA certificates** installed in the API base: the slim base has no libssl, and the Prisma
   query engine needs libssl3 (without it Prisma falls back to the `openssl-1.1.x` engine, which cannot
   load on bookworm — OBSERVED in the WS-F build log, 2026-12-04; this affected the pre-WS-F Dockerfile
   too). CA certificates are needed for `sslmode=verify-full` to a remote PostgreSQL.
