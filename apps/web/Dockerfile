@@ -20,6 +20,8 @@
 # browser with the user's own session cookie).
 ARG NODE_IMAGE=node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
 ARG PNPM_VERSION=9.12.0
+# Runtime base (IMG-MIN-001 EVALUATION, not adopted): see apps/api/Dockerfile.
+ARG RUNTIME_IMAGE=gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a195968208e02e7af9713e0941b395b71a0cc861f218991076a73a28533
 
 # ---------------------------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS deps
@@ -49,7 +51,7 @@ RUN test -n "${NEXT_PUBLIC_API_URL}" || { echo "NEXT_PUBLIC_API_URL build arg is
  && pnpm --filter @telvyn/web build
 
 # ---------------------------------------------------------------------------------------------
-FROM ${NODE_IMAGE} AS runtime
+FROM ${RUNTIME_IMAGE} AS runtime
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.title="telvyn-web" \
       org.opencontainers.image.source="https://github.com/digisutrasolution/portal.telvyn" \
@@ -59,11 +61,10 @@ LABEL org.opencontainers.image.title="telvyn-web" \
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3211 \
-    HOSTNAME=0.0.0.0
-# Current Debian security updates for the shipped OS packages (see apps/api/Dockerfile).
-RUN apt-get update  && apt-get -y upgrade --no-install-recommends  && rm -rf /var/lib/apt/lists/*  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
-           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-           /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
+    HOSTNAME=0.0.0.0 \
+    PATH=/nodejs/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Distroless: node on PATH, ENTRYPOINT cleared, no package manager (see apps/api/Dockerfile).
+ENTRYPOINT []
 WORKDIR /app
 # Root-owned, read-only to the runtime user. The standalone server writes nothing at run time
 # except its optional image/fetch cache under .next/cache, which is NOT used (no next/image
