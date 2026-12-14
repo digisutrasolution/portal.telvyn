@@ -1,6 +1,6 @@
 ﻿import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { config, middleware as proxy } from "./middleware";
+import { config, proxy } from "./proxy";
 
 /**
  * Nonce CSP contract (docs/SECURITY.md). Added before the Next.js 16 middleware -> proxy

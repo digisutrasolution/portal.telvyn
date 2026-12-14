@@ -221,7 +221,7 @@ findings across the four images are both in `postcss` 8.4.31 at
 |---|---|---|---|
 | CVE-2026-45623 / GHSA-6g55-p6wh-862q | HIGH (GHSA 7.5, NVD 9.1) | 8.5.12 | `sourceMappingURL` path traversal → file read / existence oracle (CWE-22, CWE-200) |
 | CVE-2026-73646 / GHSA-r28c-9q8g-f849 | HIGH (7.5) | 8.5.18 | `.map` path traversal → `sourcesContent` disclosure (CWE-22) |
-| CVE-2026-69153 / GHSA-fxqj-rqcc-2cmp | MEDIUM (5.3) | 8.5.19 | same class, `from` unset |
+| CVE-2026-69153 / GHSA-fxqj-rqcc-2cmp | MEDIUM (5.3) | 8.5.23 (advisory now lists `<= 8.5.22`; earlier text said 8.5.19) | same class, `from` unset |
 | CVE-2026-41305 / GHSA-qx2v-qp2m-jg93 | MEDIUM (6.1) | 8.5.10 | `</style>` not escaped on re-stringify (XSS) |
 
 - **Dependency path (lockfile, SOURCE-INSPECTED):** `@telvyn/web` → `next@15.5.29` → `postcss: 8.4.31`
@@ -248,3 +248,15 @@ findings across the four images are both in `postcss` 8.4.31 at
   the integrated branch. Production release acceptance stays an owner decision on the full image set, which
   also includes the non-fixable Debian 12 OS findings (e.g. `zlib1g` CVE-2023-45853: minizip, not used by the
   runtime; util-linux, ncurses, systemd, perl, gzip, acl HIGH with no Debian fix).
+
+### Durable fix: Next.js 16 (WEB-NEXT16-001, ADR-0034 Proposed, 2026-12-14)
+
+- `next` 16.5.1 pins `postcss@8.5.23`, which fixes all four advisories above (EXECUTED registry). The lockfile no
+  longer contains `postcss@8.4.31` (SOURCE-INSPECTED `pnpm-lock.yaml` on `feat/ws-d-next16-upgrade`).
+- `outputFileTracingExcludes` stays as defence in depth, rekeyed for Next 16 semantics: the route glob `"/**"`
+  and `"next-server"` (the production server trace; route globs starting with `/` do not apply to it).
+- **Closure criterion:** the fresh CI image scan and SBOM for `telvyn-web` on the upgrade PR show `next@16.5.1`,
+  no `postcss@8.4.31`, 0 npm HIGH/CRITICAL, and a passing smoke test. The new runtime dependency
+  `@next/safe-image-optimization@0.0.5` is part of that scan. Results are recorded in
+  `portal.telvyn-launch/checkpoints/WS-D-NEXT16-UPGRADE-2026-12-14.md`; until then the closure is **NOT
+  verified**.

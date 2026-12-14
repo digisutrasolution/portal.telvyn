@@ -10,7 +10,7 @@
 | `telvyn-api` | `apps/api/Dockerfile` | `api` (default) | general API, `telvyn_app` | 3311 | `GET /healthz` |
 | `telvyn-authn` | `apps/api/Dockerfile` | `authn` | authentication service, `telvyn_authn` | 3312 | `GET /readyz` (DB ping on its own identity) |
 | `telvyn-finance` | `apps/api/Dockerfile` | `finance` | financial service, `telvyn_finance` | 3313 | `GET /readyz` |
-| `telvyn-web` | `apps/web/Dockerfile` | `runtime` (default) | Next.js 15 standalone console, no credential | 3211 | `GET /` (any non-5xx, redirects not followed) |
+| `telvyn-web` | `apps/web/Dockerfile` | `runtime` (default) | Next.js 16 standalone console (ADR-0034), no credential | 3211 | `GET /` (any non-5xx, redirects not followed) |
 
 ADR-0025 I10 specifies **one image, three processes**. The three API targets are built from the same
 stages, so their layers (code + dependencies) are byte-identical; only the default `CMD`, `EXPOSE` and
