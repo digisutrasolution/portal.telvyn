@@ -13,7 +13,8 @@ Format: Keep a Changelog; SemVer once releases begin.
   session, CSP, browser acceptance 23/23, axe 0 violations, the web image smoke, no PostCSS in the runtime
   SBOM, and post-merge CI 49310512737. The ADR README, IMAGE_REVIEW, UI_UX and PROJECT_STATE references are
   updated. The "ADR-0034" number collision with the planned WS-A reservation ADR is noted for a separate
-  renumbering fix.
+  renumbering fix. It also restores the IMAGE_REVIEW "Durable fix: Next.js 16" section, which the PR #60 merge
+  (`d8f2a21`) dropped, with its closure criterion now verified.
 - 2026-12-14 — **WEB-NEXT16-001: Next.js 16 upgrade (WS-D; branch `feat/ws-d-next16-upgrade`; ADR-0034
   Proposed; not deployed).** No migration, no API change.
   - *Dependencies:* `next` 15.5.29 → **16.5.1** (exact pin); React / React DOM 19.2.8 → 19.3.1; `@types/react`
