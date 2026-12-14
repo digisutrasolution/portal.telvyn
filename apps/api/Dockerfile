@@ -25,17 +25,18 @@
 # produces in every test lane, minus source maps; it fails closed on unresolved `@/` aliases and
 # on imports outside production dependencies. The runtime has no TypeScript, swc, tsx or prisma CLI.
 #
-# Base image: pinned by version AND multi-arch index digest (resolved 2026-12-04 with
-# `docker buildx imagetools inspect node:22.23.5-bookworm-slim`). Bump both together.
-ARG NODE_IMAGE=node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+# Base image: Debian 13 (trixie), IMG-BASE-001. Pinned by version AND multi-arch index digest
+# (resolved 2026-12-14 with `docker buildx imagetools inspect node:22.23.5-trixie-slim`).
+# Bump both together.
+ARG NODE_IMAGE=node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
 ARG PNPM_VERSION=9.12.0
 
 # ---------------------------------------------------------------------------------------------
-# OS base shared by every stage. bookworm-slim ships no libssl: node links OpenSSL statically,
+# OS base shared by every stage. The slim base ships no libssl: node links OpenSSL statically,
 # but the Prisma query engine loads the system libssl3 (and needs CA certificates for
 # sslmode=verify-full to a managed/remote PostgreSQL). Without it Prisma falls back to the
 # openssl-1.1.x engine, which cannot load on bookworm (observed in the WS-F build log,
-# 2026-12-04). Debian package versions follow the pinned base snapshot plus bookworm security
+# 2026-12-04). Debian package versions follow the pinned base snapshot plus Debian security
 # updates at build time; the image SBOM records the exact versions.
 FROM ${NODE_IMAGE} AS os-base
 RUN apt-get update \
@@ -96,7 +97,7 @@ LABEL org.opencontainers.image.title="telvyn-control-plane" \
       org.opencontainers.image.vendor="Telvyn" \
       org.opencontainers.image.description="Telvyn DID Portal control plane (api / authn / finance, ADR-0025)"
 ENV NODE_ENV=production
-# Shipped OS packages get the current bookworm security updates (the pinned base snapshot lags
+# Shipped OS packages get the current Debian security updates (the pinned base snapshot lags
 # them; Trivy 2026-12-04 found fixable HIGH/CRITICAL in libpam, libzstd, zlib1g). Build stages are
 # not upgraded, so they stay cached. Package managers are not needed at run time: remove them
 # (smaller attack surface; nothing in the runtime path invokes npm, npx, corepack or yarn).
