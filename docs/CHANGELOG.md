@@ -5,6 +5,27 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Changed
+- 2026-12-14 — **WEB-NEXT16-001: Next.js 16 upgrade (WS-D; branch `feat/ws-d-next16-upgrade`; ADR-0034
+  Proposed; not deployed).** No migration, no API change.
+  - *Dependencies:* `next` 15.5.29 → **16.5.1** (exact pin); React / React DOM 19.2.8 → 19.3.1; `@types/react`
+    19.3.3 and `@types/react-dom` 19.3.0. Normal dependency changes only: no overrides, no `--force`.
+  - *PostCSS:* Next 16 pins `postcss` 8.5.23, so `postcss@8.4.31` leaves the lockfile. This fixes
+    CVE-2026-45623 and CVE-2026-73646 (HIGH) and CVE-2026-69153 and CVE-2026-41305 (MEDIUM). Note: the first
+    fixed version for CVE-2026-69153 is 8.5.23, not 8.5.19 as earlier docs said.
+  - *CSP proxy:* `apps/web/src/middleware.ts` → `apps/web/src/proxy.ts` (export `proxy`, Node.js runtime). The
+    directives are unchanged.
+  - *Config:* `outputFileTracingExcludes` is rekeyed to `"/**"` and `"next-server"`, keeping PostCSS out of
+    the standalone trace.
+  - *CI:* `ci.yml` moves from Node 20 (EOL 2026-04-30) to Node 22.
+  - *Ignore:* `apps/web/.gitignore` now ignores `.next-acceptance/`.
+  - *Docs:* SECURITY (CSP), IMAGE_REVIEW (SEC-IMG-POSTCSS-001 durable fix), IMAGES, UI_UX (browser floor
+    Chrome / Edge / Firefox 111+, Safari 16.4+), PROJECT_STATE.
+  - *Tests:* new `src/csp.test.ts`, the CSP contract written **before** the rename. EXECUTED on Next 15.5.29:
+    4/4. New browser spec `e2e/csp.spec.ts`: the header nonce is on every script, the nonce changes per
+    request, and there are no CSP violations.
+  - *Evidence:* recorded in `portal.telvyn-launch/checkpoints/WS-D-NEXT16-UPGRADE-2026-12-14.md`.
+
 ### Security
 - 2026-12-14 — **Wave 2 fraud remediation F-BC-05..F-BC-08 (call lifecycle; owner-authorized Step 11; not
   deployed; no live traffic exists).** F-BC-05 (HIGH): only the request that creates a hold takes a
@@ -24,6 +45,18 @@ Format: Keep a Changelog; SemVer once releases begin.
   `FinalizationResult` body and `Money` contract remain OD-C15 / OD-C16).
 
 ### Changed
+- 2026-12-14 — **Deployment procedure: admission drain for releases that are not mixed-version safe (Step 12;
+  docs only; nothing deployed).** `docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` gains a release-record field for
+  mixed-version safety, §5A and §7A.
+  - §5A (admission drain): the global fraud kill switch is the drain; then in-flight call and hold handling,
+    stop of every old `api` instance, the migration window, start of the new version, read-only checks
+    (gauge vs admitted holds), reopening, and abort paths.
+  - §7A (rollback): rollback across the Wave 2 admission change needs a drain and the open holds of the new
+    version finished first, and reopening admission on the old version is an owner decision.
+  - The general "accept a short blue/green overlap" rule (also in `STAGING_AND_RELEASE.md` §4.2) no longer
+    applies to such `api` releases; previously it contradicted the RUNBOOK drain requirement for PR #59.
+  - Migration 54 is recorded as expand-compatible (the previous version always writes a currency).
+  - DEPLOY-DRAIN-001: rehearse at R5 before the first release that carries PR #59.
 - 2026-12-11 — **Web acceptance lane: axe critical/serious violations now block (owner policy, Step 10;
   PR #58; CI only, not deployed).** `web-acceptance.yml` fails the job on any critical or serious axe
   violation, on a missing `axe/summary.json`, or on zero scans. Moderate and minor findings stay

@@ -258,12 +258,30 @@ tuned for an API that renders no HTML:
 
 **Web (Next.js)** — non-CSP headers in `apps/web/next.config.ts`
 (`X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`,
-`Permissions-Policy` as above); CSP is per-request in `apps/web/src/middleware.ts`.
+`Permissions-Policy` as above); CSP is per-request in `apps/web/src/proxy.ts`.
 
 ## CSP (web)
 
-Nonce-based, **production only**, in `apps/web/src/middleware.ts`. Dev has no
-CSP so Next HMR/eval keeps working.
+Nonce-based, **production only**, in `apps/web/src/proxy.ts`. Dev has no CSP, so Next HMR/eval keeps working.
+Next.js 16 (ADR-0034) renamed `middleware` to `proxy`; the file was `src/middleware.ts` until WEB-NEXT16-001.
+The proxy runs on the **Node.js runtime**; Next 16 does not support Edge for proxy. It uses only Web-standard
+globals, so the directives are unchanged. Do not enable `cacheComponents` / PPR: they are incompatible with a
+per-request nonce.
+
+**Pinned by tests:**
+- `apps/web/src/csp.test.ts` (unit) checks:
+  - the directives;
+  - a 16-byte nonce that differs per request;
+  - no `unsafe-eval` and no script `unsafe-inline`;
+  - the nonce is forwarded to the request Next renders with;
+  - no CSP in development;
+  - the matcher.
+- `apps/web/e2e/csp.spec.ts` runs on the production server (`next start`) in the browser acceptance lane and
+  checks:
+  - the header nonce appears on every `<script>`;
+  - the nonce changes per request;
+  - `connect-src` includes the API origin;
+  - the page hydrates with zero CSP console violations.
 
 - `script-src 'self' 'nonce-<per-request>' 'strict-dynamic'` — **no `unsafe-eval`, no `unsafe-inline` for scripts.** Next.js stamps the nonce onto its hydration/RSC scripts; `next-themes` gets the same nonce via a prop in `layout.tsx` → `app-shell.tsx`.
 - `style-src 'self' 'unsafe-inline'` — **technically necessary**: Radix UI writes inline `style` attributes that cannot carry a nonce. Accepted: style-injection is far lower risk than script.

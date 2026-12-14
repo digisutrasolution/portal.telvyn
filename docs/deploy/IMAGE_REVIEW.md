@@ -221,7 +221,7 @@ findings across the four images are both in `postcss` 8.4.31 at
 |---|---|---|---|
 | CVE-2026-45623 / GHSA-6g55-p6wh-862q | HIGH (GHSA 7.5, NVD 9.1) | 8.5.12 | `sourceMappingURL` path traversal → file read / existence oracle (CWE-22, CWE-200) |
 | CVE-2026-73646 / GHSA-r28c-9q8g-f849 | HIGH (7.5) | 8.5.18 | `.map` path traversal → `sourcesContent` disclosure (CWE-22) |
-| CVE-2026-69153 / GHSA-fxqj-rqcc-2cmp | MEDIUM (5.3) | 8.5.19 | same class, `from` unset |
+| CVE-2026-69153 / GHSA-fxqj-rqcc-2cmp | MEDIUM (5.3) | 8.5.23 (advisory now lists `<= 8.5.22`; earlier text said 8.5.19) | same class, `from` unset |
 | CVE-2026-41305 / GHSA-qx2v-qp2m-jg93 | MEDIUM (6.1) | 8.5.10 | `</style>` not escaped on re-stringify (XSS) |
 
 - **Dependency path (lockfile, SOURCE-INSPECTED):** `@telvyn/web` → `next@15.5.29` → `postcss: 8.4.31`
