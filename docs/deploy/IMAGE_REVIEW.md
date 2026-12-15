@@ -259,24 +259,23 @@ findings across the four images are both in `postcss` 8.4.31 at
   (`image-web.cdx.json`, 109 components) shows `next@16.5.1` and no `postcss` component, and the smoke test
   passes (uid 1000, HEALTHCHECK healthy on a read-only filesystem). The run's Trivy report for `telvyn-web` lists
   OS findings of the Debian 12 base only (1 CRITICAL, 8 HIGH). PR #62 merged 2026-12-14 as `960c131`.
-- This section was dropped from `main` when PR #60 merged (`d8f2a21`, conflict resolution in `547afc9`); it is
-  restored here.
+- PR #60's merge (`d8f2a21`) dropped this section from `main`; the PR #66 revert (`de58067`) brought it back.
 
-## IMG-BASE-001 evaluation — Debian 13 (trixie) base (2026-12-14, PR #60, evaluation only)
+## IMG-BASE-001 — Debian 13 (trixie-slim) base: merged, then reverted (2026-12-14)
 
-- **Change:** both Dockerfiles pin `node:22.23.5-trixie-slim@sha256:f0960f8d…b9e6` instead of
-  `node:22.23.5-bookworm-slim@sha256:be979e55…d6eb`. Same Node.js 22.23.5; no `package.json`, lockfile,
-  `next.config` or Prisma `binaryTargets` change; no Trivy ignore or suppression.
-- **CI evidence (EXECUTED):** `Image build and scan` run 49291577604 (job 151660112894), tag `ci-2c68698`
-  (PR merge commit), Trivy 0.76.2, DB 2026-12-14 07:10Z. Build exit 0 ×4; `VERIFY_OK` ×4; smoke
-  `SMOKE_RESULT fails=0` (UID 1000, read-only FS, cap-drop ALL, healthchecks, `/healthz` and both `/readyz`
-  200 with the Prisma `debian-openssl-3.0.x` engine on OpenSSL 3.5.10, foreign-secret refusal,
-  TRUSTED_PROXY_CIDRS refusals). Sizes: api/authn/finance 130 MB (unchanged), web 113 MB (was 110 MB).
-- **OS findings (same Trivy DB for both bases, SBOM re-scan):** the CRITICAL `zlib1g` CVE-2023-45853 and
-  HIGH `gzip` CVE-2026-41992 are removed. CVE-2025-69720 (ncurses), CVE-2026-16742 (systemd libs),
-  CVE-2026-9538 (perl-base) and CVE-2026-54369 (libacl1) remain. Debian 13 adds 7 HIGH CVEs (39 package
-  rows): util-linux CVE-2026-76642/-78408/-78409/-78410 (code not present in bookworm's 2.38) and
-  `libsqlite3-0` CVE-2026-119373/-119374/-119379 (new package, pulled in by `liblastlog2-2`). All are
-  Debian `<no-dsa>` in trixie; 0 fixable HIGH/CRITICAL. HIGH package rows rise from 8 to 46, distinct
-  OS CVEs (all severities) fall from 123 to 91 (api).
-- **Full comparison:** launch checkpoint `WS-F-DEBIAN13-EVALUATION-2026-12-14.md`.
+- **What happened:**
+  - PR #60 (Debian 13 slim evaluation) merged to `main` 2026-12-14T15:34:00Z as `d8f2a21`.
+  - That was contrary to the owner's Step 12 closure instruction to hold it and keep Debian 12 as the engineering
+    baseline.
+  - The owner then decided to revert it; this revert restores the Debian 12 (bookworm-slim) Dockerfiles and image
+    docs exactly as they were at `960c131`.
+- **Why Debian 13 slim was not kept (EXECUTED, same Trivy DB, from the evaluations):**
+  - It removed the zlib CRITICAL and the gzip finding.
+  - It added 7 new HIGH findings: util-linux ×4 and libsqlite3 ×3.
+  - Each image carried 0 CRITICAL / 46 HIGH, against 1 CRITICAL / 8 HIGH on Debian 12.
+- **Still open:**
+  - The base-image decision is still the owner's. Draft PR #65 evaluates distroless Debian 13
+    (`gcr.io/distroless/nodejs22-debian13:nonroot`): 0 CRITICAL / 0 HIGH in all four images; evaluation only.
+  - EXC-OS-001..006 for the Debian 12 findings remain **undecided**; no vulnerability exception is approved.
+- **Evidence:** `portal.telvyn-launch/checkpoints/WS-F-DEBIAN13-EVALUATION-2026-12-14.md` and
+  `WS-F-MINIMAL-IMAGE-EVALUATION-2026-12-14.md`.

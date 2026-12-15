@@ -6,6 +6,13 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Changed
+- 2026-12-14 — **Revert PR #60 (Debian 13 slim image base) on owner decision (Step 12 closure; not deployed).**
+  - PR #60 merged as `d8f2a21`, although the owner had asked to hold it. This revert restores the Debian 12
+    `node:22.23.5-bookworm-slim` pin in `apps/api/Dockerfile` and `apps/web/Dockerfile`, plus `docs/deploy/IMAGES.md`
+    and `IMAGE_REVIEW.md`, as of `960c131`. The `IMAGE_REVIEW.md` Next.js 16 section that #60 dropped returns with it.
+  - The reason is that Debian 13 slim scanned 0 CRITICAL / 46 HIGH per image, against 1 / 8 on Debian 12.
+  - The base image stays an owner decision (distroless evaluation: draft PR #65). No vulnerability exception is
+    approved. No code, migration or package change.
 - 2026-12-14 — **ADR-0034 (Next.js 16) Accepted (owner, Step 12 final decision closure; docs only).** PR #62
   merged first (2026-12-14T14:34:23Z, `960c131`) while the ADR still read "Proposed". The status line is
   corrected, not backdated, and the ADR gains an acceptance record: a scope check against `main` (decisions
@@ -13,8 +20,8 @@ Format: Keep a Changelog; SemVer once releases begin.
   session, CSP, browser acceptance 23/23, axe 0 violations, the web image smoke, no PostCSS in the runtime
   SBOM, and post-merge CI 49310512737. The ADR README, IMAGE_REVIEW, UI_UX and PROJECT_STATE references are
   updated. The "ADR-0034" number collision with the planned WS-A reservation ADR is noted for a separate
-  renumbering fix. It also restores the IMAGE_REVIEW "Durable fix: Next.js 16" section, which the PR #60 merge
-  (`d8f2a21`) dropped, with its closure criterion now verified.
+  renumbering fix. The IMAGE_REVIEW "Durable fix: Next.js 16" section, which the PR #60 merge dropped and
+  the #66 revert restored, is marked Accepted, and its closure criterion is marked verified.
 - 2026-12-14 — **WEB-NEXT16-001: Next.js 16 upgrade (WS-D; branch `feat/ws-d-next16-upgrade`; ADR-0034
   Proposed; not deployed).** No migration, no API change.
   - *Dependencies:* `next` 15.5.29 → **16.5.1** (exact pin); React / React DOM 19.2.8 → 19.3.1; `@types/react`
