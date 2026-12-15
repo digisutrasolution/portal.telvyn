@@ -40,21 +40,46 @@ import type { TenantContext } from "@/authz/tenant-context";
  * - The spend gauge is raised (both windows, one atomic script) BEFORE the hold
  *   row is created and lowered again by a request that does not end up owning a
  *   row, so a row never exists whose spend was not counted.
- * - F-BC-08: the hot gauge is kept per CURRENCY (`fraud:spend:{tenant}:{cur}:{period}`)
- *   and a hold carries the currency of the tenant's spend limits; a hold without
- *   a currency (no spend limit determined one) is counted against no gauge.
+ * - F-BC-08: the hot gauge is kept per CURRENCY and a hold carries the currency
+ *   of the tenant's spend limits; a hold without a currency (no spend limit
+ *   determined one) is counted against no gauge.
+ *
+ * F-S13-RR-01 (Step 13): the gauge key is stamped with its UTC window
+ * (`fraud:spend:{tenant}:{cur}:DAILY:{yyyymmdd}` / `:MONTHLY:{yyyymm}`). `reserve`
+ * takes ONE instant, raises the keys of that instant's windows, and writes the
+ * same instant as the hold's `createdAt`; every finalizer (settle / release /
+ * expire / reserve's own compensation) lowers the keys derived from that
+ * recorded instant — never "now". A hold reserved before 00:00 UTC (or before
+ * the 1st) and finalized after it therefore lowers the window that counted it,
+ * not the new window that never did. A window key lives until its window ends
+ * plus a short grace; lowering it after that is a no-op (the key is not
+ * recreated), and the zero floor keeps the key's TTL.
  */
 
 /** Periods that accumulate reserved spend over a window (PER_CALL is not one). */
 const RESERVE_PERIODS = ["DAILY", "MONTHLY"] as const satisfies readonly SpendLimitPeriod[];
-type ReservePeriod = (typeof RESERVE_PERIODS)[number];
+export type ReservePeriod = (typeof RESERVE_PERIODS)[number];
+
+/**
+ * How long a window-stamped gauge key outlives its window. Nothing reads a past
+ * window's key for a NEW decision (reads are keyed by the current window), so
+ * the grace only lets a commit that straddles the roll still read — and a hold
+ * finalized shortly after the roll still lower — the window it was counted in.
+ * After the grace the key is gone and lowering it is a no-op (F-S13-RR-01).
+ */
+const WINDOW_KEY_GRACE_SECONDS = 3600;
 
 /** Both windows in ONE script (atomic): INCRBY each, setting its TTL on first hit. KEYS = [daily, monthly]; ARGV = [amount, dailyTtl, monthlyTtl]. */
 const INCR2_LUA =
   "for i = 1, 2 do local v = redis.call('incrby', KEYS[i], ARGV[1]); if redis.call('ttl', KEYS[i]) < 0 then redis.call('expire', KEYS[i], ARGV[i + 1]) end end; return 1";
-/** DECRBY with a floor at zero so a double-release never drives the gauge negative. */
+/**
+ * DECRBY a window key, never below zero. A key that no longer exists (its window
+ * ended and the TTL removed it) is left absent: recreating it would leave a
+ * TTL-less key nothing ever reads. The floor is applied with INCRBY (not SET),
+ * so the key keeps its window TTL.
+ */
 const DECR_LUA =
-  "local v = redis.call('decrby', KEYS[1], ARGV[1]); if tonumber(v) < 0 then redis.call('set', KEYS[1], 0); return 0 end; return v";
+  "if redis.call('exists', KEYS[1]) == 0 then return 0 end; local v = redis.call('decrby', KEYS[1], ARGV[1]); if v < 0 then redis.call('incrby', KEYS[1], -v); return 0 end; return v";
 
 export interface ReserveInput {
   /** Dedupes retries of the same call-authorization attempt (one hold per key). */
@@ -130,19 +155,16 @@ export class SpendReservationService {
     private readonly redis: RedisService,
   ) {}
 
-  private key(tenantId: string, currency: Currency, period: ReservePeriod): string {
-    return `fraud:spend:${tenantId}:${currency}:${period}`;
-  }
-
   /**
    * Current reserved micros per window period, for holds in `currency` only
-   * (F-BC-08: caps are compared within one currency, never across). Fail-closed:
-   * throws ServiceUnavailable if Redis cannot be read, so the decision denies
-   * rather than evaluating a period cap against an unknown reserved total.
+   * (F-BC-08: caps are compared within one currency, never across), in the UTC
+   * windows containing `at` (default: now). Fail-closed: throws
+   * ServiceUnavailable if Redis cannot be read, so the decision denies rather
+   * than evaluating a period cap against an unknown reserved total.
    */
-  async readReserved(tenantId: string, currency: Currency): Promise<Partial<Record<SpendLimitPeriod, number>>> {
+  async readReserved(tenantId: string, currency: Currency, at: Date = new Date()): Promise<Partial<Record<SpendLimitPeriod, number>>> {
     try {
-      const [daily, monthly] = await this.redis.client.mget(this.key(tenantId, currency, "DAILY"), this.key(tenantId, currency, "MONTHLY"));
+      const [daily, monthly] = await this.redis.client.mget(spendGaugeKey(tenantId, currency, "DAILY", at), spendGaugeKey(tenantId, currency, "MONTHLY", at));
       return { DAILY: toMicros(daily), MONTHLY: toMicros(monthly) };
     } catch {
       throw new ServiceUnavailableException("spend reservation ledger unavailable");
@@ -171,6 +193,10 @@ export class SpendReservationService {
     if (existing) return { reservation: this.view(existing), created: false };
 
     const amount = BigInt(input.amountMicros);
+    // The ONE instant this hold is counted at: it selects the gauge windows raised
+    // below and is stored as the row's createdAt, from which every finalizer
+    // derives the same windows to lower (F-S13-RR-01).
+    const countedAt = new Date();
     // Allocate the row id first (as the financial audit writer does) so an ambiguous
     // create can later be resolved against THIS request's row only.
     let id: string;
@@ -181,16 +207,15 @@ export class SpendReservationService {
       throw new ReserveFailedError(); // nothing counted, nothing created
     }
     if (input.currency !== null) {
-      const now = new Date();
       try {
         await this.redis.client.eval(
           INCR2_LUA,
           2,
-          this.key(ctx.tenantId, input.currency, "DAILY"),
-          this.key(ctx.tenantId, input.currency, "MONTHLY"),
+          spendGaugeKey(ctx.tenantId, input.currency, "DAILY", countedAt),
+          spendGaugeKey(ctx.tenantId, input.currency, "MONTHLY", countedAt),
           String(input.amountMicros),
-          String(secondsUntilEndOfUtcDay(now)),
-          String(secondsUntilEndOfUtcMonth(now)),
+          String(secondsUntilEndOfUtcDay(countedAt) + WINDOW_KEY_GRACE_SECONDS),
+          String(secondsUntilEndOfUtcMonth(countedAt) + WINDOW_KEY_GRACE_SECONDS),
         );
       } catch {
         throw new ReserveFailedError(); // nothing counted, nothing created
@@ -208,13 +233,14 @@ export class SpendReservationService {
           requestFingerprint: input.requestFingerprint,
           correlationId: input.correlationId ?? null,
           expiresAt: new Date(Date.now() + input.ttlSeconds * 1000),
+          createdAt: countedAt, // the gauge windows this hold was counted in (F-S13-RR-01)
         },
       });
       return { reservation: this.view(row), created: true };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
         // Lost a race for the same key — the winner's row carries the winner's increment.
-        await this.releaseGauge(ctx.tenantId, input.currency, amount, false);
+        await this.releaseGauge(ctx.tenantId, input.currency, amount, false, countedAt);
         const won = await this.prisma.scoped.spendReservation.findFirst({ where: { idempotencyKey: input.idempotencyKey } });
         if (won) return { reservation: this.view(won), created: false };
         throw new ReserveFailedError();
@@ -222,16 +248,16 @@ export class SpendReservationService {
       // Ambiguous failure: the INSERT may have committed. If OUR row (by its
       // pre-allocated id) exists, retire it with a guarded transition — that settles
       // our increment against it. Otherwise our increment is orphaned: lower it.
-      await this.retireAmbiguous(ctx, id, input.currency, amount).catch(() => undefined);
+      await this.retireAmbiguous(ctx, id, input.currency, amount, countedAt).catch(() => undefined);
       throw new ReserveFailedError();
     }
   }
 
   /** See `reserve`: resolve an ambiguous create of row `id` without leaving spend counted for a row nobody owns. */
-  private async retireAmbiguous(ctx: TenantContext, id: string, currency: Currency | null, amount: bigint): Promise<void> {
+  private async retireAmbiguous(ctx: TenantContext, id: string, currency: Currency | null, amount: bigint, countedAt: Date): Promise<void> {
     const row = await this.prisma.spendReservation.findFirst({ where: { id, tenantId: ctx.tenantId }, select: { id: true } });
     if (!row) {
-      await this.releaseGauge(ctx.tenantId, currency, amount, false); // never committed
+      await this.releaseGauge(ctx.tenantId, currency, amount, false, countedAt); // never committed
       return;
     }
     // Our row committed. Nobody else can have admitted it (only its creator admits),
@@ -240,7 +266,7 @@ export class SpendReservationService {
       where: { id, tenantId: ctx.tenantId, status: "ACTIVE", admittedAt: null },
       data: { status: "RELEASED", releasedAt: new Date() },
     });
-    if (res.count === 1) await this.releaseGauge(ctx.tenantId, currency, amount, false);
+    if (res.count === 1) await this.releaseGauge(ctx.tenantId, currency, amount, false, countedAt);
   }
 
   /**
@@ -291,7 +317,7 @@ export class SpendReservationService {
     if (!row) return { outcome: "NO_HOLD", returnsSlot: false };
     const t = await this.transition(ctx, row.id, { status: "SETTLED", settledMicros: BigInt(settledMicros), settledAt: new Date() });
     if (t.transitioned) {
-      await this.releaseGauge(row.tenantId, row.currency, row.amountMicros, row.requestFingerprint === null);
+      await this.releaseGauge(row.tenantId, row.currency, row.amountMicros, row.requestFingerprint === null, row.createdAt);
       return { outcome: "SETTLED", returnsSlot: t.admitted };
     }
     const final = await this.prisma.scoped.spendReservation.findFirst({ where: { id: row.id } });
@@ -310,7 +336,7 @@ export class SpendReservationService {
     if (!row) return { outcome: "NO_HOLD", returnsSlot: false };
     const t = await this.transition(ctx, row.id, { status: "RELEASED", releasedAt: new Date() });
     if (t.transitioned) {
-      await this.releaseGauge(row.tenantId, row.currency, row.amountMicros, row.requestFingerprint === null);
+      await this.releaseGauge(row.tenantId, row.currency, row.amountMicros, row.requestFingerprint === null, row.createdAt);
       return { outcome: "RELEASED", returnsSlot: t.admitted };
     }
     const final = await this.prisma.scoped.spendReservation.findFirst({ where: { id: row.id } });
@@ -336,24 +362,26 @@ export class SpendReservationService {
       const t = await this.transition({ tenantId: row.tenantId } as TenantContext, row.id, { status: "EXPIRED" }); // guarded vs concurrent settle/release
       if (t.transitioned) {
         if (t.admitted) expiredTenantIds.push(row.tenantId);
-        await this.releaseGauge(row.tenantId, row.currency, row.amountMicros, row.requestFingerprint === null);
+        await this.releaseGauge(row.tenantId, row.currency, row.amountMicros, row.requestFingerprint === null, row.createdAt);
       }
     }
     return expiredTenantIds;
   }
 
   /**
-   * Lower the hot gauge for a returned hold across every window. Best-effort. A
-   * hold without a currency was never counted. A LEGACY hold (created before the
-   * per-currency gauges, recognisable by its missing fingerprint) was counted in
-   * the old per-tenant key, so it is returned there.
+   * Lower the hot gauge for a returned hold in each window it was COUNTED in —
+   * the windows containing `countedAt` (the hold's recorded createdAt), never
+   * the current ones (F-S13-RR-01). Best-effort. A hold without a currency was
+   * never counted. A LEGACY hold (created before the per-currency gauges,
+   * recognisable by its missing fingerprint) was counted in the old per-tenant
+   * key, so it is returned there.
    */
-  private async releaseGauge(tenantId: string, currency: Currency | null, amountMicros: bigint, legacy: boolean): Promise<void> {
+  private async releaseGauge(tenantId: string, currency: Currency | null, amountMicros: bigint, legacy: boolean, countedAt: Date): Promise<void> {
     if (currency === null) return;
     try {
       await Promise.all(
         RESERVE_PERIODS.map((p) =>
-          this.redis.client.eval(DECR_LUA, 1, legacy ? `fraud:spend:${tenantId}:${p}` : this.key(tenantId, currency, p), String(amountMicros)),
+          this.redis.client.eval(DECR_LUA, 1, legacy ? `fraud:spend:${tenantId}:${p}` : spendGaugeKey(tenantId, currency, p, countedAt), String(amountMicros)),
         ),
       );
     } catch {
@@ -391,6 +419,18 @@ function alreadyOutcome(status: SpendReservation["status"] | undefined): Finaliz
 function toMicros(raw: string | null): number {
   const n = Number(raw ?? 0);
   return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** The UTC window id containing `at`: `yyyymmdd` for DAILY, `yyyymm` for MONTHLY. */
+export function utcWindowId(period: ReservePeriod, at: Date): string {
+  const y = String(at.getUTCFullYear()).padStart(4, "0");
+  const m = String(at.getUTCMonth() + 1).padStart(2, "0");
+  return period === "DAILY" ? `${y}${m}${String(at.getUTCDate()).padStart(2, "0")}` : `${y}${m}`;
+}
+
+/** The hot reserved-spend gauge key of one tenant, currency, period and the UTC window containing `at` (F-BC-08, F-S13-RR-01). */
+export function spendGaugeKey(tenantId: string, currency: Currency, period: ReservePeriod, at: Date): string {
+  return `fraud:spend:${tenantId}:${currency}:${period}:${utcWindowId(period, at)}`;
 }
 
 /** Whole seconds until the next UTC midnight (≥1). */
