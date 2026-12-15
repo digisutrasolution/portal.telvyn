@@ -243,6 +243,13 @@ login_refused() {
 }
 
 login_roles() { apsql "$1" -At -c "SELECT rolname FROM pg_roles WHERE rolcanlogin ORDER BY rolname"; }
+# Review L3: a failed or empty role query must not let a login loop pass with zero cases.
+EXPECTED_LOGIN_ROLES=6
+require_roles() {
+  if [ "${#roles[@]}" -ne "$EXPECTED_LOGIN_ROLES" ]; then
+    echo "FAIL: expected $EXPECTED_LOGIN_ROLES LOGIN roles on $1, got ${#roles[@]} (${roles[*]:-none})"; exit 1
+  fi
+}
 
 # --- setup helpers (admin, throwaway clusters; simulate an otherwise-valid state) ---------
 admin_set_marker() { apsql "$1" -c "ALTER DATABASE $DB SET telvyn.e2e_instance = '$2'"; }
@@ -462,6 +469,7 @@ case "$cmd" in
     c=${1:-good}
     assert_tcp_not_trusted "$c"
     mapfile -t roles < <(login_roles "$c")
+    require_roles "$c"
     echo "LOGIN roles on $c: ${roles[*]}"
     for r in "${roles[@]}"; do
       login_refused L-1 "T-$c-nopw-$r" "$c" "$r" tcp-nopw 'fe_sendauth: no password supplied'
@@ -477,6 +485,7 @@ case "$cmd" in
       echo "local-socket logins NOT ATTEMPTED: trust rules present"; exit 1
     fi
     mapfile -t roles < <(login_roles good)
+    require_roles good
     for r in "${roles[@]}"; do
       login_refused L-1 "S-sock-nopw-$r" good "$r" sock-nopw 'fe_sendauth: no password supplied'
       login_refused L-1 "S-loop-nopw-$r" good "$r" loop-nopw 'fe_sendauth: no password supplied'
@@ -546,6 +555,10 @@ case "$cmd" in
       echo "</details>"
     } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
     echo "PASS=$pass FAIL=$fail OTHER=$other"
+    # Review L3: the expected total is pinned, so a silently skipped group fails the job.
+    if [ "$fail" -ne 0 ] || [ "$pass" -ne "${EXPECTED_PASS:-154}" ]; then
+      echo "FAIL: expected PASS=${EXPECTED_PASS:-154} FAIL=0"; exit 1
+    fi
     ;;
 
   cleanup)

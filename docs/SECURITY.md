@@ -341,12 +341,13 @@ run 49654907901 / job 152937478180 at `5a4545f`, 154 cases passed, 0 failed, 1 o
 throwaway PostgreSQL 18.7 clusters on the GitHub runner only:
 - *M-1:* every lane script refused a wrong database (also with a forged marker), a missing or
   foreign marker, a missing lane flag, a non-dedicated `data_directory`, an extra database and a
-  non-designated server port, with roles, memberships, databases, database settings and target
+  non-designated server port (port checked by `ci-rls-mark-instance.sql` only; the other scripts
+  refused that case on the missing marker), with roles, memberships, databases, database settings and target
   objects / ACLs / policies / rows identical before and after (43 cases); positive control on the
   dedicated cluster: all 7 scripts succeed. `ci-rls-apply.sql` (migrator login, cannot read
   `data_directory`) refused with the window closed, as `telvyn_app` and as the superuser; the
   migrator login cannot CREATE / ALTER / DROP a role, GRANT a role, CREATE DATABASE or set the
-  marker (11 cases). *Residual:* with the window forced open by hand on a non-dedicated cluster
+  marker (11 cases). *Residual (NOT RUN):* a dedicated-path cluster on another port with a hand-set marker was not tested (only the mark script checks the port). *Residual:* with the window forced open by hand on a non-dedicated cluster
   the apply runs, changing only objects in that database; cluster-wide state is unchanged.
   *Open (tracked):* the shared bootstraps `ci-bootstrap-roles.sql` / `trust-roles-bootstrap.sql`
   (also used by `ci.yml`) create cluster-wide roles without a `data_directory` guard.
