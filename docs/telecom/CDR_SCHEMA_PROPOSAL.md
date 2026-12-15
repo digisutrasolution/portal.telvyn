@@ -58,7 +58,7 @@ CREATE TABLE "CallSession" (
   "decisionCode"       text NULL,
   "maxDurationSeconds" integer NULL,
   "fraudReservationKey" varchar(128) NULL,              -- "cs:<id>"
-  "usageReservationId" uuid NULL,                       -- ADR-0034 (when built)
+  "usageReservationId" uuid NULL,                       -- ADR-0035 (reserved; when built)
   "billingAccountId"   uuid NULL,
   "endedAt"            timestamptz(3) NULL,
   "lastEventSequence"  integer NOT NULL DEFAULT 0,
