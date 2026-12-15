@@ -296,9 +296,10 @@ RECEIVED ──admit req──► ADMITTING ──DENY / timeout / error──�
   behaviour, TS-08 call termination (cap expiry, kill switch, renewal denial), TS-09 fraud admission
   integration, TS-10 rating integration, TS-11 reservation lifecycle integration (renewal per
   `RESERVATION-RENEWAL-DESIGN.md`, PR #69), TS-12 failure recovery.
-- **Numbering note:** the billing gate this ADR cites as "ADR-0034 (WS-A)" is reserved as
-  **ADR-0035** (`docs/ADR/NUMBERING.md`, PR #70); ADR-0034 is the Next.js 16 ADR. Recorded as
-  F-S13-TEL-04 in the slice README; the original wording above is left as written.
+- **Numbering note:** the billing gate this ADR cited as "ADR-0034 (WS-A)" is reserved as
+  **ADR-0035** (`docs/ADR/NUMBERING.md`, PR #70); ADR-0034 is the Next.js 16 ADR. PR #70 updated
+  the ADR-0032 references above to "ADR-0035 (reserved)". Recorded as F-S13-TEL-04 in the slice
+  README.
 - **Gate:** every slice still needs owner acceptance of this ADR (and ADR-0033 where cited) plus its
   own implementation authorization; slices list their exact P-x / OD-B / OD-C blockers. Only
   synthetic or isolated-lab traffic is ever proposed; no live carrier traffic.
