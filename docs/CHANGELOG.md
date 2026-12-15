@@ -6,6 +6,31 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Changed
+- 2026-12-15 — **docs(finance): ADR-0029 Step 13 policy directions, accountant review package and ADR-0028
+  evidence amendment (all Proposed; docs only).** No code, migration, API or database change.
+  - *ADR-0029:* new §"Owner policy directions — Step 13 amendment (Proposed)". It maps the owner's proposed
+    directions for D9, D12, D3, D6, D8 and D10 to the ADR's own decision text, quoting the text where the ADR
+    has no option ids. It lists only the material remaining differences and the exact acceptance questions
+    (Q9.x, Q12.x, Q3.x, Q6.x, Q8.x, Q10.x). No eligibility window value is chosen. None of these decisions is
+    accepted. **D11 stays open and mandatory, and the ADR stays Proposed.**
+  - *New `docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md`:* for the external accountant (D11). It covers:
+    - the chart of accounts as it exists in the schema, plus `refund_payable:<CUR>` marked PROPOSED;
+    - the posting matrix P1–P5;
+    - funding, full reversal, refund approval and settlement journals;
+    - a balanced synthetic sequence with a trial balance, in integer minor units and micros, currency-tagged,
+      every example verified to Σ = 0;
+    - reconciliation, closure, fee and currency treatment, with undecided values marked UNDECIDED;
+    - exceptional and failed cases;
+    - accountant questions A1–A11;
+    - a blank sign-off block.
+  - *ADR-0028:* new §"Amendment — refund, reversal and settlement evidence (Proposed)". Items E1–E8 cover:
+    payer-account evidence; historical fundings without payer evidence; DEBIT rows as settlement evidence;
+    the cross-owner settlement-evidence reader (a change to the A12 boundary that needs owner acceptance);
+    reconciliation vs ledger settlement; duplicate-payout prevention; evidence immutability; and restricted
+    data access. Non-posting prerequisites N1–N11 are each marked "implementable now" or "blocked on
+    Dx/D11". The proposed permission names `billing.refund.settle` and `billing.refund.destination` are
+    marked PROPOSED.
+  - *BILLING.md:* cross-reference section "Funding reversal and refund — PROPOSED".
 - 2026-12-14 — **Revert PR #60 (Debian 13 slim image base) on owner decision (Step 12 closure; not deployed).**
   - PR #60 merged as `d8f2a21`, although the owner had asked to hold it. This revert restores the Debian 12
     `node:22.23.5-bookworm-slim` pin in `apps/api/Dockerfile` and `apps/web/Dockerfile`, plus `docs/deploy/IMAGES.md`

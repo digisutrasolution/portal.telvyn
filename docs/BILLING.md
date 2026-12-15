@@ -376,6 +376,29 @@ evidence only.
 - **Not in scope:** reversals, refunds, payment gateways, live bank feeds, many-to-one matching,
   receiving-account retirement, usage charging.
 
+## Funding reversal and refund — PROPOSED (ADR-0029; nothing implemented)
+
+- **Decided policy.** The owner decided D1, D2, D4, D5 and D7 on 2026-12-14. These choices fix accounting
+  policy only and authorize no implementation.
+- **Step 13 directions (Proposed).** The owner's policy directions for D3, D6, D8, D9, D10 and D12 are
+  recorded as **Proposed** text, with exact acceptance questions, in ADR-0029 §"Owner policy directions —
+  Step 13 amendment (Proposed)". None of them is accepted.
+- **Accountant review (D11).** The review material is `docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md`:
+  - the real chart of accounts: `customer_funds:<accountNumber>`, `cash_clearing:<CUR>`, and the PROPOSED
+    `refund_payable:<CUR>`;
+  - a posting matrix;
+  - balanced synthetic journals;
+  - exceptional cases;
+  - a blank sign-off block.
+  D11 is **not obtained**, and ADR-0029 stays **Proposed**.
+- **Reconciliation evidence.** The evidence that reconciliation must provide is ADR-0028 §"Amendment —
+  refund, reversal and settlement evidence (Proposed)". That section covers payer account evidence, DEBIT
+  rows as settlement evidence, the ledger/reconciliation boundary and duplicate-payout prevention. It also
+  lists the non-posting prerequisites, each marked implementable now or blocked.
+- **Until ADR-0029 is accepted:**
+  - no code path moves money out of `customer_funds`;
+  - BL008 keeps funded accounts from closing.
+
 ## Principles — PLANNED (locked by constitution)
 
 - Integer-minor-unit, currency-tagged money — no floats anywhere

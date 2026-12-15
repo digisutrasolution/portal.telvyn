@@ -212,6 +212,201 @@ Consequences and dependencies of these choices (no new decisions):
   this ADR to Accepted). The reversal slice (FUND-REV-001) also needs D3, D9 and D12; the refund slice
   (FUND-REFUND-001) also needs D6, D8 and D12.
 
+## Owner policy directions — Step 13 amendment (Proposed)
+
+**Status: PROPOSED TEXT FOR OWNER DECISION (2026-12-15, Step 13).** This section records the owner's
+*proposed* policy directions for D3, D6, D8, D9, D10 and D12. It maps each direction to the decision text
+above. **None of these decisions is accepted by this section.** Each becomes a decision only when the owner
+answers its acceptance questions and that answer is recorded in §"Owner decisions recorded".
+
+- **D11 (external accounting sign-off) stays OPEN and mandatory.** The review material is
+  `docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md`, and its sign-off block is blank. This ADR stays **Proposed**.
+- **Nothing is authorized.** This section authorizes no implementation, migration or posting.
+- **Option identifiers.** In the decision table, only D1, D2, D4 and D5 have lettered options. D9 names two
+  alternatives in prose, without letters. D3, D6, D8, D10 and D12 enumerate no options. This section
+  therefore **quotes** the decision text instead of citing option letters. Question labels such as Q3.1
+  number the questions only; they are not option identifiers.
+- **Supporting material.** Prerequisites that need no accounting policy are listed in ADR-0028 §"Amendment —
+  refund, reversal and settlement evidence (Proposed)".
+
+### D9 — Reconciled fundings
+
+- **Direction.**
+  - Preserve the original reconciliation evidence.
+  - Compensating transactions link to the original funding.
+  - Never delete, overwrite or silently invalidate historical reconciliation.
+- **Decision text.** "Reverse only after the CONFIRMED match is reopened (recommended), or allow reversal with
+  automatic match supersession". V7 adds that a `REFERRED_FOR_CORRECTION` exception "is resolved by linking it
+  to the reversal or refund case".
+- **Already consistent with the direction:**
+  - ADR-0028 R4: imports and bank transactions are immutable.
+  - ADR-0028 R7: a reopened match keeps its confirmation fields, and reopening never deletes.
+  - ADR-0028 R1: reconciliation never posts.
+  - D1: the 1:1 link `LedgerTransaction.reversalOfId`.
+- **Material differences:**
+  1. The direction states a principle. It does not choose between the two alternatives.
+  2. Under "silently invalidate", an *automatic* supersession done as a side effect of the reversal does not
+     qualify. To qualify, it would have to be an explicit, audited, append-only reconciliation record.
+  3. That record could not be written by the reversal definer: `telvyn_ledger_fn` holds no privilege on the
+     reconciliation tables, and FA006 reserves `bank_recon.*` audit rows to `telvyn_recon_fn` (ADR-0028
+     A12).
+  4. No column or table links a reconciliation exception or match to a correction case. Such a link is new
+     (ADR-0028 amendment).
+- **Acceptance questions:**
+  - **Q9.1.** Is D9 decided as "Reverse only after the CONFIRMED match is reopened"? If the owner instead
+    wants "automatic match supersession", the owner must also accept that the supersession is a separate
+    append-only, audited record written by the reconciliation owner, not by the ledger owner.
+  - **Q9.2.** Is the link from the original reconciliation evidence to the correcting reversal or refund
+    an append-only record in the reconciliation domain, never an update of an existing row?
+  - **Q9.3.** After a reversal, the bank CREDIT row of the reversed funding must remain explained. Is that
+    done through the existing exception resolution (the code set in ADR-0028 R7), or does it need a new
+    resolution code? This needs new ADR-0028 text either way.
+
+### D12 — Reason-code catalogue
+
+- **Direction.** Structured reason codes, with supporting evidence required.
+- **Decision text.** "The closed set of reversal and refund reason codes, such as `POSTED_IN_ERROR`,
+  `BANK_RECALL`, `DUPLICATE_RECEIPT`, `CLOSURE_REFUND`, `CUSTOMER_REQUEST`".
+- **Material differences:**
+  1. The closed set matches the decision text, but its **membership is not decided**: the five codes are
+     examples ("such as").
+  2. "Supporting evidence" is **new ADR text**. D12 does not mention evidence, and D3 mentions it only for
+     bank recall.
+  3. The repository has structured records that can serve as evidence references:
+     - `PrepaidFundingRequest.id`
+     - `LedgerTransaction.id`
+     - `BankTransaction.id`
+     - `ReconciliationException.id`
+  4. There is no document or file store for financial evidence. Uploaded documents would be a new capability
+     and are not assumed.
+- **Acceptance questions:**
+  - **Q12.1.** Which codes are in the closed set? The candidate set is not accepted:
+    - reversal: `POSTED_IN_ERROR`, `BANK_RECALL`, `DUPLICATE_RECEIPT`;
+    - refund: `CLOSURE_REFUND`, plus `CUSTOMER_REQUEST` only if D6 allows refunds by request.
+  - **Q12.2.** Is "supporting evidence" a **mandatory structured reference** to an existing record for each
+    code? A candidate mapping, not accepted:
+    - `BANK_RECALL` → a bank DEBIT row;
+    - `DUPLICATE_RECEIPT` → the surviving funding;
+    - `POSTED_IN_ERROR` → a reconciliation exception resolved `REFERRED_FOR_CORRECTION`, or an unmatched
+      funding;
+    - `CLOSURE_REFUND` → the billing account's CLOSING transition.
+  - **Q12.3.** May a bounded free-text note accompany the code? It would never replace the code or the
+    evidence. Like every code, it would confer no authority (ADR-0022 S6) and would be bound into the F8
+    digest.
+
+### D3 — Reversal time window and triggers
+
+- **Direction.** Controlled reversals for verified funding errors.
+- **Decision text.** "Any time, or only before reconciliation confirms the receipt / within N days; whether a
+  bank recall (statement evidence) is mandatory".
+- **Material differences:**
+  1. No window is chosen. This section **does not propose a number of days**.
+  2. "Verified" has no definition except through the D12 evidence (Q12.2).
+  3. **Out-of-window gap.** D2=(a) refuses reversals of spent funds, and no adjustment operation exists. An
+     error found outside the window therefore has **no correction path**. ADR-0026 F12 says a posted funding
+     is corrected "only by a future reversing operation".
+  4. **Conflict with D9.** A window that closes when reconciliation confirms the receipt would block exactly
+     the reconciled fundings that the D9 reopen-first alternative is designed to correct.
+  5. Bank-recall evidence is a bank DEBIT row. ADR-0028 R5 excludes DEBIT rows from matching, so citing one
+     needs the DEBIT-row reference in the ADR-0028 amendment.
+- **Open acceptance questions:**
+  - **Q3.1.** Which window form applies: "Any time" (bounded only by account status), "only before
+    reconciliation confirms the receipt", or "within N days"?
+  - **Q3.2.** If the answer is "within N days": what is N (an owner value), and when does the clock start
+    (the funding's `effectiveAt`, its approval time, or the bank value date)?
+  - **Q3.3.** In which billing-account statuses is a reversal permitted (ACTIVE, SUSPENDED, CLOSING)? CLOSED
+    is never permitted (ADR-0022 S7-R2).
+  - **Q3.4.** Which triggers (D12 codes) count as a "verified funding error"? Is bank-recall statement
+    evidence mandatory for `BANK_RECALL` only, or for every code?
+  - **Q3.5.** How is an error found outside the window treated? Today it stays `REFERRED_FOR_CORRECTION`.
+    This needs ADR text, and it is also accountant question A7 under D11.
+
+### D6 — Refund triggers
+
+- **Direction.** Refund eligible unused prepaid funds after an authorized request or an approved account
+  closure.
+- **Decision text.** "Closure only (current policy) vs on-demand partial refunds while active; whether
+  `CLOSED` requires settled payout or approved refund".
+- **Material differences:**
+  1. The direction selects **both** alternatives of the first question, so its wording changes from "vs" to
+     "and". This is also a change of ADR-0026 F6, which today provides refunds at closure only.
+  2. The second question, the condition for `CLOSED`, is **not answered**.
+  3. "Eligible unused prepaid funds" is not defined. Today "unused" can only mean the funded balance:
+     available-to-spend is `not_supported` (ADR-0027 D2).
+  4. "Authorized request" does not say who originates it. V1 implies platform operators only.
+  5. BL008 does not see a platform `refund_payable` balance. Under D4=(a), the closure guard therefore needs a
+     new condition.
+  6. The refund operation must be allowed in `CLOSING`. Funding is allowed only in ACTIVE and SUSPENDED.
+- **Acceptance questions:**
+  - **Q6.1.** Is the first question decided as "closure and on-demand partial refunds while active" (by
+    authorized request)?
+  - **Q6.2.** Does `CLOSED` require the **settled payout** or only the **approved refund**? CLOSED is
+    terminal and allows no postings, so a payout that fails after `CLOSED` would have nowhere to post.
+  - **Q6.3.** What counts as "eligible unused prepaid funds"? For example: are funds from fundings that are
+    not yet CONFIRMED-reconciled excluded? Are funds under an open reversal case or reconciliation exception
+    excluded?
+  - **Q6.4.** Who may originate a refund request: platform operators only (V1), an operator recording a
+    customer's request, or tenant self-service? Tenant self-service would need new ADR text.
+  - **Q6.5.** Do on-demand refunds have a minimum, maximum or frequency limit? Each is an owner value. None
+    is proposed here.
+  - **Q6.6.** Is `CLOSING → ACTIVE` refused while a refund is approved but not yet settled?
+
+### D8 — Fees and charges
+
+- **Direction.** No platform refund fee during Beta. Any third-party charges need an explicit policy.
+- **Decision text.** "Whether bank or processing fees are deducted from refunds, and how they are posted
+  (needs a fee revenue account; not in the current chart)".
+- **Material differences:**
+  1. For the platform fee, the direction matches the decision text: nothing is deducted, so no fee revenue
+     account is needed.
+  2. Third-party charges stay **undecided**.
+  3. D4=(a) settles only against one DEBIT row of the **exact amount**. A bank charge netted from the
+     transfer would therefore block settlement.
+  4. The end of "Beta" is not defined in the repository.
+- **Acceptance questions:**
+  - **Q8.1.** Is the decision "no platform refund fee during Beta" accepted? Does it require a new decision
+    before Beta ends?
+  - **Q8.2.** Until a third-party charge policy exists, is the interim rule accepted: the refund is paid in
+    full, and a third-party charge is never netted from the transfer?
+  - **Q8.3.** Are the platform's own bank charges recorded in this ledger at all? That needs a new expense
+    account and D11 review.
+
+### D10 — Customer communication
+
+- **Direction.**
+  - Notify customers at the material stages of a refund or reversal.
+  - Never record a notification as delivered when no transport is available.
+- **Decision text.** "Statement presentation of reversals and refunds (ADR-0027 statements), notifications".
+- **Material differences:**
+  1. The direction covers notifications only. Statement presentation is **unanswered**: today ADR-0027 D6
+     shows every operation other than `prepaid.funding.manual` as `OTHER`.
+  2. The material stages are not listed.
+  3. **Delivery evidence.**
+     - The general `EmailOutbox` has the statuses PENDING, SENT and FAILED.
+     - The repository has no delivery worker for it: the schema notes that SMTP and worker wiring are deploy
+       configuration.
+     - A notification is therefore queued as PENDING in the posting transaction and stays PENDING until a
+       transport accepts it. It is never set to SENT without that acceptance, and it never blocks a posting.
+     - `AuthnMessageOutbox` is the authentication domain (ADR-0026 F9) and is not used for this.
+  4. Content shows only the last-4 destination hint (V5).
+- **Acceptance questions:**
+  - **Q10.1.** Which stages are material? The candidate list is not accepted: reversal posted; refund
+    approved; refund settled; refund failed, returned or cancelled.
+  - **Q10.2.** Do reversals and refunds get their own statement categories, linked to the original (an
+    additive ADR-0027 D6 amendment), or do they stay `OTHER`?
+  - **Q10.3.** Who receives the notifications? No billing-contact designation for this purpose was found in
+    the repository.
+  - **Q10.4.** May a reversal or refund proceed while no transport is configured? The notification would
+    stay PENDING and be shown as undelivered. Or must the go-live of these operations wait for a transport?
+
+### D11 — External accounting sign-off (unchanged)
+
+- **Not obtained.** No evidence of an accountant review exists.
+- The review package is `docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md`: chart of accounts, posting matrix,
+  balanced synthetic journals, exceptional cases, accountant questions A1–A11, and a blank sign-off block.
+- **This ADR must not be marked Accepted, and no reversal, refund or settlement posting may be built, until
+  D11 is recorded.**
+
 ## Consequences
 
 - **If accepted:**
