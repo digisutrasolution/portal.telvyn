@@ -19,9 +19,10 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 
 /**
- * Global command palette (⌘K / Ctrl+K): navigation + theme actions, with
- * E.164-aware matching ready for number search when the DID module (Phase 9)
- * plugs its data source in.
+ * Global command palette (⌘K / Ctrl+K): permission-aware navigation + theme
+ * actions. The matcher is E.164-aware, but the palette has no number data source
+ * yet, so its copy promises only pages and actions (STEP13-WEB-NAV-A11Y-AUDIT
+ * F-03); numbers are searched on the Numbers page.
  */
 export function CommandPalette() {
   const { paletteOpen, setPaletteOpen } = useShell();
@@ -54,9 +55,9 @@ export function CommandPalette() {
       >
         <DialogTitle className="sr-only">Command palette</DialogTitle>
         <Command filter={paletteMatch} label="Command palette">
-          <CommandInput placeholder="Search numbers, pages, actions…" autoFocus />
+          <CommandInput placeholder="Search pages and actions…" autoFocus />
           <CommandList>
-            <CommandEmpty>No results. Number search connects with the DID module (Phase 9).</CommandEmpty>
+            <CommandEmpty>No matching pages or actions.</CommandEmpty>
             <CommandGroup heading="Go to">
               {navItems.map((item) => (
                 <CommandItem key={item.href} value={`go ${item.label}`} onSelect={() => run(() => router.push(item.href))}>
