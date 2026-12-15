@@ -315,3 +315,118 @@ jobs:
             apps/api/rls-gates.json
           if-no-files-found: warn
           retention-days: 30
+
+  # PR #74 review M-1 / L-1 — EXECUTABLE negative tests (not source inspection). Starts its own
+  # throwaway Docker PostgreSQL 18 clusters on THIS runner (127.0.0.1:55441..55444, same image as
+  # the service above; never a protected port, never another machine) and proves, per guarded
+  # script, refusal on: wrong database, missing / wrong marker, missing lane flag, wrong
+  # data_directory, an extra database, a non-designated instance — each with identical
+  # before/after state (roles + attributes, memberships, databases, database settings, target
+  # objects / ACLs / policies / rows) — plus a positive control, the migrator-login limits of
+  # ci-rls-apply.sql, and L-1 authentication / escalation probes. Harness:
+  # scripts/db/rls-verification/guard-negative.sh. Not a required check.
+  guard-negative:
+    name: M-1 / L-1 executable negative tests (throwaway clusters)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GN_IMAGE: postgres:18-alpine
+      GN_EVIDENCE_DIR: guard-negative-evidence
+      GN: scripts/db/rls-verification/guard-negative.sh
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Prisma generate
+        env:
+          DATABASE_URL: postgresql://unused@127.0.0.1:55441/unused # generate reads the var; it does not connect
+        run: pnpm --filter @telvyn/api exec prisma generate
+
+      - name: "Setup: start 4 throwaway clusters (good / pgdata / extradb / port)"
+        run: bash "$GN" start
+
+      - name: "Setup: prime clusters (bootstrap roles, 54 migrations as telvyn_migrator)"
+        run: |
+          set -euo pipefail
+          bash "$GN" prime good seed
+          bash "$GN" prime pgdata full
+          bash "$GN" prime extradb full
+          bash "$GN" prime port light
+
+      - name: "M-1 G1: wrong database (postgres, forged marker) - all 7 scripts refuse, state unchanged"
+        run: bash "$GN" case-wrong-db
+
+      - name: "M-1 G2: marker missing - 6 marker-gated scripts refuse, state unchanged"
+        run: bash "$GN" case-marker-missing
+
+      - name: "M-1 G3: marker of another profile - 6 marker-gated scripts refuse, state unchanged"
+        run: bash "$GN" case-marker-wrong
+
+      - name: "M-1 G4: mark-instance without the ci_rls flag (missing / 0 / not 1) refuses"
+        run: bash "$GN" case-mark-flag
+
+      - name: "M-1 P: wrong data_directory (image default PGDATA) - every script refuses, state unchanged"
+        run: bash "$GN" case-pgdata
+
+      - name: "M-1 X: unexpected extra database - every script refuses (apply even with the window open)"
+        run: bash "$GN" case-extradb
+
+      - name: "M-1 N: not the designated instance (server port 5439) - mark refuses, downstream refuse"
+        run: bash "$GN" case-not-designated
+
+      - name: "M-1 positive control: dedicated cluster - all 7 scripts succeed in lane order"
+        run: bash "$GN" positive
+
+      - name: "M-1 apply: refusal paths (window closed, telvyn_app, superuser)"
+        run: bash "$GN" apply-paths
+
+      - name: "M-1 apply: the migrator login cannot change cluster-wide state (CREATE ROLE, GRANT, ALTER DATABASE, ...)"
+        run: bash "$GN" migrator-privileges
+
+      - name: "M-1 residual: apply on a wrong-PGDATA cluster with a hand-forced window changes no cluster-wide state"
+        run: bash "$GN" case-residual
+
+      - name: "L-1 pg_hba: no trust rule on the scram cluster"
+        run: bash "$GN" hba
+
+      - name: "L-1 TCP login without / with a wrong password - every LOGIN role refused"
+        run: bash "$GN" login-tcp good
+
+      - name: "L-1 local socket + container loopback login without password - every LOGIN role refused"
+        run: bash "$GN" login-local
+
+      - name: "L-1 escalation: runtime logins cannot SET ROLE / SET SESSION AUTHORIZATION / GRANT / ALTER ROLE"
+        run: bash "$GN" escalation
+
+      - name: "L-1 impersonation: the app password cannot log in as the migrator or the superuser"
+        run: bash "$GN" impersonation
+
+      - name: "L-1 image-default pg_hba (lane service shape): recorded; TCP without password refused"
+        run: bash "$GN" hba-default
+
+      - name: Results summary
+        if: always()
+        run: bash "$GN" summary
+
+      - name: Upload negative-test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guard-negative-evidence
+          path: guard-negative-evidence/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Remove the throwaway clusters
+        if: always()
+        run: bash "$GN" cleanup

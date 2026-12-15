@@ -131,6 +131,22 @@ describe("RLS verification SQL", () => {
     expect(src).not.toMatch(/TO (PUBLIC|telvyn_migrator|telvyn_authn|telvyn_finance)\b[^;]*USING/);
   });
 
+  // Review M-1 / L-1: the executable negative tests run only on the GitHub runner, against
+  // their own throwaway clusters on unprotected ports.
+  it("the guard-negative harness runs only on GitHub Actions, on throwaway clusters, never on a protected port", () => {
+    const sh = read(path.join(SQL_DIR, "guard-negative.sh"));
+    const wf = read(path.join(ROOT, ".github/workflows/rls-verification.yml"));
+    expect(sh.indexOf('if [ "${GITHUB_ACTIONS:-}" != "true" ]')).toBeGreaterThan(-1);
+    expect(sh.indexOf('if [ "${GITHUB_ACTIONS:-}" != "true" ]')).toBeLessThan(sh.indexOf("docker run"));
+    expect(sh).not.toMatch(/(localhost|127\.0\.0\.1):(543[2-6]|638[0-3])\b/);
+    expect(sh).not.toMatch(/port=(543[2-4]|638[01])\b/);
+    expect([...sh.matchAll(/\b(5544\d)\b/g)].map((m) => m[1]).every((p) => /^5544[1-4]$/.test(p))).toBe(true);
+    // Never trust auth as a login shortcut: no POSTGRES_HOST_AUTH_METHOD and no trust rule written.
+    expect(sh).not.toMatch(/POSTGRES_HOST_AUTH_METHOD|pg_hba\.conf/);
+    expect(wf).toMatch(/\n  guard-negative:\n/);
+    expect(wf).toContain("bash \"$GN\" positive");
+  });
+
   it("no RLS migration is added to prisma/migrations", () => {
     for (const d of readdirSync(path.join(API, "prisma/migrations"))) expect(d).not.toMatch(/rls/i);
   });
