@@ -63,6 +63,11 @@ $sizeMB = [math]::Round($meta.Size / 1MB)
 Log ("image id {0}  size {1} MB  created {2}  user '{3}'  revision label '{4}'" -f $meta.Id, $sizeMB, $meta.Created, $meta.Config.User,
   $(if ($meta.Config.Labels -and $meta.Config.Labels.PSObject.Properties.Name -contains 'org.opencontainers.image.revision') { $meta.Config.Labels.'org.opencontainers.image.revision' } else { '' }))
 Check 'Config.User is numeric 1000:1000' ($meta.Config.User -eq '1000:1000') $meta.Config.User
+$cfgNames = $meta.Config.PSObject.Properties.Name
+$ep = if (($cfgNames -contains 'Entrypoint') -and $meta.Config.Entrypoint) { ($meta.Config.Entrypoint -join ' ') } else { '(none)' }
+$cmd = if (($cfgNames -contains 'Cmd') -and $meta.Config.Cmd) { ($meta.Config.Cmd -join ' ') } else { '(none)' }
+$baseName = if ($meta.Config.Labels -and $meta.Config.Labels.PSObject.Properties.Name -contains 'org.opencontainers.image.base.name') { $meta.Config.Labels.'org.opencontainers.image.base.name' } else { '(none)' }
+Log ("info: entrypoint '{0}'  cmd '{1}'  base '{2}'  env SSL_CERT_FILE={3}" -f $ep, $cmd, $baseName, $(if (@($meta.Config.Env | Where-Object { $_ -like 'SSL_CERT_FILE=*' }).Count) { 'set' } else { 'unset' }))
 $hasHc = ($meta.Config.PSObject.Properties.Name -contains 'Healthcheck') -and $meta.Config.Healthcheck -and $meta.Config.Healthcheck.Test
 Check 'HEALTHCHECK defined' ([bool]$hasHc)
 
@@ -91,7 +96,8 @@ $trivy = (Get-Command -Name $TrivyPath -ErrorAction Stop).Source
 $tj = Join-Path $OutDir "trivy-$Service.json"
 $tt = Join-Path $OutDir "trivy-$Service.txt"
 $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-& $trivy image --image-src docker --skip-db-update --quiet --scanners vuln,secret --format json --output $tj $img
+# --list-all-pkgs: the JSON also lists every DETECTED package per target (scanner-coverage evidence).
+& $trivy image --image-src docker --skip-db-update --quiet --scanners vuln,secret --list-all-pkgs --format json --output $tj $img
 $c1 = $LASTEXITCODE
 & $trivy image --image-src docker --skip-db-update --quiet --scanners vuln,secret --severity CRITICAL,HIGH --format table --output $tt $img
 $ErrorActionPreference = $prev

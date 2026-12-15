@@ -4,7 +4,8 @@
 # and produces the per-image acceptance evidence: tag, image id (content digest), size, runtime
 # UID, secret isolation, smoke test (incl. the TRUSTED_PROXY_CIDRS refusals), a fresh image-level
 # Trivy vulnerability + secret scan with a per-advisory diff against the 2026-12-04 preliminary
-# scan, and a fresh CycloneDX SBOM per image.
+# scan, and a fresh CycloneDX SBOM per image. Since IMG-DL-001 (distroless runtime): runtime base
+# provenance (pin parity, cosign signature, digest freshness) and a scanner-coverage report.
 #
 # Boundaries: pull_request / workflow_dispatch only; no registry push, no deployment, no
 # repository secrets or credentials (smoke uses throwaway keys and an internal Docker network);
@@ -51,6 +52,9 @@ jobs:
       TELVYN_TRIVY: ${{ github.workspace }}/scripts/deploy/trivy-docker.sh
       TRIVY_CACHE_DIR: ${{ github.workspace }}/.trivy-cache
       EVIDENCE: ${{ github.workspace }}/ci-evidence
+      # Sigstore cosign, pinned by index digest (gcr.io/projectsigstore/cosign tag v2.6.6, resolved
+      # 2026-12-15 from the gcr.io registry API). Used only to VERIFY the runtime base signature.
+      COSIGN_IMAGE: gcr.io/projectsigstore/cosign:v2.6.6@sha256:c0a27beac000421ab241a3e6e5a26e2abf4a1b33b984303f32712903a120b9d5
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -83,6 +87,59 @@ jobs:
       - name: Build telvyn-web
         shell: pwsh
         run: ./scripts/deploy/ci-build-one.ps1 -Service web -Tag '${{ steps.tag.outputs.tag }}'
+
+      # IMG-DL-001 runtime base provenance (gate). The api and web Dockerfiles must pin the SAME distroless
+      # index digest and Node.js release; the digest's keyless cosign signature must verify against the
+      # identity and issuer the distroless project publishes; every built image must declare that base.
+      # Recorded (info): the SLSA provenance attestation and the digest the `nonroot` tag points to today
+      # (a different digest = a newer base is available; refresh per docs/deploy/IMAGE_REVIEW.md).
+      - name: Runtime base provenance (pin parity, cosign signature, digest freshness)
+        id: provenance
+        continue-on-error: true
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          out="$EVIDENCE/base-provenance.txt"
+          arg() { sed -n "s/^ARG $1=//p" "$2" | tr -d '\r'; }
+          for a in NODE_VERSION NODE_IMAGE RUNTIME_IMAGE; do
+            if [ "$(arg "$a" apps/api/Dockerfile)" != "$(arg "$a" apps/web/Dockerfile)" ]; then
+              echo "::error::$a differs between apps/api/Dockerfile and apps/web/Dockerfile"; exit 1
+            fi
+          done
+          ref="$(arg RUNTIME_IMAGE apps/api/Dockerfile)"
+          repo="${ref%%:*}"; rest="${ref#*:}"; tagname="${rest%%@*}"; digest="${ref##*@}"
+          path="${repo#gcr.io/}"
+          {
+            echo "runtime_image=${ref}"
+            echo "node_image=$(arg NODE_IMAGE apps/api/Dockerfile)"
+            echo "node_version=$(arg NODE_VERSION apps/api/Dockerfile)"
+          } | tee "$out"
+          docker run --rm "$COSIGN_IMAGE" verify "${repo}@${digest}" \
+            --certificate-oidc-issuer https://accounts.google.com \
+            --certificate-identity keyless@distroless.iam.gserviceaccount.com \
+            > "$EVIDENCE/base-cosign-verify.json" 2> "$EVIDENCE/base-cosign-verify.log"
+          echo "cosign_signature=VERIFIED (${repo}@${digest}, keyless@distroless.iam.gserviceaccount.com, https://accounts.google.com)" | tee -a "$out"
+          if docker run --rm "$COSIGN_IMAGE" verify-attestation --type slsaprovenance "${repo}@${digest}" \
+              --certificate-oidc-issuer https://accounts.google.com \
+              --certificate-identity keyless@distroless.iam.gserviceaccount.com \
+              > "$EVIDENCE/base-cosign-attestation.json" 2> "$EVIDENCE/base-cosign-attestation.log"; then
+            echo "slsa_provenance_attestation=VERIFIED" | tee -a "$out"
+          else
+            echo "slsa_provenance_attestation=NOT_VERIFIED (info; see base-cosign-attestation.log)" | tee -a "$out"
+          fi
+          token="$(curl -fsS "https://gcr.io/v2/token?scope=repository:${path}:pull&service=gcr.io" | jq -r .token)"
+          current="$(curl -fsSI -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json' \
+            "https://gcr.io/v2/${path}/manifests/${tagname}" | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}')"
+          if [ "$current" = "$digest" ]; then fresh="CURRENT"; else fresh="NEWER_BASE_AVAILABLE"; fi
+          echo "tag_${tagname}_now=${current} pinned=${digest} -> ${fresh} (info)" | tee -a "$out"
+          for s in api authn finance web; do
+            base="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.base.name" }}' "telvyn-${s}:${TAG}")"
+            [ "$base" = "$ref" ] || { echo "::error::telvyn-${s} declares base '${base}'"; exit 1; }
+            echo "image telvyn-${s}:${TAG} base.name=${base}" | tee -a "$out"
+          done
 
       - name: Trivy vulnerability DB (download once)
         shell: bash
@@ -122,6 +179,30 @@ jobs:
         shell: pwsh
         run: ./scripts/deploy/image-smoke.ps1 -Tag '${{ steps.tag.outputs.tag }}' -WebImage 'telvyn-web:${{ steps.tag.outputs.tag }}' -EvidenceFile "$env:EVIDENCE/image-smoke.txt"
 
+      # IMG-DL-001 scanner coverage (info; never suppresses or changes a finding). Summarises, per image,
+      # the OS Trivy detected and the packages it detected per target (OS / node-pkg) next to the SBOM
+      # component counts, and runs `trivy rootfs --list-all-pkgs` over the exported api and web
+      # filesystems to show whether any analyzer reports the Node.js runtime binary itself.
+      - name: Scanner coverage (info)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for s in api web; do
+            root="${GITHUB_WORKSPACE}/.rootfs-${s}"
+            rm -rf "$root"; mkdir -p "$root"
+            cid="$(docker create "telvyn-${s}:${TAG}")"
+            docker export "$cid" | tar -x -C "$root" --no-same-owner --exclude='dev/*' || true
+            docker rm "$cid" > /dev/null
+            "$TELVYN_TRIVY" rootfs --skip-db-update --quiet --scanners vuln --list-all-pkgs \
+              --format json --output "ci-evidence/rootfs-${s}.json" ".rootfs-${s}"
+            rm -rf "$root"
+          done
+          node scripts/deploy/scan-coverage.cjs ci-evidence "${TAG}" | tee ci-evidence/SCAN-COVERAGE.md
+
       - name: Upload evidence (scans, SBOMs, smoke log)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -140,8 +221,9 @@ jobs:
           V_FINANCE: ${{ steps.v_finance.outcome }}
           V_WEB: ${{ steps.v_web.outcome }}
           SMOKE: ${{ steps.smoke.outcome }}
+          PROVENANCE: ${{ steps.provenance.outcome }}
         run: |
-          echo "verify api=$V_API authn=$V_AUTHN finance=$V_FINANCE web=$V_WEB smoke=$SMOKE"
-          for o in "$V_API" "$V_AUTHN" "$V_FINANCE" "$V_WEB" "$SMOKE"; do
+          echo "verify api=$V_API authn=$V_AUTHN finance=$V_FINANCE web=$V_WEB smoke=$SMOKE provenance=$PROVENANCE"
+          for o in "$V_API" "$V_AUTHN" "$V_FINANCE" "$V_WEB" "$SMOKE" "$PROVENANCE"; do
             [ "$o" = "success" ] || { echo "::error::image acceptance checks failed"; exit 1; }
           done

@@ -25,19 +25,36 @@
 # produces in every test lane, minus source maps; it fails closed on unresolved `@/` aliases and
 # on imports outside production dependencies. The runtime has no TypeScript, swc, tsx or prisma CLI.
 #
-# Base image: pinned by version AND multi-arch index digest (resolved 2026-12-04 with
-# `docker buildx imagetools inspect node:22.23.5-bookworm-slim`). Bump both together.
-ARG NODE_IMAGE=node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+# Base images (IMG-DL-001, docs/deploy/IMAGE_REVIEW.md "Distroless runtime"). Every base is pinned by
+# tag AND multi-arch OCI index digest; bump NODE_VERSION, NODE_IMAGE and RUNTIME_IMAGE together, in one
+# reviewed change, in BOTH apps/api/Dockerfile and apps/web/Dockerfile.
+#   NODE_IMAGE     build stages only (Debian 12 bookworm-slim, as before). Resolved 2026-12-15 from the
+#                  Docker Hub registry API (GET /v2/library/node/manifests/22.24.0-bookworm-slim,
+#                  docker-content-digest header).
+#   RUNTIME_IMAGE  the shipped runtime: Google distroless Node.js 22 on Debian 13, `nonroot` variant.
+#                  No shell, no package manager, no coreutils. Resolved 2026-12-15 from the gcr.io
+#                  registry API (tags/list: tag `nonroot` -> this index digest, uploaded 2026-12-09);
+#                  its signature is verified in CI with cosign (keyless@distroless.iam.gserviceaccount.com).
+#   NODE_VERSION   the Node.js release BOTH bases must contain. Distroless has no version-pinned tag, so
+#                  the runtime Node.js version is whatever the digest holds; the build fails closed (in a
+#                  build stage and in the runtime stage) when either base carries another release.
+ARG NODE_VERSION=v22.24.0
+ARG NODE_IMAGE=node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+ARG RUNTIME_IMAGE=gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a195968208e02e7af9713e0941b395b71a0cc861f218991076a73a28533
 ARG PNPM_VERSION=9.12.0
 
 # ---------------------------------------------------------------------------------------------
-# OS base shared by every stage. bookworm-slim ships no libssl: node links OpenSSL statically,
-# but the Prisma query engine loads the system libssl3 (and needs CA certificates for
+# OS base shared by every BUILD stage (the runtime stage is distroless, below). bookworm-slim
+# ships no libssl: node links OpenSSL statically, but the Prisma query engine loads the system libssl3 (and needs CA certificates for
 # sslmode=verify-full to a managed/remote PostgreSQL). Without it Prisma falls back to the
 # openssl-1.1.x engine, which cannot load on bookworm (observed in the WS-F build log,
 # 2026-12-04). Debian package versions follow the pinned base snapshot plus bookworm security
 # updates at build time; the image SBOM records the exact versions.
 FROM ${NODE_IMAGE} AS os-base
+ARG NODE_VERSION
+# Node.js parity gate (build side): the build stages must run the same release as the runtime.
+RUN test "$(node --version)" = "${NODE_VERSION}" \
+ || { echo "NODE_VERSION_MISMATCH build=$(node --version) expected=${NODE_VERSION}" >&2; exit 1; }
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
@@ -88,30 +105,44 @@ RUN node scripts/deploy/prune-runtime.cjs /prod
 RUN set -e; cd /prod;     test -f apps/api/dist/main.js; test -f apps/api/dist/authn/main.js; test -f apps/api/dist/finance/main.js;     if ls node_modules/.pnpm | grep -qE '^(@swc|@swc-node|typescript@|prisma@|vitest@|tsx@|@vitest|supertest@)'; then       echo "DEV_DEPENDENCY_IN_RUNTIME_TREE" >&2; ls node_modules/.pnpm | grep -E '^(@swc|typescript@|prisma@|vitest@|tsx@|@vitest|supertest@)' >&2; exit 1; fi;     find node_modules/.pnpm -path '*/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node' | grep -q .       || { echo "PRISMA_ENGINE_MISSING_IN_RUNTIME_TREE" >&2; exit 1; };     if find . -name '*.map' -path './apps/*' | grep -q .; then echo "SOURCE_MAP_IN_DIST" >&2; exit 1; fi
 
 # ---------------------------------------------------------------------------------------------
-FROM os-base AS runtime
+# Runtime: distroless (IMG-DL-001). Only the assembled production tree (/prod) is copied in; nothing
+# from the build stages' OS is shipped. The base holds glibc, libssl3t64 (system OpenSSL 3 for the
+# Prisma query engine), ca-certificates, tzdata, netbase, libstdc++ and Node.js under /nodejs.
+FROM ${RUNTIME_IMAGE} AS runtime
 ARG GIT_SHA=unknown
+ARG NODE_VERSION
+ARG RUNTIME_IMAGE
 LABEL org.opencontainers.image.title="telvyn-control-plane" \
       org.opencontainers.image.source="https://github.com/digisutrasolution/portal.telvyn" \
       org.opencontainers.image.revision="${GIT_SHA}" \
       org.opencontainers.image.vendor="Telvyn" \
-      org.opencontainers.image.description="Telvyn DID Portal control plane (api / authn / finance, ADR-0025)"
-ENV NODE_ENV=production
-# Shipped OS packages get the current bookworm security updates (the pinned base snapshot lags
-# them; Trivy 2026-12-04 found fixable HIGH/CRITICAL in libpam, libzstd, zlib1g). Build stages are
-# not upgraded, so they stay cached. Package managers are not needed at run time: remove them
-# (smaller attack surface; nothing in the runtime path invokes npm, npx, corepack or yarn).
-RUN apt-get update  && apt-get -y upgrade --no-install-recommends  && rm -rf /var/lib/apt/lists/*  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
-           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-           /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
+      org.opencontainers.image.description="Telvyn DID Portal control plane (api / authn / finance, ADR-0025)" \
+      org.opencontainers.image.base.name="${RUNTIME_IMAGE}"
+# Distroless puts node at /nodejs/bin/node and sets ENTRYPOINT to it. Put /nodejs/bin on PATH and clear
+# the ENTRYPOINT so the runtime contract is unchanged: CMD, compose `command: ["node", ...]` and the
+# exec-form HEALTHCHECKs below run exactly as on the Debian slim image. OS security updates arrive ONLY
+# by bumping RUNTIME_IMAGE's digest (no package manager; IMAGE_REVIEW.md "Refresh cadence").
+ENV NODE_ENV=production \
+    PATH=/nodejs/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENTRYPOINT []
+# Build steps of this stage run as root so /app is root-owned; the process user is set at the end.
+USER 0:0
+# Node.js parity gate (runtime side; exec form, there is no shell): fails the build when the distroless
+# digest carries another Node.js release than NODE_VERSION, i.e. than the build stages.
+RUN ["node", "-e", "const e=process.env.NODE_VERSION;if(process.version!==e){console.error('NODE_VERSION_MISMATCH runtime='+process.version+' expected='+e);process.exit(1)}console.log('NODE_VERSION_OK '+process.version+' '+process.execPath)"]
 WORKDIR /app
 # Root-owned and not writable by the runtime user; the processes write nothing to the image
 # filesystem, so run with a read-only root filesystem and a tmpfs /tmp.
 COPY --from=build /prod /app
-# Numeric UID:GID of the image's unprivileged `node` user (orchestrators can verify non-root).
+# Numeric UID:GID 1000:1000, unchanged from the Debian images (contract continuity: compose `user:`,
+# file-mounted secrets readable by 1000, orchestrator policies, verify-image / smoke gates). Distroless's
+# own `nonroot` user is 65532; 1000 has no /etc/passwd entry here, which nothing in the runtime path
+# needs (no os.userInfo(), no child processes, HOME unused). Decision record: IMAGE_REVIEW.md.
 USER 1000:1000
 WORKDIR /app/apps/api
-# PID 1 is node; Nest shutdown hooks (enableShutdownHooks) handle SIGTERM and close the HTTP
-# server and the Prisma pool. Run with an init (`--init` / platform equivalent) to reap zombies.
+# PID 1 is node (or the platform init); Nest shutdown hooks (enableShutdownHooks) handle SIGTERM, close
+# the HTTP server (in-flight requests finish) and the Prisma pool. Run with an init (`--init` / platform
+# equivalent) to reap zombies; the smoke test gates SIGTERM handling with and without one.
 STOPSIGNAL SIGTERM
 
 # ---------------------------------------------------------------------------------------------
