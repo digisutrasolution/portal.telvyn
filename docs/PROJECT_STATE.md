@@ -1530,6 +1530,15 @@ Owner-authorized (Step 11). Branch `fix/wave2-fraud-fbc-05-08` (worktree `portal
   between slot acquisition and admission also leaves that slot taken (fail-safe); the estimate stays optional on this route (OD-C17
   direction applies to the future prepaid admission gate, not yet built).
 
+## IMG-BASE-001 — PR #60 (Debian 13 slim) reverted (2026-12-14)
+
+- **Merged, then reverted:** PR #60 merged as `d8f2a21` against the owner's hold instruction, and the owner decided
+  to revert it.
+- **Current base:** `main` is back on the Debian 12 `bookworm-slim` base.
+- **Open decisions:** the base image stays an owner decision (distroless evaluation in draft PR #65). EXC-OS-001..006
+  are undecided, and no vulnerability exception is approved.
+- **Details:** `docs/deploy/IMAGE_REVIEW.md` § "IMG-BASE-001 — merged, then reverted".
+
 ## WEB-NEXT16-001 — Next.js 16 upgrade (WS-D, 2026-12-14; Proposed, not merged, not deployed)
 
 Branch `feat/ws-d-next16-upgrade` (worktree `portal.telvyn-ws-d-next16`, base `main` `5869730`, 54 migrations; no
