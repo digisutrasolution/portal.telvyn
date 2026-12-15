@@ -7,8 +7,9 @@
   config vs runtime), ADR-0011 (engine runtime integration boundary), ADR-0013 (Kamailio htable
   apply), ADR-0020 (liveness), ADR-0021 (fraud-event foundation), ADR-0022 (hybrid billing),
   ADR-0025 (process isolation), ADR-0030 (RLS, Proposed), ADR-0031 (hosting, Proposed),
-  ADR-0033 (call identity, CDR, tariffs, rating — Proposed, companion), ADR-0034 (WS-A
-  reservations/checkpoints — not yet written).
+  ADR-0033 (call identity, CDR, tariffs, rating — Proposed, companion), ADR-0035 (WS-A
+  reservations/checkpoints — not yet written; reserved number, cited here as ADR-0034 before
+  2026-12-15, see `NUMBERING.md`).
 - **Owner decision in force:** **D2 (APPROVED)** — SIP-trunk delivery through a **Telvyn-operated
   edge**; signalling and media on **directly reachable public-IP hosts**, never behind Cloudflare
   or any HTTP proxy; **no business logic or static dialplans in media servers**.
@@ -35,7 +36,7 @@ What already exists on `main` (`f32a378`) and is reused, not rebuilt (SOURCE-INS
 | Credential vault (AES-256-GCM, reveal only at adapter boundary) | ADR-0009 | built |
 | Trunk / DID / routing profile / LCR declarative config | Phases 12F–12J | built, never executed |
 | Fraud decision + enforcing `CallAuthorizationService` (`POST /v1/fraud/authorize`, `/complete`, `/abandon`, idempotent on `callKey`) + sweeper | 12R-4…12R-9 | built, **not wired to any call** |
-| Billing `UsageReservation` gate composed after fraud ALLOW | ADR-0022 (Proposed sections) | **not built**; WS-A ADR-0034 |
+| Billing `UsageReservation` gate composed after fraud ALLOW | ADR-0022 (Proposed sections) | **not built**; WS-A ADR-0035 (reserved) |
 
 Gaps found while drafting (SOURCE-INSPECTED; filed as findings, not fixed here — shared files):
 
@@ -125,7 +126,7 @@ the first DENY:
    GLOBAL→TENANT, geo/destination, spend per-call/period, velocity, concurrency), idempotent on
    `callKey = "cs:" + callSessionId`.
 4. **Billing gate** — ADR-0022 `UsageReservation` under the `BillingAccount` row lock, composed after
-   fraud ALLOW, compensating the fraud hold on failure. **Owner/WS-A gated (ADR-0034); until it is
+   fraud ALLOW, compensating the fraud hold on failure. **Owner/WS-A gated (ADR-0035, reserved); until it is
    accepted and built, admission of any chargeable call is DENY (`BILLING_GATE_UNAVAILABLE`).**
 5. **Duration cap** — `maxDurationSeconds` returned to the edge so that the cost of the call can
    never exceed the held amounts (derivation contract in ADR-0033 §5; the sizing *policy* is OD-C05).
@@ -263,7 +264,7 @@ RECEIVED ──admit req──► ADMITTING ──DENY / timeout / error──�
   (`/sec-threat-model`, WS-E), pen-test, and a staged activation plan with a disposable environment
   before any public exposure.
 - **Prerequisites before any traffic (none met today):** owner acceptance of this ADR and ADR-0033;
-  carrier and market selection; hosting (ADR-0031); billing gate (ADR-0034) or an explicit owner
+  carrier and market selection; hosting (ADR-0031); billing gate (ADR-0035, reserved) or an explicit owner
   decision to admit only non-chargeable traffic in a test; regulatory surface per market
   (TELECOM.md UNKNOWN #3: STIR/SHAKEN, emergency services, porting/LOA, KYC, robocall mitigation);
   threat model + pen-test; RUNBOOK edge sections; fixed fraud default thresholds (open since 12R).
