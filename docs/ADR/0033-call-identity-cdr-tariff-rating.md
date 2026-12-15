@@ -14,6 +14,9 @@
   `docs/contracts/proposals/usage-rating.v1.proposal.yaml`,
   `docs/contracts/proposals/telecom-events.v1.asyncapi.yaml`,
   owner decisions in `docs/telecom/WS-BC-OWNER-DECISIONS.md` (OD-C…).
+- **Step 13 proposed amendment (2026-12-15, not accepted):** section "Step 13 proposed directions"
+  below; designs `docs/telecom/CUSTOMER-SELL-TARIFF-FOUNDATION.md` and
+  `docs/telecom/RESERVATION-RENEWAL-DESIGN.md`.
 
 ## Context
 
@@ -206,6 +209,125 @@ off-ledger per D2):
   charge, settlement exception.
 - Reconciliation (detective): admissions ↔ sessions ↔ CDRs ↔ ratings ↔ settlements ↔ fraud and
   billing holds; every mismatch class is a named exception, never silently corrected.
+
+## Step 13 proposed directions (Proposed amendment — NOT accepted)
+
+- **Status:** Proposed amendment, 2026-12-15 (Step 13, Priority 3). This ADR stays **Proposed**.
+  Nothing below accepts an OD row, chooses a monetary value, or authorizes a migration, code or contract
+  merge. The only accepted item it relies on is the owner-approved OD-C17 **design direction**, quoted
+  verbatim below.
+- **Design documents (Proposed):** `docs/telecom/CUSTOMER-SELL-TARIFF-FOUNDATION.md` (tariff model,
+  the seven separate money quantities, OWNER-UNDECIDED parameter list) and
+  `docs/telecom/RESERVATION-RENEWAL-DESIGN.md` (root cause of the non-extendable fraud hold, renewal
+  protocol, synthetic load harness and pass criteria).
+- **Option text** below is quoted from `docs/telecom/WS-BC-OWNER-DECISIONS.md` §C. That file gives
+  candidates as quoted text, not option letters; no option id is introduced here.
+
+### OD-C01 — rating source
+
+- **Row (verbatim):** "Primary rating source (TELECOM UNKNOWN #4 / DB-005)"; candidates "edge-produced
+  leg records (carrier CDRs for reconciliation) / carrier CDRs / both with a precedence rule".
+- **Owner's stated direction:** trusted edge-generated call records as the rating source.
+- **Matching option:** "edge-produced leg records (carrier CDRs for reconciliation)" — the same as §3
+  above. Clean match; no option text change.
+- **Precondition to record with any acceptance:** "trusted" means *authenticated and threat-modelled*,
+  not *already trusted*: no edge record becomes a money input until the edge node principal (F-BC-04,
+  `docs/telecom/EDGE_SERVICE_PRINCIPAL_PROPOSAL.md`), OD-B09 / OD-B11 / OD-B12 and P-6 (edge threat
+  model and pen-test) are closed. Carrier CDRs remain reconciliation evidence only (ADR-0028 pattern).
+
+### OD-C17 — mandatory server-computed estimate
+
+- **Row (verbatim):** "Is `estimatedCost` mandatory on enforcing authorization?"; candidates "required
+  (as proposed; a missing value holds 0 today and disables spend caps for that call) / optional with a
+  policy-defined default (a monetary policy — owner)".
+- **Accepted design direction (owner-approved earlier; preserved verbatim):** "A valid and sufficiently
+  fresh cost estimate must be available before a billable prepaid call is admitted. Missing, invalid,
+  stale or unsupported estimates must not silently become zero-cost calls. Fail closed for billable
+  prepaid admission when required rating information is unavailable."
+- **Owner's stated direction:** mandatory, **server-computed** estimate; a missing, invalid or stale
+  customer sell tariff **DENIES** billable prepaid admission; caller-supplied monetary estimates are
+  never trusted; missing pricing is never converted to zero.
+- **Matching option:** "required". Partial match: the option answers *whether* an estimate is required,
+  not *who computes it*. On the admission and renewal paths the estimate is computed by the control
+  plane from the assigned, published customer sell tariff and `RatingPolicy`
+  (`CUSTOMER-SELL-TARIFF-FOUNDATION.md` §6); the edge request carries no amount.
+- **Text corrections (this amendment):**
+  1. The candidate wording "disables spend caps for that call" is imprecise for the code on `main`.
+     As built, a missing estimate is held as 0 (`apps/api/src/fraud/authorization/call-authorization.service.ts:145`)
+     and evaluated as 0 (`apps/api/src/fraud/authorization/fraud-decision.ts:189`): the **per-call**
+     cap can never trigger for that call (`:190-194`), and the **period** caps count the call as 0, so
+     they still deny only when the already-reserved total exceeds the cap (`:201-207`; post-commit check
+     `call-authorization.service.ts:169-177`). An omitted estimate and an explicit 0 also fingerprint
+     identically (`:101`). The corrected wording is recorded in `WS-BC-OWNER-DECISIONS.md`.
+  2. `WS-BC-OWNER-DECISIONS.md` said "none decided" for C17 although the design direction above is
+     owner-approved; it now records the direction (the row itself stays open).
+  3. `docs/contracts/proposals/fraud-call-authorization.v1.proposal.yaml` Part B `estimatedCost`
+     ("How the caller sizes the estimate is a reservation-sizing policy (OD-C05)") assumes the caller
+     computes the estimate. That file is outside this change's lease; the intended replacement text is
+     carried in the Step 13 report for its owner.
+- **Scope note:** the existing tenant route `/v1/fraud/authorize` keeps its optional estimate until a
+  separately authorized fraud-plane change (OD-C15 / OD-C16); it is not an admission path for billable
+  calls.
+
+### OD-C05 — renewable reservation, subject to demonstrated safe enforcement
+
+- **Row (verbatim):** "Reservation sizing"; candidates "fixed duration window × rate / bounded by
+  available headroom (cap derived from balance) / per-destination floor / combination; with or without
+  re-authorization (OD-B06)". Linked: OD-B06 "Mid-call re-authorization (EP4)", candidates "off (single
+  hold sized for the whole call, cap = hold) / on (periodic extension)", "needs OD-C05 first".
+- **Owner's stated direction:** a renewable reservation model, **subject to demonstrated safe
+  enforcement**. **The 60-second window is NOT accepted.**
+- **Matching options:** "fixed duration window × rate" + "with … re-authorization (OD-B06)" + OD-B06
+  "on (periodic extension)". "Rate" means the customer **sell** rate. "Fixed" means one window length
+  per segment, held as a configurable value (OD-C06 / ADR-0022 decision 3), not one value for all time.
+- **Confirmed limitation:** the built fraud hold cannot be extended (seven structural causes R1–R7,
+  `RESERVATION-RENEWAL-DESIGN.md` §2, e.g. the fixed 6 h TTL at `call-authorization.service.ts:67-68`
+  and the estimate-bound replay fingerprint at `:96-104`). Renewal needs the parent-plus-segment model
+  in that document for **both** the fraud `SpendReservation` and the financial `UsageReservation`,
+  which remain separate records.
+- **"Demonstrated safe enforcement"** is defined as the §8 harness pass criteria of
+  `RESERVATION-RENEWAL-DESIGN.md` (zero I1–I8 invariant violations; lead time covering measured p99.9
+  renewal latency and teardown latency; hot-account throughput; kill-switch and drain bounds). No
+  window value is proposed; candidates to evaluate are owner-supplied.
+- **ADR-0032 text affected on acceptance:** fail-closed matrix "Control plane unreachable mid-call"
+  (`0032:143`), §8 "admitted calls run to their cap" (`0032:239`) and EP4 (`0032:156`).
+
+### OD-C06 — reservation TTL
+
+- **Row (verbatim):** "Reservation TTL"; "value(s) per account type; relation to `maxDurationSeconds`
+  (ADR-0022 decision 3 requires configurability)". The row lists **no** further candidates.
+- **Framings from the launch decision package** (`RATING-DECISION-PACKAGE-2026-12-14.md` §4.1, a
+  checkpoint document, not a repository option list): "fixed per account type; derived from the granted
+  `maxDurationSeconds` plus a margin; configurable per account".
+- **Recommendation (not accepted):** derive each hold's expiry from the **granted cumulative cap**:
+  `answeredAt + current funded cap + margin`, recomputed on every renewal, for both the usage hold and
+  the fraud hold; the 6 h constant (`call-authorization.service.ts:67-68`) is replaced on the renewal
+  path. The margin value, and any per-account-type variation, are OWNER-UNDECIDED. Reason: with renewal,
+  a fixed TTL is either shorter than a funded call (holds expire under live calls) or far longer than a
+  window (leaked holds lock headroom); a cap-derived TTL is neither, and it satisfies ADR-0022
+  decision 3 ("no universal hard-coded six-hour TTL").
+
+### Owner acceptance questions (exact; answer A = accept, O = other quoted option, D = defer)
+
+| Q | Question |
+|---|---|
+| Q1 | OD-C01: accept "edge-produced leg records (carrier CDRs for reconciliation)" as the primary rating source, with the precondition that no edge record becomes a money input until F-BC-04, OD-B09, OD-B11, OD-B12 and P-6 are closed? |
+| Q2 | OD-C17: accept "required", clarified as: computed server-side from the assigned, published customer sell tariff and `RatingPolicy`; never taken from a caller or the edge; a missing, invalid, stale or unsupported sell tariff DENIES billable prepaid admission and renewal; never converted to zero? |
+| Q3 | OD-C05 + OD-B06: accept "fixed duration window × rate" (customer sell rate, configurable window) "with … re-authorization", OD-B06 "on (periodic extension)", as a design direction only, with no window value accepted until the `RESERVATION-RENEWAL-DESIGN.md` §8 pass criteria are met with EXECUTED evidence? |
+| Q4 | When funds or headroom cover less than one full window at renewal: end the call at the current cap, or grant a partial final segment? |
+| Q5 | Control-plane outage during prepaid calls: accept fail-closed (every live call ends at its current funded cap, i.e. within about one window)? For postpaid, is any grace allowed, and if so under which explicit credit-exposure limit? |
+| Q6 | OD-B08 ("block new calls only / also tear down live calls"): which option? Renewal follows it — under "block new calls only" the kill switch does not deny renewals. |
+| Q7 | For a release that is not mixed-version safe (`RUNBOOK_DEPLOY_ROLLBACK.md` §5A/§7A): accept that live calls end at their current cap during the drain, or require a separate design for renewals that survive the drain? |
+| Q8 | OD-C06: accept the rule "expiry = answer time + current funded cap + owner-set margin, recomputed on each renewal, for both usage and fraud holds", leaving the margin value open? |
+| Q9 | Must the fraud and usage segment amounts always be equal (same server estimate), or may they differ? |
+| Q10 | Which candidate window values and lead times should the harness evaluate, and what thresholds apply to the §8.5 safety margin, false-teardown rate, kill-switch propagation and drain duration? |
+| Q11 | Values for maximum call duration and per-account exposure limits (ADR-0022 decision 3), required before any window is accepted? |
+| Q12 | Authorize a separate fraud-plane slice for F-S13-RR-01 (spend gauge released into the wrong UTC window) and the expiry re-check needed before any renewal implementation? |
+| Q13 | Accept `CUSTOMER-SELL-TARIFF-FOUNDATION.md` (seven separate quantities; platform-authored, versioned, effective-dated tariffs; session pinning) as design direction, with every parameter in its §9 left undecided? |
+| Q14 | Billing account without a tariff assignment: deny billable calls (no default tariff), or assign a default tariff (whose values are then an owner decision)? |
+
+Dependency order: Q1 → Q2, Q13, Q14 → OD-C02/C03/C04/C07/C10 values → Q3, Q8, Q9 → Q4–Q7, Q11 → Q10
+→ harness run → window decision. Q12 is independent and can be answered first.
 
 ## Consequences
 
