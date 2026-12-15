@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { ConflictException, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma, type SpendReservation } from "@prisma/client";
-import { ReserveFailedError, SpendReservationService, secondsUntilEndOfUtcDay, secondsUntilEndOfUtcMonth } from "./spend-reservation.service";
+import { ReserveFailedError, SpendReservationService, secondsUntilEndOfUtcDay, secondsUntilEndOfUtcMonth, spendGaugeKey, utcWindowId } from "./spend-reservation.service";
 import type { PrismaService } from "@/infra/prisma.service";
 import type { RedisService } from "@/infra/redis.service";
 import type { TenantContext } from "@/authz/tenant-context";
@@ -59,8 +59,8 @@ describe("SpendReservationService.readReserved", () => {
   it("returns reserved micros per period for ONE currency's gauges, defaulting missing keys to 0", async () => {
     const mget = vi.fn().mockResolvedValue(["5000", null]);
     const svc = makeService({ mget });
-    expect(await svc.readReserved("t1", "EUR")).toEqual({ DAILY: 5000, MONTHLY: 0 });
-    expect(mget).toHaveBeenCalledWith("fraud:spend:t1:EUR:DAILY", "fraud:spend:t1:EUR:MONTHLY");
+    expect(await svc.readReserved("t1", "EUR", new Date("2026-12-15T10:00:00.000Z"))).toEqual({ DAILY: 5000, MONTHLY: 0 });
+    expect(mget).toHaveBeenCalledWith("fraud:spend:t1:EUR:DAILY:20261215", "fraud:spend:t1:EUR:MONTHLY:202612");
   });
   it("fails closed (ServiceUnavailable) when Redis is unreachable", async () => {
     const svc = makeService({ mget: vi.fn().mockRejectedValue(new Error("down")) });
@@ -82,7 +82,9 @@ describe("SpendReservationService.reserve", () => {
     expect(v.reservation.amountMicros).toBe(5000);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ currency: "EUR", requestFingerprint: "a".repeat(64) }) }));
     expect(evalFn).toHaveBeenCalledOnce();
-    expect(evalFn.mock.calls[0].slice(1, 4)).toEqual([2, "fraud:spend:t1:EUR:DAILY", "fraud:spend:t1:EUR:MONTHLY"]);
+    const createdAt = (create.mock.calls[0][0] as { data: { createdAt: Date } }).data.createdAt;
+    expect(createdAt).toBeInstanceOf(Date); // the counted-at instant is recorded on the hold (F-S13-RR-01)
+    expect(evalFn.mock.calls[0].slice(1, 4)).toEqual([2, spendGaugeKey("t1", "EUR", "DAILY", createdAt), spendGaugeKey("t1", "EUR", "MONTHLY", createdAt)]);
     expect(evalFn.mock.invocationCallOrder[0]).toBeLessThan(create.mock.invocationCallOrder[0]);
   });
 
@@ -188,7 +190,8 @@ describe("SpendReservationService.settle / release — single guarded transition
       }),
     );
     expect(evalFn).toHaveBeenCalledTimes(2);
-    expect(evalFn.mock.calls.map((c) => c[2])).toEqual(["fraud:spend:t1:USD:DAILY", "fraud:spend:t1:USD:MONTHLY"]);
+    // Lowered in the windows of the hold's recorded createdAt (2026-11-23), not today's (F-S13-RR-01).
+    expect(evalFn.mock.calls.map((c) => c[2])).toEqual(["fraud:spend:t1:USD:DAILY:20261123", "fraud:spend:t1:USD:MONTHLY:202611"]);
   });
 
   it("releasing an UN-ADMITTED hold transitions it and lowers spend, but returns no slot", async () => {
@@ -307,6 +310,23 @@ describe("SpendReservationService.expireDue", () => {
     const svc = makeService({ findMany: vi.fn().mockResolvedValue([row()]), updateMany, evalFn });
     expect(await svc.expireDue(new Date())).toEqual([]);
     expect(evalFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("window ids and gauge keys (UTC, F-S13-RR-01)", () => {
+  it("stamps DAILY with yyyymmdd and MONTHLY with yyyymm of the UTC instant", () => {
+    expect(utcWindowId("DAILY", new Date("2026-12-15T23:59:59.999Z"))).toBe("20261215");
+    expect(utcWindowId("DAILY", new Date("2026-12-16T00:00:00.000Z"))).toBe("20261216");
+    expect(utcWindowId("MONTHLY", new Date("2026-12-31T23:59:59.999Z"))).toBe("202612");
+    expect(utcWindowId("MONTHLY", new Date("2027-01-01T00:00:00.000Z"))).toBe("202701");
+  });
+  it("uses UTC, not the host's local time zone", () => {
+    // 2026-12-16T02:00+05:30 is still 2026-12-15 in UTC.
+    expect(utcWindowId("DAILY", new Date("2026-12-16T02:00:00.000+05:30"))).toBe("20261215");
+  });
+  it("builds the per-tenant, per-currency, per-window key", () => {
+    expect(spendGaugeKey("t1", "EUR", "DAILY", new Date("2026-02-03T04:05:06.000Z"))).toBe("fraud:spend:t1:EUR:DAILY:20260203");
+    expect(spendGaugeKey("t1", "EUR", "MONTHLY", new Date("2026-02-03T04:05:06.000Z"))).toBe("fraud:spend:t1:EUR:MONTHLY:202602");
   });
 });
 

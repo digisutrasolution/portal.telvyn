@@ -114,4 +114,20 @@ describe("MembersView", () => {
     await screen.findByText("Ada Lovelace");
     expect(screen.queryByRole("button", { name: /Manage roles/ })).toBeNull();
   });
+
+  // STEP13-WEB-NAV-A11Y-AUDIT F-02: the role picker needs GET /v1/roles (role.read).
+  it("hides Manage roles with member.manage but without role.read", async () => {
+    vi.mocked(listMembers).mockResolvedValue([member({ user: { id: crypto.randomUUID(), email: "ada@example.com", fullName: "Ada Lovelace", status: "ACTIVE" }, roles: [] })]);
+    renderView(async () => ({ userId: "u", tenantId: "t", tenantName: "Test tenant", tenantType: "RESELLER", roles: [], permissions: ["member.read", "member.manage"] }));
+    await screen.findByText("Ada Lovelace");
+    expect(screen.queryByRole("button", { name: /Manage roles/ })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Actions" })).toBeNull();
+  });
+
+  it("puts the members table in the shared focusable scroll region (F-04)", async () => {
+    vi.mocked(listMembers).mockResolvedValue([member({ user: { id: crypto.randomUUID(), email: "ada@example.com", fullName: "Ada Lovelace", status: "ACTIVE" }, roles: [] })]);
+    renderView();
+    await screen.findByText("Ada Lovelace");
+    expect(screen.getByRole("region", { name: "Members table" })).toHaveAttribute("tabindex", "0");
+  });
 });
