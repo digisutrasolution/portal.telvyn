@@ -20,19 +20,27 @@ target and overrides the command, so it is unchanged).
 
 ### Hardening (SOURCE-INSPECTED in the Dockerfiles)
 
-- **Pinned base:** `node:22.23.5-bookworm-slim@sha256:be979e55…d6eb` (multi-arch index digest, resolved
-  2026-12-04). Bump version and digest together; rebuild at least monthly for Debian security updates.
+- **Pinned bases (IMG-DL-001, branch `feat/ws-f-distroless-runtime`, NOT accepted for production):**
+  runtime `gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a19…8533` (no shell, no package
+  manager; cosign signature verified in CI); build stages `node:22.24.0-bookworm-slim@sha256:bb1bfa8e…7070`;
+  `NODE_VERSION=v22.24.0` enforced in both. Bump the three ARGs together in both Dockerfiles; refresh
+  cadence, provenance and rollback to the Debian 12 runtime (`node:22.23.5-bookworm-slim@sha256:be979e55…d6eb`,
+  main before this change): `IMAGE_REVIEW.md` §IMG-DL-001. Operations without a shell:
+  `OPERATIONS_WITHOUT_SHELL.md`.
 - **Multi-stage:** dependency install and `prisma generate` happen in build stages; the pnpm store is a
   BuildKit cache mount, never an image layer.
-- **Non-root:** `USER 1000:1000` (numeric UID/GID of the image's `node` user); application files are root-owned and not writable by the
+- **Non-root:** `USER 1000:1000` (numeric UID/GID; kept on distroless for contract continuity, where it has
+  no passwd entry — distroless's own `nonroot` is 65532); application files are root-owned and not writable by the
   runtime user. Run with a read-only root filesystem, `tmpfs /tmp`, `cap_drop: ALL`,
   `no-new-privileges` (as in `docker-compose.isolation.yml`).
 - **No secrets baked in:** `.dockerignore` (API) and `apps/web/Dockerfile.dockerignore` (web) exclude
   `.env*`, `.secrets/`, `.git/`; no `ARG`/`ENV` carries a credential. API secrets arrive as
   `<NAME>_FILE=/run/secrets/…` and each process refuses another process's secret
   (`src/config/service-secrets.ts`).
-- **Package managers removed** from runtime stages (npm, npx, corepack, yarn).
-- **OpenSSL + CA certificates** installed in the API base: `bookworm-slim` has no libssl, and the Prisma
+- **No package manager, no shell** in the runtime (distroless: no apt, dpkg, npm, npx, corepack, yarn, sh).
+- **OpenSSL + CA certificates:** the distroless runtime ships `libssl3t64` and `ca-certificates`
+  (`SSL_CERT_FILE` set); the Debian 12 **build** base still installs `openssl` + `ca-certificates` so
+  `prisma generate` selects the `debian-openssl-3.0.x` engine. History: `bookworm-slim` has no libssl, and the Prisma
   query engine needs libssl3 (without it Prisma falls back to the `openssl-1.1.x` engine, which cannot
   load on bookworm — OBSERVED in the WS-F build log, 2026-12-04; this affected the pre-WS-F Dockerfile
   too). CA certificates are needed for `sslmode=verify-full` to a remote PostgreSQL.

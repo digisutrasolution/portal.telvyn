@@ -129,10 +129,19 @@ jobs:
               --certificate-identity keyless@distroless.iam.gserviceaccount.com \
               > "$EVIDENCE/base-cosign-attestation.json" 2> "$EVIDENCE/base-cosign-attestation.log"; then
             echo "spdx_sbom_attestation=VERIFIED" | tee -a "$out"
+            # The predicate is the SPDX document as a JSON string; it covers every architecture of the
+            # index, so keep the linux/amd64 (and arch-independent) packages the CI image is built from.
+            spdx_tmp="$(mktemp)"
             if head -n 1 "$EVIDENCE/base-cosign-attestation.json" | jq -r '.payload' | base64 -d \
-                | jq -r '.predicate.packages[] | "\(.name)\t\(.versionInfo // "")"' | sort -u > "$EVIDENCE/base-spdx-packages.tsv"; then
-              echo "spdx_packages=$(wc -l < "$EVIDENCE/base-spdx-packages.tsv")" | tee -a "$out"
+                | jq -r '.predicate | (if type == "string" then fromjson else . end) | .packages[]
+                    | select(.versionInfo != null)
+                    | [.name, .versionInfo, ((.externalRefs // [])[0].referenceLocator // "")] as $p
+                    | select($p[2] | test("arch=(amd64|all)|linux-x64"))
+                    | $p | @tsv' | sort -u > "$spdx_tmp" && [ -s "$spdx_tmp" ]; then
+              mv "$spdx_tmp" "$EVIDENCE/base-spdx-packages.tsv"
+              echo "spdx_packages_amd64=$(wc -l < "$EVIDENCE/base-spdx-packages.tsv")" | tee -a "$out"
             else
+              rm -f "$spdx_tmp"
               echo "spdx_packages=UNPARSED (info)" | tee -a "$out"
             fi
           else
