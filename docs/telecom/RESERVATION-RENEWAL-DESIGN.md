@@ -12,7 +12,7 @@
   OD-B06, OD-B08.
 - **Companion:** `CUSTOMER-SELL-TARIFF-FOUNDATION.md` (where the amounts come from).
 - **No ADR number is allocated** (ADR numbering 0035–0037 is under review). The billing-gate ADR that
-  ADR-0032/0033 call "ADR-0034 (WS-A)" is referred to here as **the billing-gate ADR**.
+  ADR-0032/0033 formerly called "ADR-0034 (WS-A)" (now reserved as **ADR-0035**, see `docs/ADR/NUMBERING.md`, PR #70) is referred to here as **the billing-gate ADR**.
 
 ## 1. Two different holds — never conflated
 

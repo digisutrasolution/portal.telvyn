@@ -25,7 +25,7 @@ policy** (OD-C02…C09, C12, C17). Where WS-B/WS-C recommend a non-monetary engi
 | P-1 | Launch market(s) → regulatory surface (STIR/SHAKEN, emergency services, porting/LOA, KYC, robocall mitigation) | owner + compliance |
 | P-2 | Carrier(s) for termination/origination and DID supply | owner |
 | P-3 | Hosting provider / sites (ADR-0031) — must allow direct public IPs and L3/L4-only protection | WS-F |
-| P-4 | Billing gate: UsageReservation design + implementation (ADR-0034) | WS-A |
+| P-4 | Billing gate: UsageReservation design + implementation (ADR-0035, reserved; formerly cited as ADR-0034) | WS-A |
 | P-5 | Toll-fraud default thresholds, high-risk destination source, kill-switch maker-checker + step-up MFA (open since 12R) | owner |
 | P-6 | Edge threat model + pen-test before any public exposure | WS-E |
 

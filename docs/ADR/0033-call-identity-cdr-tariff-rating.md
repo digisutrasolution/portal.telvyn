@@ -7,7 +7,7 @@
 - **Related:** ADR-0032 (SIP edge, companion), ADR-0021 (fraud), ADR-0022 (hybrid billing — D2
   off-ledger reservations, D3 row-lock concurrency, D4 idempotency, F5 late CDR), ADR-0023/0025
   (financial trust boundary, process isolation), ADR-0028 (reconciliation precedent: evidence never
-  touches the ledger), ADR-0030 (RLS, Proposed), ADR-0034 (WS-A reservations/checkpoints — to be
+  touches the ledger), ADR-0030 (RLS, Proposed), ADR-0035 (reserved; WS-A reservations/checkpoints — to be
   written; owns the reservation *implementation*).
 - **Proposal artifacts:** `docs/telecom/CDR_SCHEMA_PROPOSAL.md` (partition-ready schema, **not a
   migration**), `docs/contracts/proposals/edge-control.v1.proposal.yaml`,
@@ -178,7 +178,7 @@ totalChargeMicros    = (answered or ⟦chargeUnanswered⟧ ? connectFeeMicros : 
   search, no inverse float). ADR-0032 EP3 uses it: `maxDurationSeconds` never permits a charge above
   the hold.
 
-### 6. Usage reservation contract (interface only; implementation = WS-A ADR-0034)
+### 6. Usage reservation contract (interface only; implementation = WS-A ADR-0035, reserved)
 
 Operations the call path needs from billing (all idempotent, all under the ADR-0022 D3 row lock,
 off-ledger per D2):
@@ -336,7 +336,7 @@ Dependency order: Q1 → Q2, Q13, Q14 → OD-C02/C03/C04/C07/C10 values → Q3, 
 - Every monetary behaviour is a versioned `RatingPolicy` snapshot referenced by each result, so a
   later owner decision changes values, not contracts or schema.
 - Phase 14 implementation is unblocked *in design* only; build remains gated on OD-C01 (source),
-  DB-005 (volume → partition sizing), ADR-0034 (reservations) and the OD-C policy values.
+  DB-005 (volume → partition sizing), ADR-0035 (reservations, reserved number) and the OD-C policy values.
 - New tables (proposal only): see the schema proposal; new permissions (proposal only):
   `tariff.read|manage|publish`, `cdr.read` (exists) for tenant CDR reads, `cdr.quarantine.manage`
   (PLATFORM).
