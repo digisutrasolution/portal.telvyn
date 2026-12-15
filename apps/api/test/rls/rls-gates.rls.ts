@@ -336,7 +336,7 @@ describe("[7.5-DB worker] per-tenant worker isolation", () => {
   });
 });
 
-describe("[7.5-DB platform] platform authorization", () => {
+describe("[7.5-DB platform] platform authorization (membership level; no permission check)", () => {
   const trunks = () => [A0(TABLES[0]), B0(TABLES[0])];
   const profiles = () => [A0(TABLES[1]), B0(TABLES[1])];
   const readers = [

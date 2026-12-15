@@ -104,7 +104,7 @@ statement (InitPlan), keeping the existing `tenantId` indexes usable.
 
 | Caller | Today | Under this ADR |
 |---|---|---|
-| PLATFORM-tenant reads (`/v1/platform/*`, global kill switch) | `telvyn_app` + PlatformGuard + permission | Through `SECURITY DEFINER` reader functions owned by a NOLOGIN `telvyn_platform_reader` (SELECT-only grants), which re-verify in-database that `app.user_id` is an ACTIVE member of an ACTIVE PLATFORM tenant holding the permission (pattern: `billing.financial_read_authorize`). Only this role gets a `USING (true)` **SELECT** policy; it cannot log in, no LOGIN role is its member, and its functions are the only entry points. (The prototype and the Step 13 `ci-rls` lane implement this role as `telvyn_rls_definer`; one name is chosen at implementation.) |
+| PLATFORM-tenant reads (`/v1/platform/*`, global kill switch) | `telvyn_app` + PlatformGuard + permission | Through `SECURITY DEFINER` reader functions owned by a NOLOGIN `telvyn_platform_reader` (SELECT-only grants), which re-verify in-database that `app.user_id` is an ACTIVE member of an ACTIVE PLATFORM tenant holding the permission (pattern: `billing.financial_read_authorize`). Only this role gets a `USING (true)` **SELECT** policy; it cannot log in, no LOGIN role is its member, and its functions are the only entry points. (The prototype and the Step 13 `ci-rls` lane implement this role as `telvyn_rls_definer`; one name is chosen at implementation. The lane's readers check **membership only** (ACTIVE member of the ACTIVE PLATFORM tenant); they do **not** check the permission. The permission check is required in the A1 implementation slice and is not proven by the lane, §11.9.) |
 | PLATFORM writes to system rows (`tenantId IS NULL`, ADR-0008) | app-layer `authorizeDualNatureWrite` | Policy `WITH CHECK (tenantId = tenant_id())` for tenant writes; NULL-owner rows writable only through definer functions owned by NOLOGIN `telvyn_platform_writer` with the same in-DB PLATFORM check. |
 | Workers / sweeps (fraud maintenance, node-health evaluator, future CDR/billing jobs) | global queries as `telvyn_app` | Iterate per tenant: list tenant ids from `Tenant` (not tenant-owned), then process each inside its own transaction with `app.tenant_id` set. Jobs carry the tenant id minted at enqueue; a worker never runs unscoped. Truly global maintenance uses a named definer function, never a role-wide bypass. |
 | Finance service definer functions (NOLOGIN owners `telvyn_ledger_fn`, `telvyn_fin_gov`, `telvyn_recon_fn`, `telvyn_identity_fn`) | grants + in-function authorization | Each owner gets **per-table** policies matching exactly the access its functions already have (e.g. `FOR SELECT, INSERT` on ledger tables) — not `ALL`, not on unrelated tables. Their authorization logic is unchanged. `telvyn_finance` (LOGIN) itself gets no RLS bypass. |
@@ -129,7 +129,7 @@ statement (InitPlan), keeping the existing `tenantId` indexes usable.
   sub-select on the parent's tenant, or denormalise `tenantId` (decided in the prototype by plan cost).
 - **Append-only / audit tables** keep their existing no-UPDATE/DELETE grants; RLS adds read isolation.
 
-## 7. Verification (prototype gates, all on profile `ws-e` only)
+## 7. Verification (prototype gates on profile `ws-e`; the Step 13 `ci-rls` lane runs the DB-level subset, §11.9)
 
 1. Raw query as `telvyn_app` with no GUC returns **0 rows** on every protected table, and a write is refused.
 2. GUC set then reset in the same session ⇒ 0 rows, **no error** (the `NULLIF` case).
@@ -291,6 +291,7 @@ Reviewed against `main` `81a0ec6` (54 migrations). All evidence SOURCE-INSPECTED
 | C-5 | `scripts/db/ci-privilege-check.sql:54-60` checks memberships only for migrator / app / ledger_fn | A1.7(d): extended to "no LOGIN member of `telvyn_schema_owner` / `telvyn_rls_definer` at rest"; the `ci-rls` lane already asserts it (`scripts/db/rls-verification/ci-rls-checks.sql`). |
 | C-6 | §4 asserted PgBouncer safety without a test | §4 corrected (asserted, not tested); ADR-0037 makes it a gate. |
 | C-7 | §5 finance row omitted `telvyn_recon_fn` / `telvyn_identity_fn` | §1 / §5 corrected. |
+| C-8 | Accepted ADR-0023 names the migrator as the schema owner: `docs/ADR/0023-financial-trust-boundary.md:46` (B8: "`telvyn_migrator` (schema owner)") and `:107` (TB-R8: "the definer owner (`telvyn_ledger_fn`) or the schema owner may write it"). A1.2(1)-(2) moves the `billing` schema and the migrator-owned guards to `telvyn_schema_owner`, which changes who "the schema owner" is in both places | **Open; not resolved by this amendment.** ADR-0023 is Accepted and is not edited here. Implementing A1 requires a superseding or amending ADR for ADR-0023 B8 / TB-R8 (naming `telvyn_schema_owner` as schema owner, and the deploy identity as reaching it only through the window), accepted before the A1 migration family lands. Nothing is implemented, so the verification-only lane is unaffected. |
 
 ### 11.9 Step 13 verification lane (verification only)
 
@@ -309,3 +310,19 @@ and changes no production path.
 - **Gate 7.6 (latency): NOT RUN.**
 - A1.7(b) (Prisma `migrate deploy` with `SET ROLE` inside a migration): **NOT RUN** — the lane
   applies its policy set with `psql` as the migrator login, not through Prisma.
+- **Platform authorization is proven at membership level only.** The lane's readers refuse unless
+  `app.user_id` is an ACTIVE member of the ACTIVE, non-deleted PLATFORM tenant in `app.tenant_id`;
+  they check **no permission**. §5's per-permission in-database check is required in the A1
+  implementation slice, with a negative test (a platform member without the permission is refused),
+  and is not proven by this lane.
+- **Drift check:** `ledger-drift-check.sql` passes unchanged **before** the apply. **After** it, the
+  unchanged script fails by design at its first drift, the TB-R2 allow-list for `telvyn_app` EXECUTE
+  on `telvyn_rls` (the A1.7(d) pin); the lane asserts that failure, then runs a copy with exactly
+  that one allow-list line added, which passes. `ci-privilege-check.sql` passes unchanged before and
+  after.
+- **Target dedication:** every lane script refuses any database but `telvyn_rls_verify` (carrying
+  the `telvyn-e2e/ci-rls` marker, which the mark script sets) and any cluster that holds another
+  database; the administrator-run scripts also refuse unless the cluster's `data_directory` is the
+  dedicated path the workflow sets (`PGDATA`). A manual run on a Launch Control or local cluster
+  (image default data directory, other databases present) is therefore refused before any
+  cluster-wide role or membership is created.

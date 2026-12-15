@@ -1,7 +1,11 @@
 -- Step 13 RLS verification lane (VERIFICATION ONLY). Read-only invariants of the applied
 -- A1-shaped policy set on the EPHEMERAL ci-rls database (ADR-0030 §2.2, §7.4, §11 A1.2-A1.4).
--- Additive to scripts/db/ledger-drift-check.sql and ci-privilege-check.sql, which are run
--- unchanged before and after the RLS apply. RAISEs on any violation; prints
+-- Additive to scripts/db/ledger-drift-check.sql and ci-privilege-check.sql. Both pass unchanged
+-- BEFORE the RLS apply. AFTER it, ci-privilege-check.sql passes unchanged, while the unchanged
+-- drift check fails by design at its first drift, the TB-R2 allow-list for telvyn_app EXECUTE on
+-- telvyn_rls (the A1.7(d) pin an implementation must add); the workflow asserts that failure and
+-- then runs a lane-local copy with that one allow-list line added, which passes. RAISEs on any
+-- violation; prints
 -- CI_RLS_CHECK_OK plus the policy and function checksums.
 --
 --   psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/rls-verification/ci-rls-checks.sql
@@ -15,6 +19,14 @@ BEGIN
   IF current_database() <> 'telvyn_rls_verify'
      OR current_setting('telvyn.e2e_instance', true) IS DISTINCT FROM 'telvyn-e2e/ci-rls' THEN
     RAISE EXCEPTION 'CI_RLS_CHECK: not the marked ci-rls verification database';
+  END IF;
+  -- Cluster dedication (review M-1): see ci-rls-mark-instance.sql.
+  IF current_setting('data_directory') IS DISTINCT FROM '/var/lib/postgresql/telvyn-ci-rls-ephemeral' THEN
+    RAISE EXCEPTION 'CI_RLS_CHECK: not the dedicated ephemeral ci-rls cluster (data_directory)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_database
+              WHERE datname NOT IN ('postgres', 'template0', 'template1', 'telvyn_rls_verify')) THEN
+    RAISE EXCEPTION 'CI_RLS_CHECK: the cluster holds another database (a dedicated ephemeral cluster is required)';
   END IF;
 
   -- A1.2 / A1.3: every protected table is owned by the NOLOGIN owner with ENABLE + FORCE.

@@ -24,6 +24,14 @@ BEGIN
   IF current_setting('server_version_num')::int < 180000 THEN
     RAISE EXCEPTION 'ABORT: PostgreSQL % (< 18); refusing', current_setting('server_version');
   END IF;
+  -- Cluster dedication (review M-1): roles are cluster-wide. See ci-rls-mark-instance.sql.
+  IF current_setting('data_directory') IS DISTINCT FROM '/var/lib/postgresql/telvyn-ci-rls-ephemeral' THEN
+    RAISE EXCEPTION 'ABORT: not the dedicated ephemeral ci-rls cluster (data_directory); refusing';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_database
+              WHERE datname NOT IN ('postgres', 'template0', 'template1', 'telvyn_rls_verify')) THEN
+    RAISE EXCEPTION 'ABORT: the cluster holds another database (a dedicated ephemeral cluster is required); refusing';
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('telvyn_schema_owner', 'telvyn_rls_definer', 'telvyn_fixture')) THEN
     RAISE EXCEPTION 'ABORT: an RLS verification role already exists; a fresh ephemeral cluster is required';
   END IF;

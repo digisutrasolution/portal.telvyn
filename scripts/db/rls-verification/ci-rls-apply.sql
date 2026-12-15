@@ -27,6 +27,13 @@ BEGIN
      OR current_setting('telvyn.e2e_instance', true) IS DISTINCT FROM 'telvyn-e2e/ci-rls' THEN
     RAISE EXCEPTION 'ABORT: not the marked ci-rls verification database; refusing';
   END IF;
+  -- Cluster dedication (review M-1). The migrator login cannot read data_directory; that
+  -- check is enforced by ci-rls-window-pre.sql, without which the SET-only window checked
+  -- below does not exist. The database-set check is readable by any role.
+  IF EXISTS (SELECT 1 FROM pg_database
+              WHERE datname NOT IN ('postgres', 'template0', 'template1', 'telvyn_rls_verify')) THEN
+    RAISE EXCEPTION 'ABORT: the cluster holds another database (a dedicated ephemeral cluster is required); refusing';
+  END IF;
   IF session_user <> 'telvyn_migrator' OR current_user <> 'telvyn_migrator' THEN
     RAISE EXCEPTION 'ABORT: must run as the telvyn_migrator login (no superuser SET ROLE)';
   END IF;
@@ -108,6 +115,8 @@ RESET ROLE;
 SET ROLE telvyn_rls_definer;
 
 -- The request context names an ACTIVE member of an ACTIVE, non-deleted PLATFORM tenant.
+-- MEMBERSHIP-LEVEL ONLY: no permission is checked here. ADR-0030 §5's per-permission check
+-- is required of the real A1 implementation slice and is not proven by this lane (§11.9).
 CREATE FUNCTION telvyn_rls.is_platform_actor() RETURNS boolean
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public
   AS $$

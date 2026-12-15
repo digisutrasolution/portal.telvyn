@@ -141,6 +141,10 @@ Facts (labelled):
   re-verifies in the database that `app.user_id` is an ACTIVE member of the ACTIVE, non-deleted
   PLATFORM tenant named by `app.tenant_id`; the internal check function is not executable by
   `telvyn_app`. A platform context grants **no** direct table read (0 rows).
+- The Step 13 `ci-rls` lane proves this check at **membership level only**: its readers verify no
+  permission. ADR-0030 §5's per-permission in-database check is required in the A1 implementation
+  slice (with a negative test for a platform member without the permission) and is not proven by
+  the lane.
 - Under B-0 the reader check is a hurdle only (a real PLATFORM pair is readable by `telvyn_app`);
   under B-1/B-2 the pair must come from a signed, session-bound token.
 - PLATFORM writes to system rows (`tenantId IS NULL`) use NOLOGIN-owned writer definers (ADR-0030 §5).
@@ -155,8 +159,12 @@ Facts (labelled):
 - The Step 13 `ci-rls` lane checks, after applying the step-1 policy set: authn and finance have no
   access to any protected table or `telvyn_rls` function (as real logins), RLS is enabled on no
   relation outside the protected set, and every `billing` SECURITY DEFINER stays NOLOGIN-owned with a
-  pinned `search_path`; the unchanged `ledger-drift-check.sql` and `ci-privilege-check.sql` must pass
-  both before and after the apply.
+  pinned `search_path`. The unchanged `ci-privilege-check.sql` passes before and after the apply.
+  The unchanged `ledger-drift-check.sql` passes before the apply; after it, it fails by design at
+  its first drift, the TB-R2 allow-list for `telvyn_app` EXECUTE on `telvyn_rls` (the ADR-0030
+  A1.7(d) pin an implementation must add). The lane asserts that failure and then runs a copy with
+  exactly that one allow-list line added, which passes; only that copy proves no other drift (the
+  unchanged script stops at its first error).
 
 ## 4. Consequences
 

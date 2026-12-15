@@ -341,7 +341,7 @@ export function validateGateA(env: Env): GateAResult {
     if (env[k] !== undefined) failA("RETIRED_OVERRIDE", `${k} is retired and no longer authorizes any target; remove it and set TELVYN_E2E_PROFILE.`);
   }
   const name = env.TELVYN_E2E_PROFILE;
-  if (name === undefined || name === "") failA("MISSING_PROFILE", "TELVYN_E2E_PROFILE must be set (local-verify | verify-clean | ws-a | ws-e | ci-ephemeral).");
+  if (name === undefined || name === "") failA("MISSING_PROFILE", "TELVYN_E2E_PROFILE must be set (local-verify | verify-clean | ws-a | ws-e | ci-ephemeral; RLS verification lane: ci-rls).");
   if (RETIRED_PROFILES.includes(name as string)) failA("RETIRED_PROFILE", `profile ${name as string} is retired; its targets are protected.`);
   // Step 13: an RLS verification profile is looked up in its own registry; every other
   // name follows the unchanged E2E_PROFILES path.

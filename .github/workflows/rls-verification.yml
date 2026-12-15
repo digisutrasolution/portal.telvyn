@@ -8,7 +8,8 @@
 # NOT a required check (the ruleset is unchanged) and independent of ci.yml.
 #
 # Identity model (GOV-AUTH-001): every database session is a REAL LOGIN of its role over TCP
-# with a per-run, masked password — telvyn_migrator applies migrations and the policy set
+# with a per-run, masked password (password auth over the port mapping is expected, not
+# probed by a wrong-password test) — telvyn_migrator applies migrations and the policy set
 # (through SET ROLE inside a deployment window that is closed again), telvyn_app /
 # telvyn_authn / telvyn_finance / telvyn_fixture run the gates. The bootstrap administrator
 # only creates roles, grants, markers and the parent rows; it never produces privilege
@@ -53,6 +54,11 @@ jobs:
           POSTGRES_USER: telvyn
           POSTGRES_PASSWORD: telvyn_dev
           POSTGRES_DB: telvyn_rls_verify
+          # Cluster-dedication signal (PR #74 review M-1): every scripts/db/rls-verification
+          # script run by the administrator refuses unless data_directory is exactly this
+          # path. Launch Control / local clusters run the image default
+          # /var/lib/postgresql/18/docker, so a manual run there is refused.
+          PGDATA: /var/lib/postgresql/telvyn-ci-rls-ephemeral
         # Published on 55433 (container port 5432): never a protected port, and distinct
         # from the ci-ephemeral profile's 55432 so the two profiles can never name each other.
         ports:
@@ -110,6 +116,12 @@ jobs:
             END IF;
             IF inet_server_port() <> 5432 THEN
               RAISE EXCEPTION 'target: unexpected server port %', inet_server_port();
+            END IF;
+            IF current_setting('data_directory') <> '/var/lib/postgresql/telvyn-ci-rls-ephemeral' THEN
+              RAISE EXCEPTION 'target: not the dedicated ephemeral cluster (data_directory)';
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_database WHERE datname NOT IN ('postgres', 'template0', 'template1', 'telvyn_rls_verify')) THEN
+              RAISE EXCEPTION 'target: the cluster holds another database';
             END IF;
             IF (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public') <> 0 THEN
               RAISE EXCEPTION 'target: database is not fresh';

@@ -30,6 +30,19 @@ BEGIN
   IF inet_server_port() IS DISTINCT FROM 5432 THEN
     RAISE EXCEPTION 'ci-rls marker: unexpected server port; refusing';
   END IF;
+  -- Cluster dedication (review M-1): the roles and memberships this lane creates are
+  -- CLUSTER-wide, so the database name and marker are not enough. Only the ephemeral
+  -- service of rls-verification.yml runs with this data directory (its PGDATA); the
+  -- Launch Control / local clusters use the image default /var/lib/postgresql/18/docker.
+  -- Reading data_directory needs the bootstrap administrator; any other caller errors
+  -- (fail closed).
+  IF current_setting('data_directory') IS DISTINCT FROM '/var/lib/postgresql/telvyn-ci-rls-ephemeral' THEN
+    RAISE EXCEPTION 'ci-rls marker: not the dedicated ephemeral ci-rls cluster (data_directory); refusing';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_database
+              WHERE datname NOT IN ('postgres', 'template0', 'template1', 'telvyn_rls_verify')) THEN
+    RAISE EXCEPTION 'ci-rls marker: the cluster holds another database (a dedicated ephemeral cluster is required); refusing';
+  END IF;
   EXECUTE format('ALTER DATABASE %I SET telvyn.e2e_instance = %L', 'telvyn_rls_verify', 'telvyn-e2e/ci-rls');
 END $$;
 

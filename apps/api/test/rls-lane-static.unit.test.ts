@@ -83,6 +83,44 @@ describe("RLS verification SQL", () => {
     expect(src).not.toMatch(/PASSWORD\s+'/i);
   });
 
+  // Review M-1: roles and memberships are cluster-wide, so every script also refuses any
+  // cluster but the dedicated ephemeral service of rls-verification.yml.
+  const DEDICATED_PGDATA = "/var/lib/postgresql/telvyn-ci-rls-ephemeral";
+  const DB_SET_GUARD = /FROM pg_database\s+WHERE datname NOT IN \('postgres', 'template0', 'template1', 'telvyn_rls_verify'\)\) THEN\s+RAISE EXCEPTION/;
+
+  it.each(sqlFiles)("%s: refuses any cluster holding another database", (f) => {
+    expect(read(path.join(SQL_DIR, f))).toMatch(DB_SET_GUARD);
+  });
+
+  it.each(sqlFiles.filter((f) => f !== "ci-rls-apply.sql"))("%s: refuses any cluster but the dedicated data directory", (f) => {
+    const src = read(path.join(SQL_DIR, f));
+    expect(src).toContain(`IF current_setting('data_directory') IS DISTINCT FROM '${DEDICATED_PGDATA}' THEN`);
+  });
+
+  const firstClusterChange: [string, RegExp][] = [
+    ["ci-rls-mark-instance.sql", /EXECUTE format\('ALTER DATABASE/],
+    ["ci-rls-roles.sql", /^\s*CREATE ROLE /m],
+    ["ci-rls-window-pre.sql", /^GRANT /m],
+  ];
+  it.each(firstClusterChange)("%s: the cluster guards run before the first cluster or database change", (f, firstChange) => {
+    const src = read(path.join(SQL_DIR, f));
+    const change = src.search(firstChange);
+    expect(change).toBeGreaterThan(-1);
+    expect(src.indexOf("current_setting('data_directory')")).toBeGreaterThan(-1);
+    expect(src.indexOf("current_setting('data_directory')")).toBeLessThan(change);
+    expect(src.search(DB_SET_GUARD)).toBeLessThan(change);
+  });
+
+  it("the workflow runs the ephemeral service on the dedicated data directory and checks it before any bootstrap", () => {
+    const wf = read(path.join(ROOT, ".github/workflows/rls-verification.yml"));
+    expect(wf).toContain(`PGDATA: ${DEDICATED_PGDATA}`);
+    const verify = wf.indexOf(`IF current_setting('data_directory') <> '${DEDICATED_PGDATA}' THEN`);
+    expect(verify).toBeGreaterThan(-1);
+    expect(verify).toBeLessThan(wf.indexOf("-f scripts/db/ci-bootstrap-roles.sql"));
+    // Launch Control / local clusters use the image default; the dedicated path must differ.
+    expect(DEDICATED_PGDATA).not.toBe("/var/lib/postgresql/18/docker");
+  });
+
   it("the apply runs as the telvyn_migrator login inside the window, moves ownership, forces RLS and grants no USING (true) to a LOGIN role", () => {
     const src = read(path.join(SQL_DIR, "ci-rls-apply.sql"));
     expect(src).toMatch(/session_user <> 'telvyn_migrator'/);

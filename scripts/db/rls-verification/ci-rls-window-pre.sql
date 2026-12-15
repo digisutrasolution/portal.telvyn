@@ -17,6 +17,14 @@ BEGIN
      OR current_setting('telvyn.e2e_instance', true) IS DISTINCT FROM 'telvyn-e2e/ci-rls' THEN
     RAISE EXCEPTION 'ABORT: not the marked ci-rls verification database; refusing';
   END IF;
+  -- Cluster dedication (review M-1): role memberships are cluster-wide. See ci-rls-mark-instance.sql.
+  IF current_setting('data_directory') IS DISTINCT FROM '/var/lib/postgresql/telvyn-ci-rls-ephemeral' THEN
+    RAISE EXCEPTION 'ABORT: not the dedicated ephemeral ci-rls cluster (data_directory); refusing';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_database
+              WHERE datname NOT IN ('postgres', 'template0', 'template1', 'telvyn_rls_verify')) THEN
+    RAISE EXCEPTION 'ABORT: the cluster holds another database (a dedicated ephemeral cluster is required); refusing';
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
               WHERE g.rolname IN ('telvyn_schema_owner', 'telvyn_rls_definer')) THEN
     RAISE EXCEPTION 'ABORT: a deployment window is already open';

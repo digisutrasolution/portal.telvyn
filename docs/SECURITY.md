@@ -321,7 +321,8 @@ deploy role `telvyn_migrator` — amendment A1 (§11, owner-approved design dire
 them to the NOLOGIN owner `telvyn_schema_owner`; (2) open — the transaction model and trusted
 tenant context are ADR-0037 (reserved, draft, `docs/ADR/drafts/RLS-TXN-TENANT-CONTEXT.md`);
 (3) designed in ADR-0030 §5 (definer readers, per-tenant workers), not implemented.
-`enable-rls.sql` is retired and must not be applied (F-04). Scope when implemented: application
+`enable-rls.sql` is not applied anywhere and must not be applied (F-04); ADR-0030 §8 retires it when
+ADR-0030 is accepted. Scope when implemented: application
 query bugs only (ADR-0030 A1.1). Production RLS is not activated anywhere.
 
 ### RLS verification lane (Step 13, verification only)
@@ -332,9 +333,14 @@ the 8 telecom/fraud tables to a fresh **ephemeral** GitHub Actions PostgreSQL 18
 55433, database `telvyn_rls_verify`, marker `telvyn-e2e/ci-rls`, server port, all migration checksums,
 restricted non-owner `telvyn_fixture`, NOLOGIN owner without members, FORCE on exactly the protected
 set, exclusive run lease and worker fence). Every gate session is a real LOGIN over TCP with a per-run
-masked password (no superuser `SET ROLE`, no trust auth). It proves the DB-level gates (missing and
-invalid context, cross-tenant reads/writes, rollback, connection reuse, worker isolation, platform
-authorization, financial trust-boundary compatibility). Gate 7.4 (full app E2E with RLS on) and the
+masked password (no superuser `SET ROLE`; password authentication over the runner's port mapping is
+expected but not tested by a wrong-password probe). The lane scripts refuse any cluster but the
+dedicated ephemeral service (its `data_directory`, and no other database present), so a manual
+run on a Launch Control or local cluster is refused before any cluster-wide role is created. It proves the
+DB-level gates (missing and invalid context, cross-tenant reads/writes, rollback, connection reuse,
+worker isolation, platform authorization at membership level only, financial trust-boundary
+compatibility). ADR-0030 §5's per-permission platform check is not in the lane; it is required in
+the A1 implementation slice. Gate 7.4 (full app E2E with RLS on) and the
 HTTP part of 7.5 are **BLOCKED** (no RLS data path on `main`); 7.6 latency is NOT RUN.
 
 ## Authentication frontend — INCOMPLETE (next phase)
