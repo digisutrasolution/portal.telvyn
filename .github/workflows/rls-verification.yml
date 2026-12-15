@@ -206,11 +206,31 @@ jobs:
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -1 -f scripts/db/rls-verification/ci-rls-fixtures.sql
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/rls-verification/ci-rls-checks.sql | tee rls-checks.txt
 
-      - name: Drift + privilege checks (after RLS — unchanged scripts must still pass)
+      - name: Drift + privilege checks (after RLS)
+        # The UNCHANGED drift check must refuse the new runtime EXECUTE path: its TB-R2
+        # alternate-path inventory does not (yet) allow-list the telvyn_rls functions, which
+        # is exactly the A1.7(d) pin an RLS implementation must add. This lane asserts that
+        # refusal, then re-runs a lane-local copy whose ONLY change is an exact allow-list of
+        # the five telvyn_rls signatures for telvyn_app (inserted once, verified), so every
+        # other drift section is still proven after the apply. The repository script is not
+        # modified.
         run: |
           set -euo pipefail
-          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/ledger-drift-check.sql
-          psql "$RLS_APP_URL" -v ON_ERROR_STOP=1 -f scripts/db/ci-privilege-check.sql
+          if psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/ledger-drift-check.sql > drift-unchanged.txt 2>&1; then
+            echo "Unexpected: the unchanged drift check accepted the telvyn_rls EXECUTE path."; exit 1
+          fi
+          grep -E "DRIFT: telvyn_app may execute telvyn_rls\.[a-z_]+\([^)]*\) \(security definer: [tf]\) - not on its allow-list \(TB-R2\)" drift-unchanged.txt \
+            || { echo "Unchanged drift check failed for an unexpected reason:"; grep -E "ERROR|DRIFT" drift-unchanged.txt; exit 1; }
+          if [ "$(grep -c 'ERROR:' drift-unchanged.txt)" -ne 1 ]; then echo "More than one drift error"; exit 1; fi
+          anchor='    CONTINUE WHEN NOT r.secdef AND r.is_trigger;'
+          [ "$(grep -cxF "$anchor" scripts/db/ledger-drift-check.sql)" -eq 1 ] || { echo "TB-R2 anchor not unique"; exit 1; }
+          awk -v a="$anchor" '{ print } $0 == a { print "    CONTINUE WHEN r.who = '\''telvyn_app'\'' AND r.sig IN ('\''telvyn_rls.tenant_id()'\'', '\''telvyn_rls.user_id()'\'', '\''telvyn_rls.platform_sip_trunks(uuid[])'\'', '\''telvyn_rls.platform_routing_profiles(uuid[])'\'', '\''telvyn_rls.spend_reservations_due(timestamp without time zone,integer)'\'');" }' \
+            scripts/db/ledger-drift-check.sql > "$RUNNER_TEMP/drift-rls-lane.sql"
+          diff scripts/db/ledger-drift-check.sql "$RUNNER_TEMP/drift-rls-lane.sql" > drift-lane.diff || true
+          [ "$(grep -c '^>' drift-lane.diff)" -eq 1 ] && [ "$(grep -c '^<' drift-lane.diff)" -eq 0 ] || { echo "lane copy differs by more than one added line"; exit 1; }
+          cat drift-lane.diff
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f "$RUNNER_TEMP/drift-rls-lane.sql" | tee drift-after-rls.txt
+          psql "$RLS_APP_URL" -v ON_ERROR_STOP=1 -f scripts/db/ci-privilege-check.sql | tee priv-after-rls.txt
 
       - name: Mark Redis (ci-rls)
         env:
@@ -245,19 +265,23 @@ jobs:
           {
             echo "## RLS verification (ci-rls, ephemeral) — verification only, production RLS not activated"
             echo
-            if [ -f rls-checks.txt ]; then echo '```'; grep -E 'CI_RLS|billing_definers' rls-checks.txt || true; echo '```'; fi
+            fence="$(printf '\140\140\140')"
+            if [ -f rls-checks.txt ]; then echo "$fence"; grep -E 'CI_RLS|billing_definers' rls-checks.txt || true; echo "$fence"; fi
             if [ -f apps/api/rls-gates.json ]; then
-              node -e '
-                const r = require("./apps/api/rls-gates.json");
-                const by = {};
-                for (const f of r.testResults) for (const t of f.assertionResults) {
-                  const g = (t.ancestorTitles[0] || "?"); by[g] ??= { passed: 0, failed: 0, skipped: 0 };
-                  by[g][t.status === "passed" ? "passed" : t.status === "failed" ? "failed" : "skipped"]++;
-                }
-                console.log("| gate | passed | failed | skipped |\n|---|---|---|---|");
-                for (const [g, c] of Object.entries(by)) console.log(`| ${g} | ${c.passed} | ${c.failed} | ${c.skipped} |`);
-                console.log(`\nTotal: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
-              '
+              node - <<'JS'
+          const r = require(process.cwd() + "/apps/api/rls-gates.json");
+          const by = {};
+          for (const f of r.testResults) for (const t of f.assertionResults) {
+            const g = t.ancestorTitles[0] || "?";
+            by[g] ??= { passed: 0, failed: 0, skipped: 0 };
+            by[g][t.status === "passed" ? "passed" : t.status === "failed" ? "failed" : "skipped"]++;
+          }
+          console.log("| gate | passed | failed | skipped |");
+          console.log("|---|---|---|---|");
+          for (const [g, c] of Object.entries(by)) console.log("| " + g + " | " + c.passed + " | " + c.failed + " | " + c.skipped + " |");
+          console.log("");
+          console.log("Total: " + r.numPassedTests + " passed, " + r.numFailedTests + " failed, " + r.numPendingTests + " skipped");
+          JS
             else
               echo "Gate run produced no report (the lane did not start or Gate A/B refused)."
             fi
@@ -272,6 +296,10 @@ jobs:
           name: rls-verification-evidence
           path: |
             rls-checks.txt
+            drift-unchanged.txt
+            drift-lane.diff
+            drift-after-rls.txt
+            priv-after-rls.txt
             apps/api/rls-gates.json
           if-no-files-found: warn
           retention-days: 30

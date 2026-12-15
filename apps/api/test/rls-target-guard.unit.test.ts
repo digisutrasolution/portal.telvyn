@@ -140,7 +140,18 @@ describe("Step 13 — ci-rls Gate A (pure)", () => {
     expect(a.app.database).toBe("telvyn_rls_verify");
     expect(a.fingerprint).toMatch(/^[0-9a-f]{64}$/);
     expect(a.fingerprint).not.toBe(validateGateA(CI_EPHEMERAL).fingerprint);
-    expect(codeA({ ...RLS, DATABASE_URL: pg("telvyn_app", "127.0.0.1:55433", "telvyn_rls_verify") })).toBe("PASSED");
+    const loopback = (role: string) => pg(role, "127.0.0.1:55433", "telvyn_rls_verify");
+    expect(
+      codeA({
+        ...RLS,
+        DATABASE_URL: loopback("telvyn_app"),
+        E2E_FIXTURE_DATABASE_URL: loopback("telvyn_fixture"),
+        AUTHN_DATABASE_URL: loopback("telvyn_authn"),
+        FINANCE_DATABASE_URL: loopback("telvyn_finance"),
+      }),
+    ).toBe("PASSED");
+    // A split host across the four identities is refused.
+    expect(codeA({ ...RLS, DATABASE_URL: loopback("telvyn_app") })).toBe("SPLIT_TARGET");
   });
 
   it.each([
@@ -258,9 +269,10 @@ function probes(o: Over = {}) {
   };
   return { p, rlsState, migrationChecksums };
 }
-async function codeB(p: GateBProbes, sums: ReadonlyMap<string, string> | undefined = SUMS): Promise<string> {
+// `sums: null` = no repository checksums supplied (a default parameter would swallow `undefined`).
+async function codeB(p: GateBProbes, sums: ReadonlyMap<string, string> | null = SUMS): Promise<string> {
   try {
-    await verifyGateB(validateGateA(RLS), p, MIGRATIONS, sums);
+    await verifyGateB(validateGateA(RLS), p, MIGRATIONS, sums ?? undefined);
   } catch (e) {
     expect(e).toBeInstanceOf(E2eTargetError);
     expect((e as E2eTargetError).gate).toBe("B");
@@ -278,7 +290,7 @@ describe("Step 13 — ci-rls Gate B (mocked probes)", () => {
   });
 
   it("fails closed without the RLS evidence (the ordinary E2E lane cannot use ci-rls)", async () => {
-    expect(await codeB(probes().p, undefined)).toBe("RLS_PROFILE_INCOMPLETE");
+    expect(await codeB(probes().p, null)).toBe("RLS_PROFILE_INCOMPLETE");
     expect(await codeB(probes({ noState: true }).p)).toBe("RLS_PROFILE_INCOMPLETE");
     expect(await codeB(probes({ noSums: true }).p)).toBe("RLS_PROFILE_INCOMPLETE");
     expect(await codeB(probes().p, new Map([[MIGRATIONS[0], "0".repeat(64)]]))).toBe("RLS_PROFILE_INCOMPLETE");
