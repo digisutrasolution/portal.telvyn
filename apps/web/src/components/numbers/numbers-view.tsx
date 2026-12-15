@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Status } from "@/components/ui/status";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import type { Did } from "@/lib/contracts";
 import { listDids, deleteDid, type ListDidsParams } from "@/lib/telecom/dids-actions";
 import { isApiError } from "@/lib/api/problem";
@@ -201,7 +202,7 @@ export function NumbersView() {
         </div>
       ) : (
         <>
-          <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+          <ScrollRegion label="Numbers table" className="rounded-lg border border-line bg-surface">
             <table className="w-full text-left text-[13px]">
               <thead>
                 <tr className="border-b border-line text-[11px] uppercase tracking-wide text-muted">
@@ -232,7 +233,7 @@ export function NumbersView() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
 
           {error && (
             <p role="alert" className="mt-3 text-[12px] text-danger">{error}</p>

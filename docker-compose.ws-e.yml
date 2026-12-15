@@ -39,6 +39,10 @@ services:
       retries: 10
       start_period: 15s
     # Hardening: no host networking, no privileged mode, no docker socket mount.
+    # Client authentication: the stock image trusts socket + loopback TCP for every role.
+    # ws-env.ps1 (up / harden-auth) installs scripts/launch/ws-pg-hba.conf into the data
+    # directory and reloads (WS-ENV-HBA-001): socket trust for `telvyn` only, scram-sha-256
+    # for everything else. Deliberately not a compose setting, so no container recreation.
 
   redis:
     image: redis:7-alpine

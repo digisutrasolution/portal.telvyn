@@ -5,6 +5,24 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Fixed
+- 2026-12-15 — **docs: Step 13 documentation accuracy and ADR numbering map (docs only).** No code,
+  migration, API, database or environment change. No ADR file was renamed and no decision changed status.
+  - *ADR numbering:* new `docs/ADR/NUMBERING.md`. The planned WS-A billing-gate / `UsageReservation` ADR,
+    cited as "ADR-0034" in the WS-B/C drafts, is reserved as **ADR-0035** (0034 stays the Accepted Next.js
+    16 ADR). Also reserved: **0036** (optional separate rating / tariff-policy ADR) and **0037** (RLS
+    transaction model and trusted tenant context, a draft outside the repository). All three are planned
+    or draft only. References re-pointed in ADR-0032 (4) and `docs/telecom/CDR_SCHEMA_PROPOSAL.md`;
+    ADR-0033 and `WS-BC-OWNER-DECISIONS.md` are left to rating PR #69; historical CHANGELOG text is kept.
+  - *ADR index:* `docs/ADR/README.md` gains the missing rows for ADR-0029 (Proposed) and ADR-0031
+    (Proposed), a pointer to the numbering map, the ADR-0002 version-clause supersession by 0034, and the
+    ADR-0004 title as written in the file.
+  - *PROJECT_STATE:* new "Step 13 (in progress)" status (baseline `81a0ec6`, 54 migrations; open PRs
+    #65, #67, #68, #69; GOV-AUTH-001 and WS-ENV-HBA-001; F-S13-RR-01 / F-S13-RR-02; scratch-DB cleanup;
+    Commercial Beta NOT READY). Stale RLS text corrected: the WS-E section's "RLS prototype (ADR-0030
+    §9.1)" gains a status note (no §9.1 exists; the prototype is unmerged; ADR-0030 stays Proposed; RLS is
+    not active on `main`, in CI or in any deployed environment).
+
 ### Changed
 - 2026-12-15 — **docs(finance): ADR-0029 Step 13 policy directions, accountant review package and ADR-0028
   evidence amendment (all Proposed; docs only).** No code, migration, API or database change.

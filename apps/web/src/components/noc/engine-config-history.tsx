@@ -30,7 +30,8 @@ function messageFrom(err: unknown, fallback: string): string {
  * newest first, from GET /v1/telecom/engines/{id}/config-versions. Snapshots are
  * secret-free (short fingerprint + resource-count summary only). Self-contained
  * (own load / error / Load more) so it never blocks the engine detail render.
- * Read-only; the route is already platform + `telecom.health.read` gated.
+ * Read-only; the route is platform + `telecom.read` gated and EngineDetailView
+ * renders this only with `telecom.health.read` (the key the API requires).
  */
 export function EngineConfigHistory({ engineId }: { engineId: string }) {
   const [items, setItems] = React.useState<ConfigVersion[]>([]);

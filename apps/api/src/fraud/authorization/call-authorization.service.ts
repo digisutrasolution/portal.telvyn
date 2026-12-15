@@ -168,7 +168,9 @@ export class CallAuthorizationService {
 
       const periodCaps = spendLimits.filter((s) => s.period !== "PER_CALL");
       if (periodCaps.length > 0 && spendCurrency !== null) {
-        const reservedTotals = await this.reservations.readReserved(ctx.tenantId, spendCurrency);
+        // Read the windows this hold was counted in (its recorded createdAt), so a
+        // commit that straddles 00:00 UTC is checked against the totals that include it (F-S13-RR-01).
+        const reservedTotals = await this.reservations.readReserved(ctx.tenantId, spendCurrency, hold.createdAt);
         for (const cap of periodCaps) {
           if ((reservedTotals[cap.period] ?? 0) > cap.amountMicros) {
             return await this.denyAfterCommit(ctx, input.callKey, decision, "spend", `${cap.period}_SPEND_EXCEEDED`);

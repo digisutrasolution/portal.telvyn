@@ -5,6 +5,7 @@ import { TrendingDown } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import type { LcrPolicy } from "@/lib/contracts";
 import { listLcrPolicies, deleteLcrPolicy, type ListLcrPoliciesParams } from "@/lib/telecom/lcr-actions";
 import { isApiError } from "@/lib/api/problem";
@@ -182,7 +183,7 @@ export function LcrView() {
         </div>
       ) : (
         <>
-          <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+          <ScrollRegion label="LCR policies table" className="rounded-lg border border-line bg-surface">
             <table className="w-full text-left text-[13px]">
               <thead>
                 <tr className="border-b border-line text-[11px] uppercase tracking-wide text-muted">
@@ -209,7 +210,7 @@ export function LcrView() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
 
           {error && (
             <p role="alert" className="mt-3 text-[12px] text-danger">{error}</p>

@@ -127,6 +127,14 @@ maintenance sweep keep working while it is active.
 | D7 | Verify (read-only): `/healthz`; a fraud preview (`POST /v1/fraud/authorize/preview`) for the synthetic smoke tenant answers DENY `GLOBAL_KILL_SWITCH_ACTIVE`; `fraud:conc:{tenant}` equals the count of admitted ACTIVE holds per tenant (RUNBOOK.md residuals) | mismatch → reset per RUNBOOK.md before reopening, or keep the kill switch on and escalate |
 | D8 | Platform admin deactivates the global kill switch; watch admission DENY/ALLOW rates, `CALL_KEY_REUSED`, `AUTHORIZATION_IN_PROGRESS` and 5xx on `/v1/fraud/authorize*` for 30 minutes (§6) | anomaly → reactivate the kill switch, then §7A |
 
+**F-S13-RR-01 (window-stamped spend gauges) is not mixed-version safe either.** The new version
+counts holds in `fraud:spend:{tenant}:{cur}:{period}:{window}` and lowers the window of each hold's
+`createdAt`. A hold created by the previous version was counted in the window-less key, so if the new
+version finalizes or sweeps it, it lowers a window key that holds only new-version holds (under-count).
+For this release D3 must reach **zero** `ACTIVE` holds with a `requestFingerprint` before D4: abandon
+the remainder through the old version; the "let the 6 h sweep expire them" fallback does not apply.
+Rollback (§7A) has the same requirement in the other direction (drain new-version holds first).
+
 Callers must retry `complete` / `abandon` on 5xx/connection errors during D4–D6. If they don't, the
 sweep expires the holds after the TTL; the result is over-counting, never extra calls.
 
