@@ -5,6 +5,22 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Added
+- 2026-12-15 — **Funding reversal / refund non-posting prerequisites (Step 13 WS-A; PR #72, draft; migration 55
+  `20261216000000_funding_correction_nonposting_prereqs`; inert, not deployed).** Depends on PR #67, whose
+  ADR-0028 amendment is Proposed.
+  - Unique partial index: at most one reversal per original ledger transaction (ADR-0029 D1).
+  - Structural reversal-eligibility helper `billing.funding_reversal_original_check`. Another tenant's original
+    is indistinguishable from an absent one.
+  - The D7 separation-of-duty helpers: reversal, refund, settlement (s1)/(s2), destination (s3).
+  - The helpers are owner-only, have no caller, and no runtime identity can execute them.
+  - The four provisional reversal / refund step-up purposes now require an out-of-band confirmation in the
+    database. The core digest schemas exclude the D12 reason / evidence fields.
+  - No operation, permission, posting, API, OpenAPI or UI change.
+  - Not implemented: N4 (permission names only in Proposed ADR text) and the FA006 extension (it touches the
+    live audit guard).
+  - ADR-0029 stays Proposed; D11 is open. Details: `docs/DATABASE.md`.
+
 ### Changed
 - 2026-12-14 — **Revert PR #60 (Debian 13 slim image base) on owner decision (Step 12 closure; not deployed).**
   - PR #60 merged as `d8f2a21`, although the owner had asked to hold it. This revert restores the Debian 12

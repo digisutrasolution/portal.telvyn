@@ -32,7 +32,12 @@ export type FundingOperation =
   | typeof FUNDING_REJECT_OPERATION
   | typeof FUNDING_CANCEL_OPERATION;
 
-/** The purposes whose step-up also needs an out-of-band confirmation (mirrors billing.step_up_requires_confirmation). */
+/**
+ * The PUBLIC step-up purposes that also need an out-of-band confirmation. Since Step 13
+ * (migration 20261216000000) billing.step_up_requires_confirmation additionally lists the four
+ * provisional reversal / refund purposes (CORRECTION_CONFIRMATION_PURPOSES in
+ * funding-correction.contract.ts), which are deliberately NOT public purposes yet.
+ */
 export const CONFIRMATION_REQUIRED_PURPOSES: ReadonlySet<string> = new Set([FUNDING_REQUEST_OPERATION, FUNDING_APPROVE_OPERATION]);
 
 // ---- formats (mirror the migration CHECKs) ----------------------------------------

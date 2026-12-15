@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Step 13 / WS-A — funding reversal and refund: NON-POSTING prerequisites (INERT).
--- ADR-0029 (Proposed; owner decisions D1, D2, D4, D5, D7 recorded 2026-12-14) and the
--- ADR-0028 amendment "Non-posting prerequisites" N2, N3, N5 and N6.
+-- ADR-0029 (Proposed; owner decisions D1, D2, D4, D5, D7 recorded 2026-12-14) and, per
+-- PR #67 (Proposed), the ADR-0028 amendment "Non-posting prerequisites" N2, N3, N5 and N6.
 --
 -- Nothing here can post, reverse, refund or move money. No table, row, catalogue
 -- operation, permission, grant to a runtime identity or posting path is added or changed.
@@ -24,7 +24,8 @@
 --       in billing.step_up_requires_confirmation, so a grant for one of them can only ever
 --       be inserted with a same-transaction out-of-band confirmation (SG005). The core
 --       digest binding lives in apps/api/src/billing/funding-correction.contract.ts; the
---       final digest fields (reason code, evidence) wait for D12.
+--       final digest fields (reason code, evidence) wait for D12. The four purpose names are
+--       PROVISIONAL, pending owner confirmation of the ADR-0029 V1 naming.
 --
 -- Inertness: the N3 / N5 helpers are SECURITY INVOKER functions owned by telvyn_ledger_fn
 -- (the owner of the future posting definers), executable only by their owner and by
@@ -36,8 +37,11 @@
 -- rows, N4b names, N7-N11, the FA006 audit-family extension, any posting.
 --
 -- Runs as telvyn_migrator inside the migration window (scripts/db/ledger-migration-pre.sql).
+-- Lock: the unique index build takes a SHARE lock on "LedgerTransaction" (blocks postings for
+-- the build); lock_timeout 5s makes a busy table fail fast instead of queueing postings.
 -- Rollback: previous release + a forward migration that drops the index and the helpers and
--- restores the two-purpose confirmation set (see docs/DATABASE.md).
+-- restores the two-purpose confirmation set, after proving that no StepUpConfirmation row
+-- uses one of the four purposes (see docs/DATABASE.md).
 -- =============================================================================
 
 -- ============================ 0. preconditions ================================
@@ -73,6 +77,7 @@ BEGIN
 END
 $$;
 
+SET LOCAL lock_timeout = '5s';
 CREATE UNIQUE INDEX "LedgerTransaction_reversalOfId_one_reversal_key"
   ON public."LedgerTransaction" ("reversalOfId") WHERE "reversalOfId" IS NOT NULL;
 
@@ -100,7 +105,8 @@ BEGIN
   END IF;
   SELECT x."id", x."operation", x."ownerTenantId", x."currency", x."reversalOfId" INTO t
     FROM public."LedgerTransaction" x WHERE x."id" = p_original_transaction_id;
-  IF NOT FOUND THEN
+  -- Ownership first, and the SAME code for "absent" and "another tenant's": no cross-tenant oracle.
+  IF NOT FOUND OR t."ownerTenantId" IS DISTINCT FROM p_tenant_id THEN
     RAISE EXCEPTION 'original ledger transaction not found' USING ERRCODE = 'FV002';
   END IF;
   IF t."reversalOfId" IS NOT NULL THEN
@@ -115,16 +121,13 @@ BEGIN
   IF t."currency" <> p_currency THEN
     RAISE EXCEPTION 'the original is in another currency' USING ERRCODE = 'FV006';
   END IF;
-  IF t."ownerTenantId" IS DISTINCT FROM p_tenant_id THEN
-    RAISE EXCEPTION 'the original belongs to another tenant' USING ERRCODE = 'FV007';
-  END IF;
   SELECT r."status", r."tenantId", r."billingAccountId", r."currency", r."amountMinor" INTO q
     FROM public."PrepaidFundingRequest" r WHERE r."ledgerTransactionId" = t."id";
   IF NOT FOUND OR q."status" <> 'APPROVED' THEN
     RAISE EXCEPTION 'the original was not posted by an approved funding request' USING ERRCODE = 'FV008';
   END IF;
   IF q."tenantId" <> p_tenant_id THEN
-    RAISE EXCEPTION 'the original belongs to another tenant' USING ERRCODE = 'FV007';
+    RAISE EXCEPTION 'original ledger transaction not found' USING ERRCODE = 'FV002';
   END IF;
   IF q."currency" <> p_currency THEN
     RAISE EXCEPTION 'the original is in another currency' USING ERRCODE = 'FV006';
@@ -257,6 +260,7 @@ GRANT EXECUTE ON FUNCTION "billing"."refund_destination_sod_check"(uuid, uuid, u
 -- N6. The confirmation-required purposes (ADR-0026 F9) gain the four money-moving purposes
 --     of the future reversal and refund operations. Same signature, owner, volatility and
 --     EXECUTE grantees; the StepUpConfirmation CHECK and the SG005 grant guard read it.
+--     The four names are PROVISIONAL (pending owner confirmation of the ADR-0029 V1 naming).
 CREATE OR REPLACE FUNCTION "billing"."step_up_requires_confirmation"(p_purpose text)
   RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
   SELECT coalesce(p_purpose IN ('prepaid.funding.request', 'prepaid.funding.approve',

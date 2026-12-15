@@ -11,7 +11,7 @@ import { AmountMinorSchema, FUNDING_IDEMPOTENCY_KEY_PATTERN } from "./prepaid-fu
  *
  * What this registers:
  *   - the four money-moving step-up purposes of the two future operations
- *     (`prepaid.funding.reverse` reversal, `prepaid.refund.manual` refund), each needing an
+ *     (`prepaid.funding.reverse` reversal, `prepaid.refund.manual` refund; names provisional), each needing an
  *     out-of-band confirmation (ADR-0026 F9). The database registers the same four in
  *     billing.step_up_requires_confirmation (migration 20261216000000), so a grant for one of
  *     them can never be inserted without a same-transaction confirmation (SG005);
@@ -36,6 +36,8 @@ import { AmountMinorSchema, FUNDING_IDEMPOTENCY_KEY_PATTERN } from "./prepaid-fu
  * forms.
  */
 
+// PROVISIONAL names, pending owner confirmation of the ADR-0029 V1 naming (operation keys
+// `prepaid.funding.reverse` / `prepaid.refund.manual`); renaming them before any use is safe.
 export const FUNDING_REVERSAL_REQUEST_PURPOSE = "prepaid.funding.reverse.request";
 export const FUNDING_REVERSAL_APPROVE_PURPOSE = "prepaid.funding.reverse.approve";
 export const REFUND_REQUEST_PURPOSE = "prepaid.refund.request";

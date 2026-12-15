@@ -1026,3 +1026,96 @@ window is open (`telvyn_fin_gov` and `telvyn_ledger_fn` SET), the 13-3C / 13-3D 
 - **Rollback:** forward migration only; no existing migration or checksum edited.
 - **Evidence (EXECUTED 2026-12-08, `ws-a`):** 53/53 checksums equal the LF blobs, 0 rolled back; drift 21/21;
   privilege 6 OK; `20261210000500` applied first time through `ws-env migrate`.
+
+## Funding correction non-posting prerequisites — migration 55 (Step 13 WS-A, 2026-12-15; INERT; not deployed)
+
+`20261216000000_funding_correction_nonposting_prereqs` (PR #72; depends on the PR #67 design text). Basis:
+ADR-0029 (Proposed; owner decisions D1 and D7 of 2026-12-14) and, per PR #67 (Proposed), the ADR-0028
+amendment "Non-posting prerequisites" N2, N3, N5 and N6. **Nothing here can post, reverse, refund or move
+money**; no table, row, catalogue operation, permission or runtime grant is added.
+
+- **N2 — one reversal per original (D1):** `LedgerTransaction_reversalOfId_one_reversal_key`, UNIQUE on
+  `"reversalOfId"` WHERE `"reversalOfId" IS NOT NULL`. Created only after a pre-check that no original
+  already has two reversals (the migration refuses and changes nothing otherwise).
+  - **Lock:** the build takes a SHARE lock on `LedgerTransaction`, which blocks postings for its duration.
+    The migration sets `lock_timeout = '5s'`, so on a busy table it fails fast (SQLSTATE 55P03) instead of
+    queueing postings behind it. On a large or busy table, drain posting traffic first (stop funding
+    approvals; `docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md`), then mark the failed attempt and retry:
+    `pnpm --filter @telvyn/api exec prisma migrate resolve --rolled-back 20261216000000_funding_correction_nonposting_prereqs`
+    followed by `pnpm --filter @telvyn/api exec prisma migrate deploy` (inside the
+    `scripts/db/ledger-migration-pre.sql` / `-post.sql` window). The migration is transactional; a failed
+    attempt leaves no partial object.
+- **N3 / N5 helpers** (schema `billing`; owner `telvyn_ledger_fn`; SECURITY INVOKER; pinned `search_path`;
+  return `void` and raise; EXECUTE = owner + `telvyn_migrator` only; **no caller**):
+
+  | Function | Volatility | Checks | Codes |
+  |---|---|---|---|
+  | `funding_reversal_original_check(original uuid, tenant uuid, billing_account uuid, currency "Currency")` | STABLE | Structural eligibility only. The original must be owned by the tenant (checked first; absent and another tenant's both give FV002, so there is no cross-tenant oracle), not a reversal, a `prepaid.funding.manual` posting, not already reversed, in the currency, posted by an APPROVED funding request of that billing account, with exactly the two mirrorable legs (`cash_clearing:<CUR>` +A, `customer_funds:<account>` −A). No window, status, reconciliation or reason-code policy (D3 / D9 / D12 open). Not a lock: the N2 index is the concurrency guarantee. | FV001 FV002 FV003 FV004 FV005 FV006 FV008 FV009 FV010 |
+  | `funding_reversal_sod_check(original uuid, maker uuid, checker uuid)` | STABLE | No self-approval; the funding's requester or approver may not approve its reversal (D7). The maker is not restricted. | FV001 FV008 FV020 FV021 |
+  | `refund_sod_check(maker uuid, checker uuid, destination_changers uuid[])` | IMMUTABLE | No self-approval; a user who changed the payout destination may not approve. | RF001 RF020 RF021 |
+  | `refund_settlement_sod_check(importer uuid, maker uuid, checker uuid, refund_checker uuid)` | IMMUTABLE | No self-approval. (s1) The DEBIT-statement importer neither proposes nor decides. (s2) The refund approver is not the settlement checker. | RF001 RF020 RF022 RF023 |
+  | `refund_destination_sod_check(dest_maker uuid, dest_checker uuid, refund_maker uuid, refund_checker uuid)` | IMMUTABLE | No self-approval. (s3) No destination-approval maker or checker is the refund maker or checker. | RF001 RF020 RF024 |
+
+  `telvyn_ledger_fn` (the owner of the future calling definers) already holds SELECT on every column they
+  read; the drift check asserts it.
+- **N6 — confirmation-required purposes:** `billing.step_up_requires_confirmation(text)` (owner
+  `telvyn_ledger_fn`, IMMUTABLE, EXECUTE `telvyn_authn`, `telvyn_ledger_fn`, `telvyn_migrator`,
+  `telvyn_recon_fn` — unchanged) now returns true for `prepaid.funding.request`, `prepaid.funding.approve` and
+  the four **provisional** purposes `prepaid.funding.reverse.request`, `prepaid.funding.reverse.approve`,
+  `prepaid.refund.request`, `prepaid.refund.approve` (names pending owner confirmation of the ADR-0029 V1
+  naming). A `StepUpGrant` for them therefore needs a same-transaction confirmation (SG005). They are not public
+  step-up purposes (the API refuses them); the core digest schemas are in
+  `apps/api/src/billing/funding-correction.contract.ts`, without the D12 reason / evidence fields.
+- **Not implemented:** N1 `refund_payable:<CUR>` (D11), N3b, N4 (permission names only in Proposed ADR text),
+  N4b, N7–N11, the FA006 extension, any posting.
+- **Drift / privilege:** `FUNDING_CORRECTION_PREREQ_DRIFT_OK` (22 blocks in all) and
+  `PRIV_CHECK_FUNDING_CORRECTION_OK`. The drift block pins the "no caller" and "no reversal / refund operation
+  or permission" state; the posting slice must update those pins.
+- **Rollback** (previous release + a forward migration; never edit or delete an applied migration).
+  1. **Prove that the new purposes were never used (L4).** Run as the bootstrap admin on the target. Both
+     counts must be 0. Otherwise stop: restoring the two-purpose set would leave confirmation rows that
+     violate `StepUpConfirmation_purpose_chk`, and grants whose binding was confirmed under the six-purpose rule.
+     ```sql
+     SELECT count(*) AS confirmations FROM public."StepUpConfirmation"
+      WHERE "purpose" IN ('prepaid.funding.reverse.request', 'prepaid.funding.reverse.approve',
+                          'prepaid.refund.request', 'prepaid.refund.approve');
+     SELECT count(*) AS grants FROM public."StepUpGrant"
+      WHERE "purpose" IN ('prepaid.funding.reverse.request', 'prepaid.funding.reverse.approve',
+                          'prepaid.refund.request', 'prepaid.refund.approve');
+     ```
+  2. **Confirm that nothing depends on the objects.** No posting slice is merged, and the drift "no caller" pin
+     still holds.
+  3. **Write a new allocated migration** (`scripts/launch/migration.ps1 -Action allocate`) with this body. It
+     runs inside the migration window, re-asserts step 1 itself, and in the same release removes the
+     `FUNDING_CORRECTION_PREREQ_DRIFT_OK` and `PRIV_CHECK_FUNDING_CORRECTION_OK` blocks:
+     ```sql
+     DO $$
+     BEGIN
+       IF EXISTS (SELECT 1 FROM public."StepUpConfirmation" WHERE "purpose" IN ('prepaid.funding.reverse.request',
+                    'prepaid.funding.reverse.approve', 'prepaid.refund.request', 'prepaid.refund.approve'))
+          OR EXISTS (SELECT 1 FROM public."StepUpGrant" WHERE "purpose" IN ('prepaid.funding.reverse.request',
+                    'prepaid.funding.reverse.approve', 'prepaid.refund.request', 'prepaid.refund.approve')) THEN
+         RAISE EXCEPTION 'reversal / refund step-up purposes are in use; rollback refused';
+       END IF;
+     END
+     $$;
+     SET LOCAL lock_timeout = '5s';
+     DROP INDEX public."LedgerTransaction_reversalOfId_one_reversal_key";
+     GRANT CREATE ON SCHEMA "billing" TO telvyn_ledger_fn;
+     SET LOCAL ROLE telvyn_ledger_fn;
+     DROP FUNCTION "billing"."funding_reversal_original_check"(uuid, uuid, uuid, public."Currency");
+     DROP FUNCTION "billing"."funding_reversal_sod_check"(uuid, uuid, uuid);
+     DROP FUNCTION "billing"."refund_sod_check"(uuid, uuid, uuid[]);
+     DROP FUNCTION "billing"."refund_settlement_sod_check"(uuid, uuid, uuid, uuid);
+     DROP FUNCTION "billing"."refund_destination_sod_check"(uuid, uuid, uuid, uuid);
+     CREATE OR REPLACE FUNCTION "billing"."step_up_requires_confirmation"(p_purpose text)
+       RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
+       SELECT coalesce(p_purpose IN ('prepaid.funding.request', 'prepaid.funding.approve'), false)
+     $fn$;
+     RESET ROLE;
+     REVOKE CREATE ON SCHEMA "billing" FROM telvyn_ledger_fn;
+     ```
+     The `CREATE OR REPLACE` keeps the function's owner and EXECUTE grantees. No data is touched: reversal links
+     (none exist) stay valid without the index.
+- **Evidence:** CI only (EXECUTED in GitHub Actions on an ephemeral PostgreSQL 18; see PR #72 for the run ids).
+  The migration was applied nowhere else.

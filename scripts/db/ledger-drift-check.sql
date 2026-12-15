@@ -2493,7 +2493,8 @@ BEGIN
   IF v_txt NOT LIKE '%''prepaid.funding.manual''%' OR v_txt NOT LIKE '%"reversalOfId" IS NOT NULL%'
      OR v_txt NOT LIKE '%r."reversalOfId" = t."id"%' OR v_txt NOT LIKE '%q."status" <> ''APPROVED''%'
      OR v_txt NOT LIKE '%''cash_clearing:'' || p_currency::text%' OR v_txt NOT LIKE '%''customer_funds:'' || ba."accountNumber"%'
-     OR v_txt NOT LIKE '%v_legs <> 2%' OR v_txt NOT LIKE '%FV010%' THEN
+     OR v_txt NOT LIKE '%v_legs <> 2%' OR v_txt NOT LIKE '%FV010%'
+     OR v_txt NOT LIKE '%IF NOT FOUND OR t."ownerTenantId" IS DISTINCT FROM p_tenant_id THEN%' OR v_txt LIKE '%FV007%' THEN
     RAISE EXCEPTION 'DRIFT: funding_reversal_original_check lost a structural rule (N3)';
   END IF;
   SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.funding_reversal_sod_check(uuid,uuid,uuid)');
@@ -2512,6 +2513,28 @@ BEGIN
   SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.refund_destination_sod_check(uuid,uuid,uuid,uuid)');
   IF v_txt NOT LIKE '%RF020%' OR v_txt NOT LIKE '%RF024%' THEN
     RAISE EXCEPTION 'DRIFT: refund_destination_sod_check lost the D7 (s3) rule';
+  END IF;
+
+  -- The helpers run with their caller's privileges; the future caller is a telvyn_ledger_fn
+  -- definer, which must be able to read every column they read (and they read nothing else).
+  FOR r IN SELECT * FROM (VALUES
+      ('LedgerTransaction', ARRAY['id', 'operation', 'ownerTenantId', 'currency', 'reversalOfId']),
+      ('LedgerLeg', ARRAY['transactionId', 'accountId', 'amountMicros']),
+      ('LedgerAccount', ARRAY['id', 'tenantId', 'billingAccountId', 'code']),
+      ('BillingAccount', ARRAY['id', 'tenantId', 'currency', 'accountNumber']),
+      ('PrepaidFundingRequest', ARRAY['status', 'tenantId', 'billingAccountId', 'currency', 'amountMinor',
+                                      'ledgerTransactionId', 'requesterUserId', 'decidedByUserId'])) AS t(tbl, cols) LOOP
+    FOREACH v_txt IN ARRAY r.cols LOOP
+      IF NOT has_column_privilege('telvyn_ledger_fn', format('public.%I', r.tbl), v_txt, 'SELECT') THEN
+        RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn cannot read %.% (needed by the Step 13 helpers)', r.tbl, v_txt;
+      END IF;
+    END LOOP;
+  END LOOP;
+  IF NOT has_table_privilege('telvyn_ledger_fn', 'public."LedgerTransaction"', 'SELECT')
+     OR NOT has_table_privilege('telvyn_ledger_fn', 'public."LedgerLeg"', 'SELECT')
+     OR NOT has_table_privilege('telvyn_ledger_fn', 'public."LedgerAccount"', 'SELECT')
+     OR NOT has_table_privilege('telvyn_ledger_fn', 'public."PrepaidFundingRequest"', 'SELECT') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn lost table SELECT on a table the Step 13 helpers read';
   END IF;
 
   -- Inert: nothing calls the helpers (update this pin when the posting slice adds its callers).

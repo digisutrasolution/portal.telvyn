@@ -382,10 +382,16 @@ describe("N3 — structural eligibility of an original for a reversal (inert hel
     expect(await originalCheck(original, fx.C, a.id, Currency.USD)).toBe("FV005");
   });
 
-  it("[7] refuses another currency (FV006), another tenant (FV007) and another billing account (FV009)", async () => {
+  it("[7] another tenant's original is indistinguishable from an absent one (FV002, no cross-tenant oracle); refuses another currency (FV006) and another billing account (FV009)", async () => {
     const original = await postedFunding(acct);
     expect(await originalCheck(original, fx.C, acct.id, Currency.EUR)).toBe("FV006");
-    expect(await originalCheck(original, fx.C2, acct.id, Currency.USD)).toBe("FV007");
+    expect(await originalCheck(original, fx.C2, acct.id, Currency.USD)).toBe("FV002");
+    expect(await originalCheck(original, fx.C2, acct.id, Currency.EUR)).toBe("FV002"); // tenant checked before anything else
+    const foreignAcct = await prepaid(fx.C2);
+    const foreignOriginal = await postedFunding(foreignAcct);
+    const reversedElsewhere = await fixturePost(foreignAcct, 2_500_000_000n, foreignOriginal);
+    expect(await originalCheck(foreignOriginal, fx.C, acct.id, Currency.USD)).toBe("FV002"); // not FV005 / FV009
+    expect(await originalCheck(reversedElsewhere, fx.C, acct.id, Currency.USD)).toBe("FV002"); // not FV003
     expect(await originalCheck(original, fx.C, acct2.id, Currency.USD)).toBe("FV009");
     const foreign = await prepaid(fx.C2);
     expect(await originalCheck(original, fx.C, foreign.id, Currency.USD)).toBe("FV009");
