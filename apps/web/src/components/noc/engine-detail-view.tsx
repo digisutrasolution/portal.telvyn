@@ -84,7 +84,9 @@ export function EngineDetailView({ engineId }: { engineId: string }) {
         <ChevronLeft aria-hidden className="size-4" strokeWidth={1.5} /> Engines
       </Link>
 
-      {engine.loading ? (
+      {/* Only the first load replaces the page: a reload after an engine action keeps
+          the page (and EngineActions' result message) mounted while fresh data loads. */}
+      {engine.loading && !engine.data ? (
         <p className="text-[13px] text-muted">Loading engine…</p>
       ) : engine.error ? (
         <div className="rounded-lg border border-danger bg-danger-soft px-4 py-3 text-[13px] text-danger" role="alert">
