@@ -29,6 +29,7 @@ process.env.APP_ENCRYPTION_KEY ??= Buffer.alloc(32, 3).toString("base64");
 import { createApp } from "../src/main";
 import { ARGON2_OPTIONS } from "../src/auth/account-flows.service";
 import { FraudSweeperService } from "../src/fraud/maintenance/fraud-sweeper.service";
+import { spendGaugeKey } from "../src/fraud/reservations/spend-reservation.service";
 
 const prisma = fixturePrisma;
 const redis = new Redis(process.env.REDIS_URL!);
@@ -68,7 +69,7 @@ async function spendGauge(tenantId: string, period: "DAILY" | "MONTHLY"): Promis
   do {
     const [next, keys] = await redis.scan(cursor, "MATCH", `fraud:spend:${tenantId}:*`, "COUNT", 200);
     cursor = next;
-    for (const k of keys) if (k.endsWith(`:${period}`)) total += Number((await redis.get(k)) ?? 0);
+    for (const k of keys) if (k.includes(`:${period}:`)) total += Number((await redis.get(k)) ?? 0); // window-stamped (F-S13-RR-01)
   } while (cursor !== "0");
   return total;
 }
@@ -234,11 +235,11 @@ describe("F-BC-08 — holds carry the tenant's spend-limit currency", () => {
     const a = await provision();
     await request(http).post("/v1/fraud/policies/spend-limits").set(auth(a.token)).send({ period: "DAILY", amountMicros: 5000, currency: "EUR" }).expect(201);
     // A large USD reserved total (e.g. from holds placed before the tenant switched its limits to EUR).
-    await redis.set(`fraud:spend:${a.tenantId}:USD:DAILY`, "999999999");
+    await redis.set(spendGaugeKey(a.tenantId, "USD", "DAILY", new Date()), "999999999", "EX", 600);
     const r = await authorizeCall(a.token, { callKey: "eur-only", destination: DEST, estimatedCostMicros: 1000 }).expect(200);
     expect(r.body.decision).toBe("ALLOW");
     expect(await spendGauge(a.tenantId, "DAILY")).toBe(999999999 + 1000); // EUR gauge holds only the EUR hold
-    expect(Number(await redis.get(`fraud:spend:${a.tenantId}:EUR:DAILY`))).toBe(1000);
+    expect(Number(await redis.get(spendGaugeKey(a.tenantId, "EUR", "DAILY", new Date())))).toBe(1000);
   });
 
   it("spend limits in more than one currency fail closed with CURRENCY_MISMATCH and take nothing", async () => {
