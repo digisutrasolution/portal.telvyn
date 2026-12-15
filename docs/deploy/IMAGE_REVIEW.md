@@ -314,7 +314,13 @@ findings across the four images are both in `postcss` 8.4.31 at
   exactly that; `--type spdx` VERIFIED (run 49532905664) and its package list is cross-checked against Trivy (§4).
   No SLSA build provenance is published for the base: provenance rests on the signature + digest pin.
 - **Freshness (EXECUTED):** at run time the `nonroot` tag still pointed at the pinned digest (`CURRENT`).
-- Every built image declares `org.opencontainers.image.base.name` = the pinned reference (gated).
+- **Digest pinning is asserted directly (gate):** `NODE_IMAGE` and `RUNTIME_IMAGE` in both Dockerfiles must end in
+  `@sha256:<64 hex>`, and the three ARGs must be identical in both files.
+- Every built image declares `org.opencontainers.image.base.name` = the pinned reference. This label is
+  **informational only** (recorded, a mismatch is a CI warning): it is set from the same build arg as `FROM`, so it
+  cannot prove which base was actually used. The controls are the digest pin and the cosign verification.
+- The tag-freshness lookup is informational and non-fatal: a registry outage records `UNAVAILABLE` instead of failing
+  the required check. The cosign verification stays fatal.
 
 ### 3. Results vs the Debian 12 baseline (EXECUTED; same Trivy 0.76.2 DB, updated 2026-12-15T07:15:34Z, in both runs)
 
@@ -434,6 +440,11 @@ There is no `apt-get upgrade` any more: OS and Node.js fixes arrive **only** by 
 
 ### 10. Rollback to the Debian 12 images
 
+- **The Debian 12 rollback digests must exist BEFORE the switch:** build the four Debian 12 images from main's
+  Dockerfiles (before this change), push them to the release registry and **record their digests in the release
+  record** together with their Trivy report and SBOM. Main's runtime stage runs `apt-get upgrade`, so a later rebuild
+  of the same commit produces different packages and a different digest: it is **not reproducible** and cannot stand
+  in for the recorded rollback target.
 - **Application rollback by digest** (`RUNBOOK_DEPLOY_ROLLBACK.md` §7): re-point each service to the previous Debian 12
   digest recorded in the release record, reverse order `web → api → authn → finance`, same health gate. **No database
   action.** The base change is image-only: same compiled code, same dependency tree, same env/secret contract, same
@@ -452,7 +463,9 @@ Acceptance conditions — all must hold before production use:
 - **A3** Owner accepts the Node.js 22.23.5 → 22.24.0 move (or a matching digest is chosen).
 - **A4** The final PR head's image workflow is green (build, provenance, verify, smoke, Trivy, SBOM) — see PR #68.
 - **A5** Staging rehearsal with these digests: TLS `verify-full` to the managed PostgreSQL, full E2E smoke, rollback to
-  the Debian 12 digests rehearsed once.
+  the Debian 12 digests rehearsed once. The Debian 12 rollback images are **built once and their digests RECORDED in
+  the release record** before the switch (§10: main's `apt-get upgrade` makes a later rebuild non-reproducible), and
+  the Docker and Kubernetes debug procedures of `OPERATIONS_WITHOUT_SHELL.md` §4 (NOT RUN) are rehearsed.
 - **A6** NODE-SBOM-001 (Node.js runtime visibility) scheduled; EXC-OS-001..006 dispositioned by the owner (they become
   moot if A1 is accepted; no exception is approved by this change).
 

@@ -108,13 +108,34 @@ docker run --rm -it --name telvyn-debug-$(date -u +%Y%m%dT%H%M%SZ) \
 The service's filesystem is visible read-only through `/proc/<pid>/root/` (same uid). Do **not** read
 `/proc/<pid>/root/run/secrets` or `/proc/<pid>/environ`.
 
-**Kubernetes** (ephemeral containers, `kubectl` ≥ 1.25):
+> **Status: NOT RUN.** Neither the Docker nor the Kubernetes debug procedure below has been executed
+> yet (no environment exists; the CI smoke only runs the in-process probes of §3.2). Rehearse both in
+> staging before relying on them.
+
+The debug container **must run as uid:gid 1000:1000**, the service's uid. The `debug-nonroot` image
+defaults to uid 65532, and a process with another uid cannot read `/proc/<pid>/root`, `/proc/<pid>/fd`
+or `/proc/<pid>/maps` of the uid-1000 service (ptrace access check). The Docker form sets it with
+`--user 1000:1000` (above).
+
+**Kubernetes** (ephemeral containers). `kubectl debug --profile=restricted` alone is **not enough**: it
+enforces `runAsNonRoot` and drops capabilities but keeps the image's uid 65532. Add a custom security
+context (`--custom`, kubectl ≥ 1.31) that sets uid/gid 1000 on top of the restricted profile:
 
 ```bash
+cat > telvyn-debug-uid1000.json <<'JSON'
+{ "securityContext": { "runAsUser": 1000, "runAsGroup": 1000, "runAsNonRoot": true,
+    "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+    "capabilities": { "drop": ["ALL"] }, "seccompProfile": { "type": "RuntimeDefault" } } }
+JSON
 kubectl debug -it <pod> -c telvyn-debug --target=<container> --profile=restricted \
+  --custom=telvyn-debug-uid1000.json \
   --image='gcr.io/distroless/nodejs22-debian13:debug-nonroot@sha256:6c7e6c1a147316be9a157ccfbf50c6553bfd99600a1c62a9f2413b955cc4cd4b' \
   -- /busybox/sh
+# inside: id -u must print 1000 before you continue
 ```
+
+If the cluster's kubectl or admission policy rejects `--custom`, stop and escalate; do **not** fall back
+to a privileged profile (`sysadmin`) or a root security context to get access.
 
 Ephemeral containers cannot be removed from a pod until the pod is replaced: after a production debug
 session, **replace the pod** (rolling restart) so no debug container lingers, and note it in the record.

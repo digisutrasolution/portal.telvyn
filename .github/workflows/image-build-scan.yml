@@ -89,10 +89,11 @@ jobs:
         run: ./scripts/deploy/ci-build-one.ps1 -Service web -Tag '${{ steps.tag.outputs.tag }}'
 
       # IMG-DL-001 runtime base provenance (gate). The api and web Dockerfiles must pin the SAME distroless
-      # index digest and Node.js release; the digest's keyless cosign signature must verify against the
-      # identity and issuer the distroless project publishes; every built image must declare that base.
-      # Recorded (info): the SLSA provenance attestation and the digest the `nonroot` tag points to today
-      # (a different digest = a newer base is available; refresh per docs/deploy/IMAGE_REVIEW.md).
+      # index digest and Node.js release; NODE_IMAGE and RUNTIME_IMAGE must be pinned @sha256:<64 hex>;
+      # the digest's keyless cosign signature must verify against the identity and issuer the distroless
+      # project publishes. Recorded (info): the signed SPDX SBOM of the base, the digest the `nonroot` tag
+      # points to today (a different digest = a newer base is available; refresh per
+      # docs/deploy/IMAGE_REVIEW.md) and each image's base.name label.
       - name: Runtime base provenance (pin parity, cosign signature, digest freshness)
         id: provenance
         continue-on-error: true
@@ -107,6 +108,15 @@ jobs:
             if [ "$(arg "$a" apps/api/Dockerfile)" != "$(arg "$a" apps/web/Dockerfile)" ]; then
               echo "::error::$a differs between apps/api/Dockerfile and apps/web/Dockerfile"; exit 1
             fi
+          done
+          # Digest pinning, asserted directly (gate): every base must end in @sha256:<64 hex>, in both files.
+          for f in apps/api/Dockerfile apps/web/Dockerfile; do
+            for a in NODE_IMAGE RUNTIME_IMAGE; do
+              v="$(arg "$a" "$f")"
+              if ! printf '%s' "$v" | grep -Eq '@sha256:[0-9a-f]{64}$'; then
+                echo "::error::$a in $f is not pinned by digest: '${v}'"; exit 1
+              fi
+            done
           done
           ref="$(arg RUNTIME_IMAGE apps/api/Dockerfile)"
           repo="${ref%%:*}"; rest="${ref#*:}"; tagname="${rest%%@*}"; digest="${ref##*@}"
@@ -147,16 +157,24 @@ jobs:
           else
             echo "spdx_sbom_attestation=NOT_VERIFIED (info; see base-cosign-attestation.log)" | tee -a "$out"
           fi
-          token="$(curl -fsS "https://gcr.io/v2/token?scope=repository:${path}:pull&service=gcr.io" | jq -r .token)"
-          current="$(curl -fsSI -H "Authorization: Bearer ${token}" \
-            -H 'Accept: application/vnd.oci.image.index.v1+json' \
-            "https://gcr.io/v2/${path}/manifests/${tagname}" | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}')"
-          if [ "$current" = "$digest" ]; then fresh="CURRENT"; else fresh="NEWER_BASE_AVAILABLE"; fi
+          # Freshness (info only): a registry outage must not fail the required check; the cosign
+          # verification above stays fatal.
+          token="$(curl -fsS --max-time 20 "https://gcr.io/v2/token?scope=repository:${path}:pull&service=gcr.io" | jq -r .token)" || token=""
+          current=""
+          if [ -n "$token" ] && [ "$token" != "null" ]; then
+            current="$(curl -fsSI --max-time 20 -H "Authorization: Bearer ${token}" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json' \
+              "https://gcr.io/v2/${path}/manifests/${tagname}" | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}')" || current=""
+          fi
+          if [ -z "$current" ]; then current="UNAVAILABLE"; fresh="UNKNOWN (registry lookup failed)"
+          elif [ "$current" = "$digest" ]; then fresh="CURRENT"; else fresh="NEWER_BASE_AVAILABLE"; fi
           echo "tag_${tagname}_now=${current} pinned=${digest} -> ${fresh} (info)" | tee -a "$out"
+          # base.name label (info only): it comes from the same build arg as FROM, so it cannot prove
+          # which base was used; the digest pin above and the cosign verification are the controls.
           for s in api authn finance web; do
-            base="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.base.name" }}' "telvyn-${s}:${TAG}")"
-            [ "$base" = "$ref" ] || { echo "::error::telvyn-${s} declares base '${base}'"; exit 1; }
-            echo "image telvyn-${s}:${TAG} base.name=${base}" | tee -a "$out"
+            base="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.base.name" }}' "telvyn-${s}:${TAG}")" || base=""
+            if [ "$base" = "$ref" ]; then m="match"; else m="MISMATCH"; echo "::warning::telvyn-${s} declares base '${base}'"; fi
+            echo "image telvyn-${s}:${TAG} base.name=${base} (${m}, info)" | tee -a "$out"
           done
 
       - name: Trivy vulnerability DB (download once)
