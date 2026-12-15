@@ -4,6 +4,7 @@ import * as React from "react";
 import { Users } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import type { Member } from "@/lib/contracts";
 import { listMembers } from "@/lib/admin/members-actions";
 import { useResource } from "@/lib/use-resource";
@@ -31,8 +32,11 @@ export function MembersView() {
   const members = data ?? [];
 
   // Role assignment (Phase 12O-2al). Gating is UX-only; the API re-checks `member.manage`.
+  // The dialog's role picker loads GET /v1/roles, which the API gates on `role.read`, so
+  // the affordance needs both keys — otherwise it opens a dialog that can only fail
+  // (STEP13-WEB-NAV-A11Y-AUDIT F-02).
   const { hasPermission } = useSession();
-  const canManage = hasPermission("member.manage");
+  const canManage = hasPermission("member.manage") && hasPermission("role.read");
   const [rolesTarget, setRolesTarget] = React.useState<Member | null>(null);
 
   return (
@@ -55,7 +59,7 @@ export function MembersView() {
           <p className="text-[13px] text-ink-2">No members in this workspace yet.</p>
         </div>
       ) : (
-        <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+        <ScrollRegion label="Members table" className="rounded-lg border border-line bg-surface">
           <table className="w-full text-left text-[13px]">
             <thead>
               <tr className="border-b border-line text-[11px] uppercase tracking-wide text-muted">
@@ -96,7 +100,7 @@ export function MembersView() {
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       )}
 
       {rolesTarget && (

@@ -5,6 +5,7 @@ import { Boxes } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Status } from "@/components/ui/status";
 import { Button } from "@/components/ui/button";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import type { Node } from "@/lib/contracts";
 import { listNodes, checkNodeHealth } from "@/lib/telecom/telecom-actions";
 import { useResource } from "@/lib/use-resource";
@@ -70,7 +71,7 @@ export function NodesView() {
           <p className="text-[13px] text-ink-2">No nodes are configured yet.</p>
         </div>
       ) : (
-        <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+        <ScrollRegion label="Nodes table" className="rounded-lg border border-line bg-surface">
           <table className="w-full text-left text-[13px]">
             <thead>
               <tr className="border-b border-line text-[11px] uppercase tracking-wide text-muted">
@@ -113,7 +114,7 @@ export function NodesView() {
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       )}
 
       {actionError && <p role="alert" className="mt-3 text-[12px] text-danger">{actionError}</p>}

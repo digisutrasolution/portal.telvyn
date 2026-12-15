@@ -21,6 +21,7 @@ process.env.APP_ENCRYPTION_KEY ??= Buffer.alloc(32, 3).toString("base64");
 
 import { createApp } from "../src/main";
 import { ARGON2_OPTIONS } from "../src/auth/account-flows.service";
+import { spendGaugeKey } from "../src/fraud/reservations/spend-reservation.service";
 
 const prisma = fixturePrisma;
 const redis = new Redis(process.env.REDIS_URL!);
@@ -132,7 +133,8 @@ describe("consumes real policies + kill-switch", () => {
     const a = await provision("aza", "admin");
     // Seed the live per-day reserved gauge directly (the real call path that
     // would place reservations is a later slice); the preview must read it.
-    await redis.set(`fraud:spend:${a.tenantId}:USD:DAILY`, "5000"); // per-currency gauge (F-BC-08); the limit below defaults to USD
+    // Per-currency (F-BC-08), window-stamped (F-S13-RR-01) gauge; the limit below defaults to USD.
+    await redis.set(spendGaugeKey(a.tenantId, "USD", "DAILY", new Date()), "5000", "EX", 600);
     await request(http).post("/v1/fraud/policies/spend-limits").set(auth(a.token)).send({ period: "DAILY", amountMicros: 1000 }).expect(201);
     const r = await request(http).post(PREVIEW).set(auth(a.token)).send({ destination: "+14155550123" }).expect(200);
     expect(r.body.decision).toBe("DENY");

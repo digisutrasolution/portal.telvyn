@@ -4,6 +4,7 @@ import * as React from "react";
 import { Globe } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import type { Region } from "@/lib/contracts";
 import { listRegions } from "@/lib/telecom/telecom-actions";
 import { useResource } from "@/lib/use-resource";
@@ -35,7 +36,7 @@ export function RegionsView() {
           <p className="text-[13px] text-ink-2">No regions are configured yet.</p>
         </div>
       ) : (
-        <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+        <ScrollRegion label="Regions table" className="rounded-lg border border-line bg-surface">
           <table className="w-full text-left text-[13px]">
             <thead>
               <tr className="border-b border-line text-[11px] uppercase tracking-wide text-muted">
@@ -58,7 +59,7 @@ export function RegionsView() {
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       )}
     </section>
   );
