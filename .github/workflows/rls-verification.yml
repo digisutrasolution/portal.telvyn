@@ -1,0 +1,277 @@
+# Step 13 — RLS verification lane (ADR-0030 Proposed; docs/ADR/drafts/RLS-TXN-TENANT-CONTEXT.md).
+#
+# VERIFICATION ONLY. Applies the A1-shaped RLS policy set to a FRESH EPHEMERAL PostgreSQL 18
+# service of this job (database telvyn_rls_verify, published on 55433) and runs the DB-level
+# RLS gates through the guarded `ci-rls` profile. Nothing here is a migration, nothing is
+# applied to any other database, and production RLS is NOT activated.
+#
+# NOT a required check (the ruleset is unchanged) and independent of ci.yml.
+#
+# Identity model (GOV-AUTH-001): every database session is a REAL LOGIN of its role over TCP
+# with a per-run, masked password — telvyn_migrator applies migrations and the policy set
+# (through SET ROLE inside a deployment window that is closed again), telvyn_app /
+# telvyn_authn / telvyn_finance / telvyn_fixture run the gates. The bootstrap administrator
+# only creates roles, grants, markers and the parent rows; it never produces privilege
+# evidence. Gates 7.4 (full application E2E with RLS on) and the HTTP part of 7.5 are BLOCKED
+# — main has no RLS data path — and are not attempted here.
+name: RLS verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/db/rls-verification/**"
+      - "apps/api/test/rls/**"
+      - "apps/api/test/e2e-target-guard.ts"
+      - "apps/api/test/rls-target-guard.unit.test.ts"
+      - "apps/api/test/rls-lane-static.unit.test.ts"
+      - "apps/api/vitest.rls.config.ts"
+      - "apps/api/prisma/migrations/**"
+      - "apps/api/prisma/schema.prisma"
+      - "scripts/db/ci-bootstrap-roles.sql"
+      - "scripts/db/trust-roles-bootstrap.sql"
+      - "scripts/db/ci-bootstrap-grants.sql"
+      - ".github/workflows/rls-verification.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rls-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rls-gates:
+    name: RLS DB-level gates (ci-rls, ephemeral)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: telvyn
+          POSTGRES_PASSWORD: telvyn_dev
+          POSTGRES_DB: telvyn_rls_verify
+        # Published on 55433 (container port 5432): never a protected port, and distinct
+        # from the ci-ephemeral profile's 55432 so the two profiles can never name each other.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U telvyn -d telvyn_rls_verify"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 56380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Ephemeral service administrator (same public dev credential as ci.yml's service).
+      # Never exported as DATABASE_URL; used only by the bootstrap / apply-window / check steps.
+      CI_PG_ADMIN_URL: postgresql://telvyn:telvyn_dev@localhost:55433/telvyn_rls_verify
+      REDIS_URL: redis://localhost:56380
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Prisma generate
+        env:
+          DATABASE_URL: ${{ env.CI_PG_ADMIN_URL }} # generate reads the var; it does not connect
+        run: pnpm --filter @telvyn/api exec prisma generate
+
+      - name: Verify RLS verification target
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "Refusing: not GitHub Actions."; exit 1; fi
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF current_setting('server_version_num')::int < 180000 THEN
+              RAISE EXCEPTION 'target: PostgreSQL % (< 18)', current_setting('server_version');
+            END IF;
+            IF current_database() <> 'telvyn_rls_verify' OR current_user <> 'telvyn' THEN
+              RAISE EXCEPTION 'target: wrong database or bootstrap user';
+            END IF;
+            IF inet_server_port() <> 5432 THEN
+              RAISE EXCEPTION 'target: unexpected server port %', inet_server_port();
+            END IF;
+            IF (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public') <> 0 THEN
+              RAISE EXCEPTION 'target: database is not fresh';
+            END IF;
+          END $$;
+          SQL
+
+      - name: Bootstrap restricted roles, mark the instance, create the A1 verification roles
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=telvyn_rls_verify \
+            -f scripts/db/ci-bootstrap-roles.sql
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v confirm_target=1 -v db_name=telvyn_rls_verify \
+            -f scripts/db/trust-roles-bootstrap.sql
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_rls=1 \
+            -f scripts/db/rls-verification/ci-rls-mark-instance.sql
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 \
+            -f scripts/db/rls-verification/ci-rls-roles.sql
+
+      - name: Per-run login passwords (masked)
+        run: |
+          set -euo pipefail
+          MIG_PW="$(openssl rand -hex 24)"
+          APP_PW="$(openssl rand -hex 24)"
+          AUTHN_PW="$(openssl rand -hex 24)"
+          FINANCE_PW="$(openssl rand -hex 24)"
+          FIX_PW="$(openssl rand -hex 24)"
+          for p in "$MIG_PW" "$APP_PW" "$AUTHN_PW" "$FINANCE_PW" "$FIX_PW"; do echo "::add-mask::$p"; done
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 \
+            -c "ALTER ROLE telvyn_migrator PASSWORD '$MIG_PW'" \
+            -c "ALTER ROLE telvyn_app PASSWORD '$APP_PW'" \
+            -c "ALTER ROLE telvyn_authn PASSWORD '$AUTHN_PW'" \
+            -c "ALTER ROLE telvyn_finance PASSWORD '$FINANCE_PW'" \
+            -c "ALTER ROLE telvyn_fixture PASSWORD '$FIX_PW'" > /dev/null
+          {
+            echo "MIGRATOR_DATABASE_URL=postgresql://telvyn_migrator:$MIG_PW@localhost:55433/telvyn_rls_verify"
+            echo "RLS_APP_URL=postgresql://telvyn_app:$APP_PW@localhost:55433/telvyn_rls_verify"
+            echo "RLS_AUTHN_URL=postgresql://telvyn_authn:$AUTHN_PW@localhost:55433/telvyn_rls_verify"
+            echo "RLS_FINANCE_URL=postgresql://telvyn_finance:$FINANCE_PW@localhost:55433/telvyn_rls_verify"
+            echo "RLS_FIXTURE_URL=postgresql://telvyn_fixture:$FIX_PW@localhost:55433/telvyn_rls_verify"
+          } >> "$GITHUB_ENV"
+
+      - name: Ledger deployment window (pre)
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v db_name=telvyn_rls_verify -v allow_ci=1 \
+            -f scripts/db/ledger-migration-pre.sql
+
+      - name: Apply the 54 repository migrations + seed (as telvyn_migrator)
+        env:
+          DATABASE_URL: ${{ env.MIGRATOR_DATABASE_URL }}
+        run: |
+          pnpm --filter @telvyn/api exec prisma migrate deploy
+          pnpm --filter @telvyn/api exec prisma db seed
+
+      - name: Ledger deployment window (post)
+        if: always()
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v db_name=telvyn_rls_verify -v allow_ci=1 \
+            -f scripts/db/ledger-migration-post.sql
+
+      - name: Runtime grants (telvyn_app)
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=telvyn_rls_verify \
+            -f scripts/db/ci-bootstrap-grants.sql
+
+      - name: Baseline drift + privilege checks (before RLS)
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/ledger-drift-check.sql
+          psql "$RLS_APP_URL" -v ON_ERROR_STOP=1 -f scripts/db/ci-privilege-check.sql
+
+      - name: RLS deployment window (pre)
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/rls-verification/ci-rls-window-pre.sql
+
+      - name: Apply the RLS policy set to this ephemeral DB (as the telvyn_migrator login)
+        run: |
+          set -euo pipefail
+          psql "$MIGRATOR_DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f scripts/db/rls-verification/ci-rls-apply.sql
+
+      - name: RLS deployment window (post)
+        if: always()
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/rls-verification/ci-rls-window-post.sql
+
+      - name: Parent fixture rows + RLS invariants
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -1 -f scripts/db/rls-verification/ci-rls-fixtures.sql
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/rls-verification/ci-rls-checks.sql | tee rls-checks.txt
+
+      - name: Drift + privilege checks (after RLS — unchanged scripts must still pass)
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -f scripts/db/ledger-drift-check.sql
+          psql "$RLS_APP_URL" -v ON_ERROR_STOP=1 -f scripts/db/ci-privilege-check.sql
+
+      - name: Mark Redis (ci-rls)
+        env:
+          GITHUB_ACTIONS: "true"
+          CI: "true"
+          TELVYN_RLS_VERIFICATION: "1"
+          TELVYN_E2E_PROFILE: ci-rls
+          DATABASE_URL: ${{ env.RLS_APP_URL }}
+          E2E_FIXTURE_DATABASE_URL: ${{ env.RLS_FIXTURE_URL }}
+          AUTHN_DATABASE_URL: ${{ env.RLS_AUTHN_URL }}
+          FINANCE_DATABASE_URL: ${{ env.RLS_FINANCE_URL }}
+        run: pnpm --filter @telvyn/api e2e:mark-redis
+
+      - name: RLS DB-level gates (guarded ci-rls lane)
+        env:
+          GITHUB_ACTIONS: "true"
+          CI: "true"
+          TELVYN_RLS_VERIFICATION: "1"
+          TELVYN_E2E_PROFILE: ci-rls
+          DATABASE_URL: ${{ env.RLS_APP_URL }}
+          E2E_FIXTURE_DATABASE_URL: ${{ env.RLS_FIXTURE_URL }}
+          AUTHN_DATABASE_URL: ${{ env.RLS_AUTHN_URL }}
+          FINANCE_DATABASE_URL: ${{ env.RLS_FINANCE_URL }}
+        run: |
+          set -euo pipefail
+          pnpm --filter @telvyn/api exec vitest run --config vitest.rls.config.ts \
+            --reporter=verbose --reporter=json --outputFile.json=rls-gates.json
+
+      - name: Gate summary
+        if: always()
+        run: |
+          {
+            echo "## RLS verification (ci-rls, ephemeral) — verification only, production RLS not activated"
+            echo
+            if [ -f rls-checks.txt ]; then echo '```'; grep -E 'CI_RLS|billing_definers' rls-checks.txt || true; echo '```'; fi
+            if [ -f apps/api/rls-gates.json ]; then
+              node -e '
+                const r = require("./apps/api/rls-gates.json");
+                const by = {};
+                for (const f of r.testResults) for (const t of f.assertionResults) {
+                  const g = (t.ancestorTitles[0] || "?"); by[g] ??= { passed: 0, failed: 0, skipped: 0 };
+                  by[g][t.status === "passed" ? "passed" : t.status === "failed" ? "failed" : "skipped"]++;
+                }
+                console.log("| gate | passed | failed | skipped |\n|---|---|---|---|");
+                for (const [g, c] of Object.entries(by)) console.log(`| ${g} | ${c.passed} | ${c.failed} | ${c.skipped} |`);
+                console.log(`\nTotal: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);
+              '
+            else
+              echo "Gate run produced no report (the lane did not start or Gate A/B refused)."
+            fi
+            echo
+            echo "7.4 full application E2E with RLS on: BLOCKED (no RLS data path on main). 7.5 HTTP suite: BLOCKED. 7.6 latency: NOT RUN."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rls-verification-evidence
+          path: |
+            rls-checks.txt
+            apps/api/rls-gates.json
+          if-no-files-found: warn
+          retention-days: 30

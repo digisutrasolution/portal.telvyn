@@ -46,6 +46,18 @@
  *                   the GitHub Actions runtime variables AND the CI-bootstrap
  *                   markers verified in Gate B — the profile name alone, CI=true,
  *                   NODE_ENV=test or a database name never authorize a target.
+ *   ci-rls          Step 13 (ADR-0030 A1, verification only): the GitHub Actions service
+ *                   containers of .github/workflows/rls-verification.yml (PG published on
+ *                   55433, DB telvyn_rls_verify; Redis published on 56380 db 0). Kept in
+ *                   a SEPARATE registry (RLS_VERIFICATION_PROFILES) so the five profiles
+ *                   above are byte-for-byte unchanged. Requires the GitHub Actions runtime
+ *                   variables plus TELVYN_RLS_VERIFICATION=1, the non-owner fixture role
+ *                   telvyn_fixture, and in Gate B additionally: server port 5432, every
+ *                   migration's checksum equal to the repository file, a NOLOGIN table
+ *                   owner with no member, FORCE RLS on exactly the protected set, no
+ *                   object owned by any test LOGIN role, and a restricted fixture role.
+ *                   Only test/rls/rls-global-setup.ts supplies that evidence; the ordinary
+ *                   E2E lane cannot use this profile (Gate B fails closed without it).
  *
  * This is a safety interlock against operator/config mistakes. It is not a
  * security boundary against a privileged or malicious operator, who can always
@@ -56,6 +68,9 @@
 import { createHash } from "node:crypto";
 
 export type E2eProfileName = "local-verify" | "verify-clean" | "ws-a" | "ws-e" | "ci-ephemeral";
+/** Step 13: RLS verification profiles (separate registry; see RLS_VERIFICATION_PROFILES). */
+export type RlsProfileName = "ci-rls";
+export type AnyProfileName = E2eProfileName | RlsProfileName;
 
 interface PgExpectation {
   hosts: readonly string[];
@@ -74,7 +89,7 @@ interface RedisExpectation {
   db: number;
 }
 export interface E2eProfile {
-  name: E2eProfileName;
+  name: AnyProfileName;
   pg: PgExpectation;
   redis: RedisExpectation;
   /** Value of the DB-level setting `telvyn.e2e_instance` on the target database. */
@@ -83,6 +98,18 @@ export interface E2eProfile {
   redisMarker: string;
   /** Extra environment preconditions (beyond the profile variable). */
   requireEnv: Readonly<Record<string, string>>;
+  /** Step 13: present only on RLS verification profiles; adds Gate B checks (verifyRlsProfile). */
+  rls?: RlsExpectation;
+}
+
+/** Step 13 (ADR-0030 A1): extra Gate B expectations of an RLS verification profile. */
+export interface RlsExpectation {
+  /** Server-side port (inet_server_port()) of the service container. */
+  serverPort: number;
+  /** The NOLOGIN owner of every protected table (ADR-0030 §11 A1.2). */
+  ownerRole: string;
+  /** Exactly the tables that carry ENABLE + FORCE ROW LEVEL SECURITY. */
+  protectedTables: readonly string[];
 }
 
 /** Ports that are never a valid E2E target in ANY profile: native/legacy (5432/6379),
@@ -152,6 +179,44 @@ export const E2E_PROFILES: Readonly<Record<E2eProfileName, E2eProfile>> = {
     dbMarker: "telvyn-e2e/ci-ephemeral",
     redisMarker: "telvyn-e2e/ci-ephemeral",
     requireEnv: { GITHUB_ACTIONS: "true", CI: "true" },
+  },
+};
+
+/** Step 13 (ADR-0030 A1 verification): the step-1 protected set of the RLS verification lane. */
+export const RLS_PROTECTED_TABLES: readonly string[] = [
+  "SipTrunk",
+  "RoutingProfile",
+  "LcrPolicy",
+  "SpendLimit",
+  "VelocityLimit",
+  "DestinationRule",
+  "SpendReservation",
+  "FraudEvent",
+];
+
+/**
+ * Step 13: RLS verification profiles. A SEPARATE registry, so E2E_PROFILES (and every
+ * check that iterates it) is unchanged. ci-rls differs from ci-ephemeral in every
+ * target dimension (ports, database, markers) and in its fixture identity: the A1.4
+ * non-owner role telvyn_fixture, never the table-owning deploy role.
+ */
+export const RLS_VERIFICATION_PROFILES: Readonly<Record<RlsProfileName, E2eProfile>> = {
+  "ci-rls": {
+    name: "ci-rls",
+    pg: {
+      hosts: ["localhost", "127.0.0.1"],
+      port: 55433,
+      database: "telvyn_rls_verify",
+      appUser: "telvyn_app",
+      fixtureUser: "telvyn_fixture",
+      authnUser: "telvyn_authn",
+      financeUser: "telvyn_finance",
+    },
+    redis: { hosts: ["localhost", "127.0.0.1"], port: 56380, db: 0 },
+    dbMarker: "telvyn-e2e/ci-rls",
+    redisMarker: "telvyn-e2e/ci-rls",
+    requireEnv: { GITHUB_ACTIONS: "true", CI: "true", TELVYN_RLS_VERIFICATION: "1" },
+    rls: { serverPort: 5432, ownerRole: "telvyn_schema_owner", protectedTables: RLS_PROTECTED_TABLES },
   },
 };
 
@@ -259,7 +324,7 @@ function parseRedis(raw: string | undefined, exp: RedisExpectation): RedisTarget
 }
 
 export function fingerprintOf(
-  profile: E2eProfileName,
+  profile: AnyProfileName,
   app: PgTarget,
   fixture: PgTarget,
   redis: RedisTarget,
@@ -278,8 +343,11 @@ export function validateGateA(env: Env): GateAResult {
   const name = env.TELVYN_E2E_PROFILE;
   if (name === undefined || name === "") failA("MISSING_PROFILE", "TELVYN_E2E_PROFILE must be set (local-verify | verify-clean | ws-a | ws-e | ci-ephemeral).");
   if (RETIRED_PROFILES.includes(name as string)) failA("RETIRED_PROFILE", `profile ${name as string} is retired; its targets are protected.`);
-  if (!Object.prototype.hasOwnProperty.call(E2E_PROFILES, name as string)) failA("INVALID_PROFILE", "TELVYN_E2E_PROFILE is not a known profile.");
-  const profile = E2E_PROFILES[name as E2eProfileName];
+  // Step 13: an RLS verification profile is looked up in its own registry; every other
+  // name follows the unchanged E2E_PROFILES path.
+  const isRlsProfile = Object.prototype.hasOwnProperty.call(RLS_VERIFICATION_PROFILES, name as string);
+  if (!isRlsProfile && !Object.prototype.hasOwnProperty.call(E2E_PROFILES, name as string)) failA("INVALID_PROFILE", "TELVYN_E2E_PROFILE is not a known profile.");
+  const profile = isRlsProfile ? RLS_VERIFICATION_PROFILES[name as RlsProfileName] : E2E_PROFILES[name as E2eProfileName];
   for (const [k, v] of Object.entries(profile.requireEnv)) {
     if (env[k] !== v) failA("PROFILE_PRECONDITION", `profile ${profile.name} requires ${k}=${v}.`);
   }
@@ -341,6 +409,31 @@ export interface GateBProbes {
   financeIdentity(): Promise<PgIdentityRow>;
   migrationState(): Promise<MigrationState>;
   redisIdentity(): Promise<RedisIdentity>;
+  /** Step 13, RLS verification profiles only (read-only; RLS_STATE_SQL). */
+  rlsState?(): Promise<RlsStateRow>;
+  /** Step 13, RLS verification profiles only (read-only; MIGRATION_CHECKSUM_SQL). */
+  migrationChecksums?(): Promise<MigrationChecksumRow[]>;
+}
+/** Step 13: catalog state read by RLS_STATE_SQL (counts are plain numbers). */
+export interface RlsStateRow {
+  /** The owner role exists, is NOLOGIN and holds no elevated attribute. */
+  ownerRestricted: boolean;
+  /** Members of the owner role (any option) — 0 at rest. */
+  ownerMembers: number;
+  /** Protected tables owned by the owner role with ENABLE + FORCE RLS. */
+  protectedForced: number;
+  /** Relations with RLS enabled outside the protected set (any schema). */
+  rlsOutsideScope: number;
+  /** Relations, functions and schemas owned by any of the four test LOGIN roles. */
+  testRoleOwned: number;
+  /** LOGIN roles with BYPASSRLS or SUPERUSER other than the database owner (bootstrap admin). */
+  loginBypass: number;
+  /** A test LOGIN role (or the deploy role) is a member of the owner role. */
+  memberOfOwner: boolean;
+}
+export interface MigrationChecksumRow {
+  name: string;
+  checksum: string;
 }
 export interface GateBResult {
   serverPort: number | null;
@@ -381,11 +474,107 @@ FROM pg_roles r WHERE r.rolname = current_user`;
 export const MIGRATION_STATE_SQL = `SELECT migration_name AS name, (finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok
 FROM "_prisma_migrations"`;
 
+/** Step 13: applied migrations and their checksums (read-only; RLS verification profiles only). */
+export const MIGRATION_CHECKSUM_SQL = `SELECT migration_name AS name, checksum
+FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`;
+
+const SQL_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const sqlList = (names: readonly string[]): string => {
+  for (const n of names) if (!SQL_IDENT.test(n)) throw new Error("rlsStateSql: unexpected identifier");
+  return names.map((n) => `'${n}'`).join(", ");
+};
+
+/**
+ * Step 13: read-only catalog probe for an RLS verification profile. The identifiers come
+ * only from the fixed profile definition (validated as plain identifiers), never from the
+ * environment.
+ */
+export function rlsStateSql(profile: E2eProfile): string {
+  const rls = profile.rls;
+  if (!rls) throw new Error("rlsStateSql: not an RLS verification profile");
+  const owner = sqlList([rls.ownerRole]);
+  const tables = sqlList(rls.protectedTables);
+  const users = sqlList([profile.pg.appUser, profile.pg.fixtureUser, profile.pg.authnUser, profile.pg.financeUser]);
+  return `SELECT
+  EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${owner} AND NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+            AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication) AS "ownerRestricted",
+  (SELECT count(*)::int FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE g.rolname = ${owner}) AS "ownerMembers",
+  (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname IN (${tables})
+       AND pg_get_userbyid(c.relowner) = ${owner} AND c.relrowsecurity AND c.relforcerowsecurity) AS "protectedForced",
+  (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relrowsecurity AND NOT (n.nspname = 'public' AND c.relname IN (${tables}))) AS "rlsOutsideScope",
+  ((SELECT count(*) FROM pg_class WHERE pg_get_userbyid(relowner) IN (${users}))
+   + (SELECT count(*) FROM pg_proc WHERE pg_get_userbyid(proowner) IN (${users}))
+   + (SELECT count(*) FROM pg_namespace WHERE pg_get_userbyid(nspowner) IN (${users})))::int AS "testRoleOwned",
+  (SELECT count(*)::int FROM pg_roles r WHERE r.rolcanlogin AND (r.rolbypassrls OR r.rolsuper)
+     AND r.oid <> (SELECT datdba FROM pg_database WHERE datname = current_database())) AS "loginBypass",
+  EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname IN (${users}, 'telvyn_migrator')
+            AND pg_has_role(r.oid, (SELECT oid FROM pg_roles WHERE rolname = ${owner}), 'MEMBER')) AS "memberOfOwner"`;
+}
+
+/**
+ * Step 13 — the additional Gate B checks of an RLS verification profile (ADR-0030 A1).
+ * Runs only when the profile carries `rls`; no existing profile does.
+ */
+async function verifyRlsProfile(
+  p: E2eProfile,
+  app: PgIdentityRow,
+  fix: PgIdentityRow,
+  probes: GateBProbes,
+  expectedMigrations: readonly string[],
+  expectedChecksums: ReadonlyMap<string, string> | undefined,
+): Promise<void> {
+  const rls = p.rls as RlsExpectation;
+  const stateProbe = probes.rlsState;
+  const checksumProbe = probes.migrationChecksums;
+  if (!stateProbe || !checksumProbe || !expectedChecksums) {
+    failB("RLS_PROFILE_INCOMPLETE", `profile ${p.name} requires the RLS state probe, the checksum probe and the repository checksums; refusing (use the RLS verification lane).`);
+  }
+  if (app.serverPort !== rls.serverPort) failB("WRONG_SERVER_PORT", `server port is not the ${p.name} service port ${rls.serverPort}.`);
+  if (fix.canCreateRole || fix.canCreateDb || fix.bypassRls || fix.canCreateInDatabase || fix.memberOfPrivileged) {
+    failB("FIXTURE_ROLE_NOT_RESTRICTED", "the fixture role holds privileges a non-owner fixture identity must not have.");
+  }
+
+  const expected = expectedChecksums as ReadonlyMap<string, string>;
+  if (expected.size !== expectedMigrations.length || expectedMigrations.some((m) => !expected.has(m))) {
+    failB("RLS_PROFILE_INCOMPLETE", "repository checksums do not cover exactly the repository migrations.");
+  }
+  const rows = await probe("migration checksum", () => (checksumProbe as NonNullable<GateBProbes["migrationChecksums"]>)());
+  const applied = new Map<string, string>(rows.map((r) => [r.name, r.checksum] as [string, string]));
+  if (applied.size !== rows.length) failB("MIGRATION_CHECKSUM_MISMATCH", "a migration is recorded more than once.");
+  for (const name of applied.keys()) {
+    if (!expected.has(name)) failB("MIGRATION_UNEXPECTED", "the target has an applied migration that is not in the repository.");
+  }
+  for (const [name, sum] of expected) {
+    if (applied.get(name) !== sum) failB("MIGRATION_CHECKSUM_MISMATCH", "an applied migration's checksum differs from the repository file.");
+  }
+
+  const s = await probe("RLS state", () => (stateProbe as NonNullable<GateBProbes["rlsState"]>)());
+  if (!s.ownerRestricted) failB("RLS_OWNER_NOT_RESTRICTED", `the table owner role ${rls.ownerRole} is missing, can log in, or holds an elevated attribute.`);
+  if (s.ownerMembers !== 0) failB("RLS_OWNER_HAS_MEMBERS", `the table owner role has ${s.ownerMembers} member(s); a deployment window is open.`);
+  if (s.memberOfOwner) failB("RLS_OWNER_HAS_MEMBERS", "a test or deploy LOGIN role is a member of the table owner role.");
+  if (s.protectedForced !== rls.protectedTables.length) {
+    failB("RLS_PROTECTED_TABLE_STATE", `${s.protectedForced} of ${rls.protectedTables.length} protected tables are owner-moved with ENABLE + FORCE RLS.`);
+  }
+  if (s.rlsOutsideScope !== 0) failB("RLS_SCOPE_EXCEEDED", `RLS is enabled on ${s.rlsOutsideScope} relation(s) outside the protected set.`);
+  if (s.testRoleOwned !== 0) failB("TEST_ROLE_OWNS_OBJECTS", `test LOGIN roles own ${s.testRoleOwned} object(s).`);
+  if (s.loginBypass !== 0) failB("LOGIN_BYPASS_ROLE", `${s.loginBypass} LOGIN role(s) other than the bootstrap administrator hold BYPASSRLS or SUPERUSER.`);
+}
+
 /**
  * Gate B — post-connection identity. `expectedMigrations` are the migration
  * directory names in the repository; every one must be applied and finished.
+ * Step 13: `expectedChecksums` (migration name → sha256 of its migration.sql) is
+ * required — together with the optional RLS probes — only by RLS verification
+ * profiles; every existing profile ignores it.
  */
-export async function verifyGateB(a: GateAResult, probes: GateBProbes, expectedMigrations: readonly string[]): Promise<GateBResult> {
+export async function verifyGateB(
+  a: GateAResult,
+  probes: GateBProbes,
+  expectedMigrations: readonly string[],
+  expectedChecksums?: ReadonlyMap<string, string>,
+): Promise<GateBResult> {
   const p = a.profile;
   const app = await probe("application database", () => probes.appIdentity());
   const fix = await probe("fixture database", () => probes.fixtureIdentity());
@@ -437,6 +626,9 @@ export async function verifyGateB(a: GateAResult, probes: GateBProbes, expectedM
   const r = await probe("redis", () => probes.redisIdentity());
   if (r.db !== p.redis.db) failB("WRONG_REDIS_DB", "Redis connection is on an unexpected logical DB.");
   if (r.marker !== p.redisMarker) failB(r.marker ? "WRONG_REDIS_MARKER" : "MISSING_REDIS_MARKER", `Redis does not carry the ${p.name} test-instance marker.`);
+
+  // Step 13: additional checks for RLS verification profiles only.
+  if (p.rls) await verifyRlsProfile(p, app, fix, probes, expectedMigrations, expectedChecksums);
 
   return { serverPort: app.serverPort, migrations: mig.applied.length };
 }

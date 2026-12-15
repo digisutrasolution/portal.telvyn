@@ -9,26 +9,29 @@
   ADR-0023 (financial trust boundary), ADR-0024 (financial permission governance), ADR-0025
   (process isolation: `telvyn_app` / `telvyn_authn` / `telvyn_finance`), ADR-0026..0028 (funding,
   balances, reconciliation — SECURITY DEFINER entry points owned by NOLOGIN roles).
-- **Tracks:** SEC-RLS-001, RR-5.
+- **Tracks:** SEC-RLS-001, RR-5. **Step 13 amendment A1 (§11): owner-approved design direction
+  (2026-12-15), Proposed**; formal acceptance is owner-gated and the ADR as a whole stays Proposed.
 
 ## 1. Context
 
 ADR-0004 promised three layers: server-derived tenant context, the mandatory scoped Prisma client,
 and PostgreSQL RLS as defense-in-depth. ADR-0005 deferred layer 3 because of three blockers.
-Status of those blockers at `main` `f32a378` (SOURCE-INSPECTED):
+Status of those blockers at `main` `81a0ec6` (54 migrations; SOURCE-INSPECTED, Step 13 review of §11):
 
 | ADR-0005 blocker | Status now |
 |---|---|
-| 1. App runs as the table owner | **Resolved.** Tables are owned by `telvyn_migrator`; the API runs as `telvyn_app` (LOGIN, `NOBYPASSRLS`, `NOINHERIT`, no ownership) — `scripts/db/ci-bootstrap-roles.sql`, checked by `ci-privilege-check.sql`. |
+| 1. App runs as the table owner | **Resolved for the runtime; open for the owner until A1 (§11).** The API runs as `telvyn_app` (LOGIN, `NOBYPASSRLS`, `NOINHERIT`). No runtime role owns any object (`scripts/db/ci-bootstrap-roles.sql`, checked by `ci-privilege-check.sql`). Tables are still owned by the LOGIN deploy role `telvyn_migrator`; A1 moves them to the NOLOGIN owner `telvyn_schema_owner`. |
 | 2. Per-transaction GUC wiring under Prisma pooling | **Open.** No `set_config('app.tenant_id', …, true)` path exists. |
-| 3. System/admin/worker cross-tenant access undesigned | **Open, and now real:** PLATFORM-tenant routes read across tenants (`/v1/platform/*`), fraud maintenance sweeps and node-health evaluation iterate globally, and the finance service runs SECURITY DEFINER functions owned by `telvyn_ledger_fn` / `telvyn_fin_gov`. |
+| 3. System/admin/worker cross-tenant access undesigned | **Open, and now real:** PLATFORM-tenant routes read across tenants (`/v1/platform/*`), fraud maintenance sweeps and node-health evaluation iterate globally, and the finance service runs SECURITY DEFINER functions owned by the NOLOGIN roles `telvyn_ledger_fn` / `telvyn_fin_gov` / `telvyn_recon_fn` (migration `20261210000000_recon_owner_role`) / `telvyn_identity_fn` (migration `20261210000500_email_verification_binding`). |
 
 `apps/api/prisma/rls/enable-rls.sql` (staged, never applied) covers only `Membership`, `Role`,
 `AuditLog`, and its policy casts `current_setting('app.tenant_id', true)::uuid` directly — which
 **errors** (not "matches nothing") once a session has ever set and then reset the GUC, because a
 reset custom GUC reads back as `''`. It must not be applied as is.
 
-Tenant-bearing tables (schema scan, 31 models with `tenantId`): required owner —
+Tenant-bearing tables (schema scan at 54 migrations: 31 models with `tenantId`, unchanged since
+migration 47; migrations 48–54 add no table, migration 54 adds `SpendReservation.requestFingerprint`
+and `admittedAt` and makes `currency` nullable): required owner —
 `Membership`, `SipTrunk`, `RoutingProfile`, `LcrPolicy`, `FraudEvent`, `SpendLimit`, `VelocityLimit`,
 `DestinationRule`, `SpendReservation`, `BillingAccount`, `StepUpGrant`, `StepUpConfirmation`,
 `FinancialAuditEvent`, `BillingAccountTransition`, `LedgerPostingAuthorization`,
@@ -37,14 +40,23 @@ Tenant-bearing tables (schema scan, 31 models with `tenantId`): required owner �
 `EngineResourceAssignment`, `HealthEvent`, `Carrier`, `Did`, `TelecomCredential`,
 `TelecomConfigVersion`, `KillSwitch`, `LedgerAccount`, `IdempotencyKey`.
 
+Eight further tenant-reference columns are not named `tenantId`: `LedgerTransaction.ownerTenantId`;
+`FinancialPermissionRequest.requesterTenantId` and `.subjectTenantId`;
+`FinancialPermissionEvent.actorTenantId`; `actorTenantId` on `BillingAccountTransition`,
+`FinancialAuditEvent` and `LedgerPostingAuthorization`; `PrepaidFundingRequest.requesterTenantId`.
+Their policy shape is decided in rollout step 3 (§9).
+
 ## 2. Decision (proposed)
 
 Enforce tenant isolation **in PostgreSQL** for every tenant-owned table, as a second, independent
 control under the application layer (which remains mandatory and primary). Principles:
 
 1. **Fail closed.** No tenant context ⇒ zero rows readable, every write refused.
-2. **No unrestricted bypass.** No LOGIN role has `BYPASSRLS`, owns a protected table, or has a
-   `USING (true)` policy. Cross-tenant capability exists only inside narrow SECURITY DEFINER
+2. **No unrestricted bypass.** No LOGIN role has `BYPASSRLS` or `SUPERUSER` (the environment
+   bootstrap superuser excepted; it is outside the threat model, §11 A1.1). No LOGIN role owns a
+   protected table or holds a standing membership in its owner. No LOGIN role has a `USING (true)`
+   policy. Protected tables are owned by the NOLOGIN role `telvyn_schema_owner`; the deploy login acts
+   as that owner only inside the deployment window (§5, §11 A1.2). Cross-tenant capability exists only inside narrow SECURITY DEFINER
    functions owned by NOLOGIN roles, each doing its own authorization and audit (§5).
 3. **Context is server-minted.** The GUC value comes only from the verified session `tid`
    (ADR-0004), never from client input — set by the data path, not by handlers.
@@ -59,7 +71,7 @@ control under the application layer (which remains mandatory and primary). Princ
 | `app.user_id` | same | the authenticated user (identity tables, §6) |
 
 All policies read context through two `STABLE` SQL helpers in a dedicated schema `telvyn_rls`,
-owned by `telvyn_migrator`, `EXECUTE` granted only to runtime roles:
+owned by `telvyn_schema_owner` (NOLOGIN, §11 A1.2), `EXECUTE` granted only to the roles that have policies:
 
 ```sql
 CREATE FUNCTION telvyn_rls.tenant_id() RETURNS uuid LANGUAGE sql STABLE PARALLEL SAFE
@@ -80,8 +92,10 @@ statement (InitPlan), keeping the existing `tenantId` indexes usable.
   `$transaction` get the `set_config` as the first statement of that same transaction.
 - Context source: the AsyncLocalStorage `TenantContext` that `TenantGuard` already fills — the
   same single source ADR-0004 uses; no new trust input.
-- Transaction-local settings never leak across pooled connections (safe with PgBouncer
-  transaction pooling; no session-level `SET`).
+- Transaction-local settings never leak across pooled connections. Proved on one pinned Prisma
+  connection (prototype E2E; Step 13 `ci-rls` gate [REUSE]); PgBouncer transaction pooling is
+  **asserted, not yet tested**. There is no session-level `SET`. The transaction model and the
+  context source are decided in ADR-0037 (reserved, draft: `docs/ADR/drafts/RLS-TXN-TENANT-CONTEXT.md`).
 - Cost: one extra statement in the same round trip batch per operation. The prototype (§9) measures
   p50/p95 on the E2E suite before any acceptance decision.
 - The existing app-layer scoping is **kept** — RLS is belt, the scoped client is braces.
@@ -90,16 +104,18 @@ statement (InitPlan), keeping the existing `tenantId` indexes usable.
 
 | Caller | Today | Under this ADR |
 |---|---|---|
-| PLATFORM-tenant reads (`/v1/platform/*`, global kill switch) | `telvyn_app` + PlatformGuard + permission | Through `SECURITY DEFINER` reader functions owned by a NOLOGIN `telvyn_platform_reader` (SELECT-only grants), which re-verify in-database that `app.user_id` is an ACTIVE member of an ACTIVE PLATFORM tenant holding the permission (pattern: `billing.financial_read_authorize`). Only this role gets a `USING (true)` **SELECT** policy; it cannot log in, no LOGIN role is its member, and its functions are the only entry points. |
+| PLATFORM-tenant reads (`/v1/platform/*`, global kill switch) | `telvyn_app` + PlatformGuard + permission | Through `SECURITY DEFINER` reader functions owned by a NOLOGIN `telvyn_platform_reader` (SELECT-only grants), which re-verify in-database that `app.user_id` is an ACTIVE member of an ACTIVE PLATFORM tenant holding the permission (pattern: `billing.financial_read_authorize`). Only this role gets a `USING (true)` **SELECT** policy; it cannot log in, no LOGIN role is its member, and its functions are the only entry points. (The prototype and the Step 13 `ci-rls` lane implement this role as `telvyn_rls_definer`; one name is chosen at implementation.) |
 | PLATFORM writes to system rows (`tenantId IS NULL`, ADR-0008) | app-layer `authorizeDualNatureWrite` | Policy `WITH CHECK (tenantId = tenant_id())` for tenant writes; NULL-owner rows writable only through definer functions owned by NOLOGIN `telvyn_platform_writer` with the same in-DB PLATFORM check. |
 | Workers / sweeps (fraud maintenance, node-health evaluator, future CDR/billing jobs) | global queries as `telvyn_app` | Iterate per tenant: list tenant ids from `Tenant` (not tenant-owned), then process each inside its own transaction with `app.tenant_id` set. Jobs carry the tenant id minted at enqueue; a worker never runs unscoped. Truly global maintenance uses a named definer function, never a role-wide bypass. |
-| Finance service definer functions (owners `telvyn_ledger_fn`, `telvyn_fin_gov`) | grants + in-function authorization | Each owner gets **per-table** policies matching exactly the access its functions already have (e.g. `FOR SELECT, INSERT` on ledger tables) — not `ALL`, not on unrelated tables. Their authorization logic is unchanged. `telvyn_finance` (LOGIN) itself gets no RLS bypass. |
-| Migrations (`telvyn_migrator`, table owner) | owner | `FORCE ROW LEVEL SECURITY` applies to the owner too; DDL is unaffected; any data migration must set the tenant GUC per tenant or run through a reviewed definer function. Not a runtime identity. |
+| Finance service definer functions (NOLOGIN owners `telvyn_ledger_fn`, `telvyn_fin_gov`, `telvyn_recon_fn`, `telvyn_identity_fn`) | grants + in-function authorization | Each owner gets **per-table** policies matching exactly the access its functions already have (e.g. `FOR SELECT, INSERT` on ledger tables) — not `ALL`, not on unrelated tables. Their authorization logic is unchanged. `telvyn_finance` (LOGIN) itself gets no RLS bypass. |
+| Migrations (`telvyn_migrator`, LOGIN deploy identity) | owner of every table | Owns no application table (only `_prisma_migrations`). Protected tables are owned by NOLOGIN `telvyn_schema_owner`; the migrator joins it `WITH ADMIN FALSE, INHERIT FALSE, SET TRUE` only inside the `ledger-migration-pre/post` window and makes changes after `SET ROLE telvyn_schema_owner`. `FORCE ROW LEVEL SECURITY` binds that owner role. DDL is unaffected; any data migration sets the tenant GUC per tenant or runs through a reviewed definer function. Not a runtime identity (§11 A1.2). |
 | Break-glass / support | none | Out of scope; would need its own ADR (time-boxed, dual-control, audited). |
 
 ## 6. Policy shapes
 
-- **Required-owner tables:** `ENABLE` + `FORCE`; one policy per command for `telvyn_app`:
+- **Required-owner tables:** `ENABLE` + `FORCE` (after the A1.2 ownership move, never before); one
+  policy per command for `telvyn_app` (and, on marked test databases only, the same shape for
+  `telvyn_fixture`, §11 A1.4):
   `USING ("tenantId" = (SELECT telvyn_rls.tenant_id()))` and the same `WITH CHECK`.
 - **Dual-nature tables** (`Carrier`, `TelecomCredential`, `Did`, `KillSwitch`, …): SELECT
   `USING ("tenantId" = tenant_id() OR "tenantId" IS NULL)`; INSERT/UPDATE/DELETE
@@ -119,16 +135,19 @@ statement (InitPlan), keeping the existing `tenantId` indexes usable.
 2. GUC set then reset in the same session ⇒ 0 rows, **no error** (the `NULLIF` case).
 3. Cross-tenant read/write with tenant A's GUC against tenant B rows ⇒ 0 rows / refused.
 4. Every existing E2E (full suite through `heavy-job.ps1`) green with RLS on; drift and privilege
-   checks extended (`ci-privilege-check.sql`: no LOGIN role has `rolbypassrls`, no LOGIN role owns a
-   protected table, no `USING (true)` policy for a LOGIN role; `ledger-drift-check.sql`: policy set pinned).
+   checks extended (`ci-privilege-check.sql`: no LOGIN role except the bootstrap superuser has
+   `rolbypassrls`; no LOGIN role owns a protected table or is a member of `telvyn_schema_owner` at rest;
+   no `USING (true)` policy for a LOGIN role or PUBLIC; `ledger-drift-check.sql`: policy set, owner =
+   `telvyn_schema_owner` and FORCE pinned per protected table; `telvyn_fixture` only on a marked database).
 5. Platform, worker and finance paths (§5) function; each is covered by a test that fails if the
    path is replaced by a direct unscoped query.
 6. Latency delta measured and recorded.
 
 ## 8. Consequences
 
-- Positive: an application-layer scoping bug can no longer leak another tenant's rows; the
-  isolation claim of ADR-0004 becomes true at the database.
+- Positive: an application-layer scoping bug can no longer leak another tenant's rows. This is the
+  **only** isolation claim at the database (§11 A1.1); it does not cover a compromised API or a stolen
+  runtime credential until the trusted-context ADR (§11 A1.6) is accepted and implemented.
 - Cost: a data-path refactor (§4), per-tenant worker iteration, definer readers for platform views,
   policy maintenance on every new tenant table (enforced by the extended drift check).
 - Risk: definer functions become a privileged surface — each needs `SET search_path`, in-function
@@ -139,15 +158,154 @@ statement (InitPlan), keeping the existing `tenantId` indexes usable.
 ## 9. Rollout (each step owner-gated; none authorised by this ADR)
 
 1. **Prototype (WS-E Phase 2, after C0 merge):** migrations in the WS-E block
-   (`20261211000000…`), allocated via `migration.ps1`; profile `ws-e` only; telecom + fraud
+   (`20261211000000…`), allocated via `migration.ps1`. Main has since passed that block
+   (`20261214090000`), so they are re-allocated after main's latest at integration; an applied
+   migration is never renamed; profile `ws-e` only; telecom + fraud
    required-owner tables first; gates §7.1–7.6.
+1b. **A1** (§11): NOLOGIN owner, `telvyn_fixture`, FORCE on the step-1 tables; gates §11 A1.7.
 2. Identity and dual-nature tables; platform definer readers.
 3. Financial tables with the finance owners' per-table policies (coordinated with WS-A).
 4. Production activation — separate owner decision, after staging soak. **Not before.**
 
 ## 10. Open questions for the owner
 
-- Q1: accept the per-operation transaction cost (measured in §9.1) or require a request-scoped
-  interactive transaction?
+- Q1: accept the per-operation transaction cost (measured by the WS-E prototype, gate 7.6:
+  `docs/security/WS-E-RLS-PROTOTYPE.md`; §9.1 contains no measurement) or require a request-scoped
+  interactive transaction? **Moved to ADR-0037 (reserved, draft; RLS transaction model and trusted
+  tenant context).**
 - Q2: denormalise `tenantId` onto join tables vs `EXISTS` policies?
 - Q3: is a break-glass support path wanted at all before Commercial Beta?
+
+## 11. Step 13 amendment A1: owner identity, FORCE, threat-model scope (owner-approved direction, Proposed)
+
+**Status: Proposed.** On 2026-12-15 the owner approved the corrected A1 ownership model **as design
+direction**: a separate NOLOGIN tenant-table ownership role, no runtime role owning tenant tables or
+holding an unrestricted RLS bypass, and application-layer tenant isolation preserved. Formal
+acceptance of this amendment and of ADR-0030 is still owner-gated. Nothing here is implemented on
+`main`; **production RLS is not activated**. Evidence: `docs/security/WS-E-RLS-PROTOTYPE.md` (R-2, R-4,
+threat model), the 54-migration revalidation (Step 12), and the Step 13 verification lane (§11.9).
+
+### 11.1 (A1.1) Scope statement
+
+RLS as designed here protects against **application query bugs only**: missing or wrong tenant
+scoping, cross-tenant writes from a correct-context request, and context leakage across pooled
+connections. It does **not** protect against:
+
+- a compromised API process or a stolen `telvyn_app` credential — the caller sets `app.tenant_id`
+  itself and can forge it (pinned by the `ci-rls` gate [B-0]); closing this is ADR-0037 (A1.6);
+- the environment bootstrap superuser (SUPERUSER implies BYPASSRLS) — environment administration,
+  used only for bootstrap and deployment-window scripts, never an application, worker or CI test
+  identity;
+- until A1.2–A1.4 are implemented: the LOGIN table owner `telvyn_migrator` (prototype R-2, R-4).
+
+§8 "Positive" is read with this limit. No document may claim "database-enforced tenant isolation"
+beyond A1.1 until ADR-0037 is accepted and implemented.
+
+### 11.2 (A1.2) Ownership model
+
+1. **Owner role.** Bootstrap creates `telvyn_schema_owner`: `NOLOGIN NOSUPERUSER NOCREATEDB
+   NOCREATEROLE NOBYPASSRLS NOREPLICATION NOINHERIT`, added to `scripts/db/trust-roles-bootstrap.sql`
+   (which already fails closed on elevated attributes or any membership, lines 57–114). It owns every
+   RLS-protected table with its indexes and enum types; the `telvyn_rls` schema and its SECURITY
+   INVOKER helpers; and — resolving C-2/C-3 below — the `billing` schema and every SECURITY INVOKER
+   trigger/guard function that is migrator-owned today. It holds `USAGE, CREATE` only on schemas it
+   owns objects in. It owns **no SECURITY DEFINER function**: a FORCE-bound owner never becomes a
+   runtime execution path. All other application tables move to the same owner, table family by
+   table family with each rollout step (option O-2): a LOGIN owner of a non-RLS table can still drop
+   its guard triggers, grant itself rights or truncate it.
+2. **Deploy identity.** `telvyn_migrator` stays LOGIN and **owns no application object**; Prisma's
+   `_prisma_migrations` (no tenant data) is the only exception. It joins `telvyn_schema_owner`
+   `WITH ADMIN FALSE, INHERIT FALSE, SET TRUE` **only inside the deployment window** — granted by
+   `scripts/db/ledger-migration-pre.sql`, revoked and asserted by `ledger-migration-post.sql` (the
+   pattern of lines 91–142 for `telvyn_ledger_fn` / `telvyn_fin_gov` / `telvyn_recon_fn` /
+   `telvyn_identity_fn`). Migrations change application objects only after
+   `SET ROLE telvyn_schema_owner`. At rest the migrator holds no membership (ws-env
+   `Assert-NoOpenMigratorMembership`, `scripts/launch/ws-env.ps1:111-120`, plus the privilege check).
+3. **Runtime identities.** `telvyn_app`, `telvyn_authn`, `telvyn_finance` own no object, are never
+   `BYPASSRLS`/`SUPERUSER`, hold no membership, and receive only per-command, context-keyed policies.
+4. **Cross-tenant paths** exist only inside SECURITY DEFINER functions owned by NOLOGIN roles, each
+   with a pinned `search_path`, no PUBLIC EXECUTE, an explicit EXECUTE allow-list and in-database
+   authorization. The finance owners get per-table, per-command policies matching exactly the grants
+   they already hold. A `USING (true)` policy is allowed only for SELECT, only for a NOLOGIN reader
+   role with column grants and no member (e.g. `telvyn_rls_definer` = §5's `telvyn_platform_reader`).
+   No `USING (true)` and no ALL-command policy is granted to any LOGIN role in any profile, test
+   profiles included.
+
+### 11.3 (A1.3) FORCE ROW LEVEL SECURITY
+
+On every protected table, in the same migration family that moves its ownership, never before.
+FORCE binds `telvyn_schema_owner` whenever a migration acts as it, so a data migration that touches
+tenant rows sets the tenant context per tenant or calls a reviewed definer. DDL is unaffected. The
+bootstrap superuser is not bound (A1.1).
+
+### 11.4 (A1.4) E2E fixtures move to a non-owner identity
+
+The new fixture identity is `telvyn_fixture`: LOGIN, created only on a database carrying an approved
+E2E instance marker and refused on an unmarked one (the TB-R7 rule already used for FIXTURE rows),
+per-table grants, policies keyed on `app.tenant_id` like `telvyn_app`'s. It never gets `USING (true)`
+and never a membership of `telvyn_schema_owner`. Grants that exist today only so the E2E fixtures can
+run as the owner move to a marked-database fixture bootstrap, never into a migration (C-4).
+
+### 11.5 (A1.5) Migration safety
+
+- CREATE on the target schema is granted to the new owner only around `ALTER … OWNER` and revoked in
+  the same window; ACL entries are re-granted or re-pinned after the owner change (PostgreSQL
+  rewrites grantor fields).
+- Every RLS migration is first dry-run as the migrator, window open, in a rolled-back transaction.
+- A production migration never needs a manual `migrate resolve`; a failed RLS migration is fixed
+  forward, never by editing history.
+- Rollback per table family: `NO FORCE`, `DISABLE ROW LEVEL SECURITY`, drop the policies. No data
+  change; ownership stays with `telvyn_schema_owner`.
+
+### 11.6 (A1.6) Follow-up ADR
+
+The RLS transaction model and trusted tenant context are ADR-0037 (**reserved, draft, Proposed**:
+`docs/ADR/drafts/RLS-TXN-TENANT-CONTEXT.md`). It must be accepted and implemented before any claim of
+database-enforced isolation against a compromised API.
+
+### 11.7 (A1.7) Gates before A1 can be called implemented
+
+All on an authorized, isolated profile; none in production.
+
+- (a) A fresh database at the then-current `main`: every protected table owned by
+  `telvyn_schema_owner` with FORCE; 0 objects owned by any LOGIN role except `_prisma_migrations`.
+- (b) Prisma `migrate deploy` runs a migration that starts with `SET ROLE telvyn_schema_owner` and
+  its `_prisma_migrations` bookkeeping still succeeds as the migrator; the statement shape
+  (`SET LOCAL` vs `SET` + `RESET`) is recorded.
+- (c) The full E2E under FORCE with `telvyn_fixture` fixtures.
+- (d) Rewritten drift and privilege pins: owner = `telvyn_schema_owner` and FORCE per protected
+  table; no LOGIN member of the owner at rest; `telvyn_fixture` only on a marked database; the
+  migrator ACL pins of C-3 replaced; `RLS_PROTOTYPE_DRIFT_OK` replaced.
+- (e) Every catalog invariant of §7.4.
+
+### 11.8 Ownership contradictions on `main` and their resolutions
+
+Reviewed against `main` `81a0ec6` (54 migrations). All evidence SOURCE-INSPECTED.
+
+| # | Contradiction (file:line) | Resolution |
+|---|---|---|
+| C-1 | ADR-0030 itself: §1 blocker 1 "Tables are owned by `telvyn_migrator`", §5 Migrations row "table owner", §3 `telvyn_rls` "owned by `telvyn_migrator`" vs §2.2 / §7.4 "no LOGIN role owns a protected table" | §1, §2.2, §3, §5, §6, §7.4, §8 rewritten above to the A1 model; the principle stays, the facts change (option O-3, a migrator exemption, rejected: a LOGIN owner can always run `NO FORCE`). |
+| C-2 | Schema `billing` is created by the migrator (`apps/api/prisma/migrations/20261125163000_ledger_foundation/migration.sql:145`), so a LOGIN role owns the schema that holds the NOLOGIN-owned finance definers and could drop them; `20261130190000_financial_trust_boundary/migration.sql:577-580` relies on "the schema owner" creating constraint triggers | A1.2(1): `telvyn_schema_owner` owns `billing` (moved in the A1 migration family, window-only); trigger creation happens after `SET ROLE telvyn_schema_owner`. |
+| C-3 | Migrator-owned SECURITY INVOKER guard functions pinned by the drift check: `scripts/db/ledger-drift-check.sql:2289-2291` (`financial_audit_operation_allowlist`, "owner telvyn_migrator") and `:2389-2396` (`user_email_verification_guard`); migrator EXECUTE grants on finance functions in migrations `chart_of_accounts_foundation:268`, `billing_account_lifecycle:378`, `financial_trust_boundary:580`, `prepaid_manual_funding:298,1429`, `funding_delivery_lock_order_audit_binding:262`, `bank_reconciliation:422-425,2269`, `recon_owner_role:1388`, `financial_audit_content_binding:177`, `email_verification_binding:89`; drift ACL pins `'telvyn_ledger_fn,telvyn_migrator'` (`ledger-drift-check.sql:1907`, `:2313`) and `'telvyn_identity_fn,telvyn_migrator'` (`:2386`) | A1.2(1)-(2): these functions move to `telvyn_schema_owner`; EXECUTE grants needed to *create triggers* move to `telvyn_schema_owner` (the creator after `SET ROLE`). Applied migrations are never edited: a forward A1 migration re-grants and revokes, and the drift pins are rewritten in the same slice (A1.7(d)). |
+| C-4 | E2E fixtures run as the table owner: `apps/api/test/e2e-target-guard.ts:128` (`fixtureUser: "telvyn_migrator"` for every profile), `apps/api/test/fixture-db.ts:8`, `.github/workflows/ci.yml:5-11` ("fixtures as telvyn_migrator"); migrator EXECUTE grants used only by E2E (`billing_account_lock_ordered`, `billing_account_lifecycle:378`, pinned `ledger-drift-check.sql:755`; `ledger_account_open`, `chart_of_accounts_foundation:268`, pinned `:485-493`) | A1.4: the existing profiles move to `telvyn_fixture` at A1 implementation (not in this Step 13 change — existing profiles are deliberately unchanged); E2E-only EXECUTE grants move to a marked-database fixture bootstrap. The new `ci-rls` profile already uses `telvyn_fixture`. |
+| C-5 | `scripts/db/ci-privilege-check.sql:54-60` checks memberships only for migrator / app / ledger_fn | A1.7(d): extended to "no LOGIN member of `telvyn_schema_owner` / `telvyn_rls_definer` at rest"; the `ci-rls` lane already asserts it (`scripts/db/rls-verification/ci-rls-checks.sql`). |
+| C-6 | §4 asserted PgBouncer safety without a test | §4 corrected (asserted, not tested); ADR-0037 makes it a gate. |
+| C-7 | §5 finance row omitted `telvyn_recon_fn` / `telvyn_identity_fn` | §1 / §5 corrected. |
+
+### 11.9 Step 13 verification lane (verification only)
+
+A guarded, non-required GitHub Actions lane (`.github/workflows/rls-verification.yml`, E2E profile
+`ci-rls` in `apps/api/test/e2e-target-guard.ts`) applies an A1-shaped step-1 policy set
+(`scripts/db/rls-verification/ci-rls-apply.sql`: the 8 telecom/fraud tables, NOLOGIN owner, ENABLE +
+FORCE, `telvyn_fixture`, `telvyn_rls_definer` readers) to a fresh ephemeral PostgreSQL 18 service
+only, with every session a real LOGIN over TCP, and runs the DB-level gates: missing / invalid
+context, cross-tenant reads and writes, rollback, connection reuse, worker isolation, platform
+authorization, financial trust-boundary compatibility and the A1 invariants. It is not a migration
+and changes no production path.
+
+- **Gate 7.4 (full application E2E with RLS on): BLOCKED** — `main` has no RLS data path (§4); the
+  prototype's R-1 data-path refactor is not on `main` and is itself an unaccepted architecture change.
+- **Gate 7.5:** DB-level subset implemented in the lane; **HTTP/application part BLOCKED** (same reason).
+- **Gate 7.6 (latency): NOT RUN.**
+- A1.7(b) (Prisma `migrate deploy` with `SET ROLE` inside a migration): **NOT RUN** — the lane
+  applies its policy set with `psql` as the migrator login, not through Prisma.

@@ -201,8 +201,12 @@ Tenancy + RBAC per ADR-0004. **SEC-001 (CRITICAL) → CLOSED.**
   asserts a body `tenantId` cannot redirect a write.
 - Data-layer choke point: scoped Prisma extension injects the context tenantId
   and **throws on unscoped access** to tenant-owned models (deny-by-default).
-- Defense-in-depth: PostgreSQL RLS FORCE migration (`prisma/migrations/rls/`)
-  for prod under a NOBYPASSRLS role.
+- Defense-in-depth (historical plan, superseded — corrected Step 13, 2026-12-15): this line
+  originally cited an RLS FORCE migration under `prisma/migrations/rls/`; that directory never
+  existed. Current state: **RLS is not active and no RLS migration exists on `main`.** The design is
+  ADR-0030 (**Proposed**; amendment A1, NOLOGIN table owner, is owner-approved design direction
+  only). The staged `apps/api/prisma/rls/enable-rls.sql` must not be applied (see "RLS" below).
+  Production activation is a separate owner decision (ADR-0030 §9 step 4).
 
 ### Attack coverage (the five requested), tested
 | Attack | Control | Test |
@@ -237,7 +241,9 @@ RUNBOOK.md.
 
 ### Open
 SEC-002 (toll-fraud spec) unchanged — due with Phase 12. SEC-005 (payment
-rails) unchanged. RLS is coded but enablement is a deploy step (Phase 20).
+rails) unchanged. RLS: originally recorded as "coded but enablement is a deploy step
+(Phase 20)"; corrected Step 13 (2026-12-15): RLS is **not coded on `main`** (no policy, no data
+path). Its design is ADR-0030 (Proposed); activation is a separate owner decision, not a deploy step.
 
 ---
 
@@ -297,7 +303,7 @@ conflict:**
 - Web: `next.config.ts` emits the same header only when `NODE_ENV=production`.
 - **Responsibility & deployment requirement:** the **edge (Cloudflare / reverse proxy) is the canonical HSTS authority** for `portal.telvyn.co`. The app-level HSTS is a defensive fallback for direct-origin traffic; keep `max-age` and `includeSubDomains` consistent across edge and app. `preload` is intentionally OFF until the domain is committed to HTTPS-only (enabling preload is a one-way door). Local HTTP dev is never pinned (prod-gated).
 
-## PostgreSQL RLS — DEFERRED (see ADR-0005)
+## PostgreSQL RLS — DEFERRED (ADR-0005; redesign ADR-0030 Proposed)
 
 RLS is **not operative**, by explicit decision (**ADR-0005**). The app-layer
 scoped Prisma client is the sufficient, tested isolation control at this stage.
@@ -307,6 +313,29 @@ refactor under Prisma pooling; (3) system/admin/worker cross-tenant paths are
 undesigned (none exist yet). `enable-rls.sql` is the staged artifact; a 5-step
 activation plan is in ADR-0005, to revisit before multi-worker / prod launch.
 **RLS is defense-in-depth and never replaces application authorization.**
+
+**Current state (Step 13, 2026-12-15).** The paragraph above is the ADR-0005 record and is kept as
+history. The redesign is **ADR-0030 (Proposed)**; its blocker status (§1): (1) **resolved for the
+runtime** (`telvyn_app` owns nothing and is `NOBYPASSRLS`), while tables are still owned by the LOGIN
+deploy role `telvyn_migrator` — amendment A1 (§11, owner-approved design direction, Proposed) moves
+them to the NOLOGIN owner `telvyn_schema_owner`; (2) open — the transaction model and trusted
+tenant context are ADR-0037 (reserved, draft, `docs/ADR/drafts/RLS-TXN-TENANT-CONTEXT.md`);
+(3) designed in ADR-0030 §5 (definer readers, per-tenant workers), not implemented.
+`enable-rls.sql` is retired and must not be applied (F-04). Scope when implemented: application
+query bugs only (ADR-0030 A1.1). Production RLS is not activated anywhere.
+
+### RLS verification lane (Step 13, verification only)
+
+`.github/workflows/rls-verification.yml` (not a required check) applies an A1-shaped policy set for
+the 8 telecom/fraud tables to a fresh **ephemeral** GitHub Actions PostgreSQL 18 database only
+(`scripts/db/rls-verification/`), behind the additive E2E guard profile `ci-rls` (fixed host, port
+55433, database `telvyn_rls_verify`, marker `telvyn-e2e/ci-rls`, server port, all migration checksums,
+restricted non-owner `telvyn_fixture`, NOLOGIN owner without members, FORCE on exactly the protected
+set, exclusive run lease and worker fence). Every gate session is a real LOGIN over TCP with a per-run
+masked password (no superuser `SET ROLE`, no trust auth). It proves the DB-level gates (missing and
+invalid context, cross-tenant reads/writes, rollback, connection reuse, worker isolation, platform
+authorization, financial trust-boundary compatibility). Gate 7.4 (full app E2E with RLS on) and the
+HTTP part of 7.5 are **BLOCKED** (no RLS data path on `main`); 7.6 latency is NOT RUN.
 
 ## Authentication frontend — INCOMPLETE (next phase)
 
@@ -1477,7 +1506,9 @@ review, findings F-01..F-10), [`security/WS-E-STEP5-REMEDIATION.md`](security/WS
   those majors.
 - **RLS.** ADR-0030 (Proposed) designs data-layer tenant isolation without any unrestricted bypass role. The
   staged `apps/api/prisma/rls/enable-rls.sql` must **not** be applied: its `current_setting(...)::uuid` cast
-  errors after a pooled session resets the GUC (F-04). SEC-RLS-001 stays open.
+  errors after a pooled session resets the GUC (F-04). SEC-RLS-001 stays open. Amendment A1 (Step 13,
+  owner-approved design direction, Proposed): NOLOGIN table owner, FORCE, non-owner fixtures; scope
+  "application query bugs only".
 - Verified end-to-end on profile `ws-e` (2026-12-04): CSRF, explicit access policy, trusted-proxy rate-limit
   bucket + audit IP, and S6-D1 (`ws-e-security-baseline.e2e.test.ts`; full regression 646 passed / 3 skipped).
   F-07 still needs WS-F's staging check (spoofed XFF from outside does not change the recorded IP).
