@@ -13,6 +13,7 @@ import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { useSession } from "@/lib/session/session-context";
 import { ListFilters } from "@/components/telecom/list-filters";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import { CarrierDetailDrawer } from "./carrier-detail-drawer";
 import { CarrierForm } from "./carrier-form";
 import { CarrierHealthHistoryDialog } from "./carrier-health-history-dialog";
@@ -207,7 +208,7 @@ export function CarriersView() {
         </div>
       ) : (
         <>
-          <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
+          <ScrollRegion label="Carriers table" className="rounded-lg border border-line bg-surface">
             <table className="w-full text-left text-[13px]">
               <thead>
                 <tr className="border-b border-line text-[11px] uppercase tracking-wide text-muted">
@@ -248,7 +249,7 @@ export function CarriersView() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
 
           {error && (
             <p role="alert" className="mt-3 text-[12px] text-danger">{error}</p>

@@ -29,8 +29,8 @@ describe("label in name", () => {
     render(<SearchButton />);
     const button = screen.getByRole("button");
     expect(button).not.toHaveAttribute("aria-label");
-    expect(button.textContent).toContain("Search numbers, pages, actions…");
-    expect(button).toHaveAccessibleName(/^Search numbers, pages, actions…/);
+    expect(button.textContent).toContain("Search pages and actions…");
+    expect(button).toHaveAccessibleName(/^Search pages and actions…/);
     expect(button).toHaveAttribute("aria-keyshortcuts", "Control+K Meta+K");
   });
 
