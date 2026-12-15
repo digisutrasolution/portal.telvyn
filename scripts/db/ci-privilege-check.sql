@@ -820,4 +820,44 @@ $$;
 
 \echo 'PRIV_CHECK_EMAIL_VERIFY_OK: runtime role cannot record an email verification; the confirmation definer refuses malformed and unknown tokens.'
 
+-- =============================================================================
+-- Step 13 (WS-A, migration 20261216000000): funding reversal / refund NON-POSTING
+-- prerequisites are inert for the runtime role. It cannot execute any of the five
+-- eligibility / separation-of-duty helpers (42501), cannot assume their owner, and no
+-- reversal / refund operation or permission is visible to it.
+-- =============================================================================
+DO $$
+DECLARE
+  stmt text;
+  denied text[] := ARRAY[
+    'SELECT billing.funding_reversal_original_check(uuidv7(), uuidv7(), uuidv7(), ''USD''::"Currency")',
+    'SELECT billing.funding_reversal_sod_check(uuidv7(), uuidv7(), uuidv7())',
+    'SELECT billing.refund_sod_check(uuidv7(), uuidv7(), ARRAY[]::uuid[])',
+    'SELECT billing.refund_settlement_sod_check(uuidv7(), uuidv7(), uuidv7(), uuidv7())',
+    'SELECT billing.refund_destination_sod_check(uuidv7(), uuidv7(), uuidv7(), uuidv7())',
+    'SET ROLE telvyn_ledger_fn'
+  ];
+BEGIN
+  IF to_regprocedure('billing.funding_reversal_original_check(uuid,uuid,uuid,"Currency")') IS NULL
+     OR to_regclass('public."LedgerTransaction_reversalOfId_one_reversal_key"') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: Step 13 non-posting prerequisites missing (migration 20261216000000 not applied)';
+  END IF;
+  FOREACH stmt IN ARRAY denied LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on a Step 13 non-posting helper: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: Step 13 helper op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM "Permission" WHERE "key" IN ('billing.funding.reverse', 'billing.refund.manual')) THEN
+    RAISE EXCEPTION 'PRIV_FAIL: a reversal / refund permission exists before ADR-0029 is accepted';
+  END IF;
+END
+$$;
+
+\echo 'PRIV_CHECK_FUNDING_CORRECTION_OK: runtime role cannot execute the Step 13 reversal / refund eligibility and segregation helpers or assume their owner; no reversal / refund permission exists.'
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

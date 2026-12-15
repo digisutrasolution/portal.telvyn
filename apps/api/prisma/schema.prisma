@@ -1376,6 +1376,9 @@ model LedgerTransaction {
   // Actor attribution (adjustments require it). Plain uuid, matching the repo's
   // audit-actor convention (AuditLog/FraudEvent): no FK — a system identity has no User row.
   actorId       String?             @db.Uuid
+  // At most ONE reversal per original (ADR-0029 D1, Step 13 N2): raw-SQL unique partial
+  // index "LedgerTransaction_reversalOfId_one_reversal_key" WHERE "reversalOfId" IS NOT NULL
+  // (migration 20261216000000; Prisma cannot express a partial index).
   reversalOfId  String?             @db.Uuid
   reversalOf    LedgerTransaction?  @relation("LedgerReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
   reversals     LedgerTransaction[] @relation("LedgerReversal")
