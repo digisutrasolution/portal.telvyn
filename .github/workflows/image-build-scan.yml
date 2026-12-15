@@ -121,13 +121,22 @@ jobs:
             --certificate-identity keyless@distroless.iam.gserviceaccount.com \
             > "$EVIDENCE/base-cosign-verify.json" 2> "$EVIDENCE/base-cosign-verify.log"
           echo "cosign_signature=VERIFIED (${repo}@${digest}, keyless@distroless.iam.gserviceaccount.com, https://accounts.google.com)" | tee -a "$out"
-          if docker run --rm "$COSIGN_IMAGE" verify-attestation --type slsaprovenance "${repo}@${digest}" \
+          # The distroless attestation is a signed SPDX SBOM (predicate https://spdx.dev/Document; observed
+          # in run 49531729960 — there is no SLSA provenance predicate). Verify it and keep its package
+          # list as an independent cross-check of what Trivy detects (scan-coverage.cjs).
+          if docker run --rm "$COSIGN_IMAGE" verify-attestation --type spdx "${repo}@${digest}" \
               --certificate-oidc-issuer https://accounts.google.com \
               --certificate-identity keyless@distroless.iam.gserviceaccount.com \
               > "$EVIDENCE/base-cosign-attestation.json" 2> "$EVIDENCE/base-cosign-attestation.log"; then
-            echo "slsa_provenance_attestation=VERIFIED" | tee -a "$out"
+            echo "spdx_sbom_attestation=VERIFIED" | tee -a "$out"
+            if head -n 1 "$EVIDENCE/base-cosign-attestation.json" | jq -r '.payload' | base64 -d \
+                | jq -r '.predicate.packages[] | "\(.name)\t\(.versionInfo // "")"' | sort -u > "$EVIDENCE/base-spdx-packages.tsv"; then
+              echo "spdx_packages=$(wc -l < "$EVIDENCE/base-spdx-packages.tsv")" | tee -a "$out"
+            else
+              echo "spdx_packages=UNPARSED (info)" | tee -a "$out"
+            fi
           else
-            echo "slsa_provenance_attestation=NOT_VERIFIED (info; see base-cosign-attestation.log)" | tee -a "$out"
+            echo "spdx_sbom_attestation=NOT_VERIFIED (info; see base-cosign-attestation.log)" | tee -a "$out"
           fi
           token="$(curl -fsS "https://gcr.io/v2/token?scope=repository:${path}:pull&service=gcr.io" | jq -r .token)"
           current="$(curl -fsSI -H "Authorization: Bearer ${token}" \

@@ -94,4 +94,20 @@ for (const s of services) {
   }
 }
 out.push("", ...details);
+
+// Cross-check against the runtime base's own SIGNED SPDX SBOM (base-spdx-packages.tsv, written by the
+// provenance step from the cosign-verified distroless attestation): every package the base vendor lists
+// should be either a Debian package Trivy detected or explicitly accounted for (e.g. the Node.js runtime).
+const spdxFile = path.join(dir, "base-spdx-packages.tsv");
+if (fs.existsSync(spdxFile)) {
+  const spdx = fs.readFileSync(spdxFile, "utf8").split("\n").filter(Boolean).map((l) => l.split("\t"));
+  const sb = readJson(path.join(dir, `image-${services.includes("api") ? "api" : services[0]}.cdx.json`));
+  const debNames = new Set(((sb && sb.components) || []).filter((c) => (c.purl || "").startsWith("pkg:deb/")).map((c) => c.name));
+  const missing = spdx.filter(([n]) => !debNames.has(n));
+  out.push("## Cross-check with the runtime base's signed SPDX SBOM", "",
+    `Signed SPDX packages: ${spdx.length}; Debian packages Trivy detected in the image: ${debNames.size}.`, "",
+    "| SPDX package (vendor-signed) | Version | Detected by Trivy as a Debian package |", "|---|---|---|",
+    ...spdx.map(([n, v]) => `| ${n} | ${v || ""} | ${debNames.has(n) ? "yes" : "**no**"} |`), "",
+    missing.length ? `Not detected by Trivy (${missing.length}): ${missing.map(([n, v]) => `${n}@${v || "?"}`).join(", ")}` : "Every vendor-listed package is detected by Trivy.", "");
+}
 process.stdout.write(out.join("\n") + "\n");

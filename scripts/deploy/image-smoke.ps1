@@ -119,6 +119,10 @@ Object.assign(out, {
   system_libssl: ["/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib"]
     .flatMap((d) => ls(d).filter((n) => /^lib(ssl|crypto)\.so\.3$/.test(n)).map((n) => path.join(d, n))).join(",") || "absent",
   node_openssl: process.versions.openssl,
+  // Does the node binary itself link the system OpenSSL (then the deb scan covers it) or a bundled,
+  // static copy (then only Node.js release tracking covers it)? Read from this plain node process.
+  node_maps_ssl: tryv(() => [...new Set(fs.readFileSync("/proc/self/maps", "utf8").split("\n").map((l) => l.trim().split(/\s+/)[5])
+    .filter((x) => x && /lib(ssl|crypto)\.so/.test(x)))].join(",") || "none (OpenSSL statically linked into node)"),
   icu: "icu " + process.versions.icu + " tz " + process.versions.tz + " unicode " + process.versions.unicode,
   tz_default: Intl.DateTimeFormat().resolvedOptions().timeZone + " offset " + new Date().getTimezoneOffset(),
   tz_iana: tryv(() => new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Kolkata", timeZoneName: "short", hour: "numeric" }).format(new Date(0))),
