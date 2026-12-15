@@ -282,3 +282,22 @@ RECEIVED ──admit req──► ADMITTING ──DENY / timeout / error──�
 - **Cloudflare Spectrum or other proxying for SIP.** Forbidden by D2 and the constitution.
 - **Pull-based config** (edge polls a snapshot endpoint). Duplicates ADR-0013 and widens the edge's
   read surface; rejected while htable push is accepted.
+
+## Step 13 implementation slice plan (Proposed)
+
+- **Status:** Proposed addition, 2026-12-15 (Step 13, Priority 6). This ADR stays **Proposed**. The
+  text above is unchanged; this section accepts no OD row and authorizes no build, lab, exposure or
+  traffic.
+- **Where:** `docs/telecom/slices/` — `README.md` (dependency graph, ordering, what is unblocked, the
+  isolated-lab environment specification) and one file per independently implementable slice:
+  TS-01 SIP signalling edge, TS-02 RTPengine integration, TS-03 canonical call identity, TS-04 call
+  lifecycle contract, TS-05 CDR event contract, TS-06 duplicate-event handling, TS-07 retry
+  behaviour, TS-08 call termination (cap expiry, kill switch, renewal denial), TS-09 fraud admission
+  integration, TS-10 rating integration, TS-11 reservation lifecycle integration (renewal per
+  `RESERVATION-RENEWAL-DESIGN.md`, PR #69), TS-12 failure recovery.
+- **Numbering note:** the billing gate this ADR cites as "ADR-0034 (WS-A)" is reserved as
+  **ADR-0035** (`docs/ADR/NUMBERING.md`, PR #70); ADR-0034 is the Next.js 16 ADR. Recorded as
+  F-S13-TEL-04 in the slice README; the original wording above is left as written.
+- **Gate:** every slice still needs owner acceptance of this ADR (and ADR-0033 where cited) plus its
+  own implementation authorization; slices list their exact P-x / OD-B / OD-C blockers. Only
+  synthetic or isolated-lab traffic is ever proposed; no live carrier traffic.
