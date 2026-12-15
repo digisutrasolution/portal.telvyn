@@ -47,7 +47,8 @@
 >     concurrent-call cap. F-BC-05..08 need a separately authorized fraud-plane fix before any live
 >     traffic or billing↔fraud integration. **Fixed 2026-12-14 by PR #59 (`17487db`)** — see
 >     "Wave 2 — fraud remediation F-BC-05..F-BC-08".
-> - Phase 14 build is gated on OD-C01, DB-005 and ADR-0034.
+> - Phase 14 build is gated on OD-C01, DB-005 and the planned WS-A usage-reservation ADR (cited as
+>   "ADR-0034" in the WS-B/C docs; that number is now the Next.js 16 ADR, so it needs a new number).
 
 **Phase 13-1B+C MERGED (`main`, PR #21) — atomic financial ledger foundation
 IMPLEMENTED + VERIFIED; NOT deployed to production.** Implements
@@ -1539,7 +1540,11 @@ Owner-authorized (Step 11). Branch `fix/wave2-fraud-fbc-05-08` (worktree `portal
   are undecided, and no vulnerability exception is approved.
 - **Details:** `docs/deploy/IMAGE_REVIEW.md` § "IMG-BASE-001 — merged, then reverted".
 
-## WEB-NEXT16-001 — Next.js 16 upgrade (WS-D, 2026-12-14; Proposed, not merged, not deployed)
+## WEB-NEXT16-001 — Next.js 16 upgrade (WS-D, 2026-12-14; MERGED PR #62 `960c131`; ADR-0034 Accepted; not deployed)
+
+- **Status update (2026-12-14):** PR #62 merged 2026-12-14T14:34:23Z as `960c131`; post-merge CI run
+  49310512737 passed. The owner accepted ADR-0034 on 2026-12-14, after the merge; the ADR's status line is
+  corrected in a docs-only PR, with an acceptance record and the verification evidence.
 
 Branch `feat/ws-d-next16-upgrade` (worktree `portal.telvyn-ws-d-next16`, base `main` `5869730`, 54 migrations; no
 migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
