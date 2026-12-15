@@ -10,7 +10,13 @@
 
   Actions (run from a Telvyn worktree root; the env file is per worktree and gitignored)
     init-secrets  create .env.ws-x with fresh random secrets (refuses to overwrite; never prints values)
-    up            check ports are free or already ours, then `docker compose up -d` and wait for health
+    up            check ports are free or already ours, then `docker compose up -d`, wait for health,
+                  then harden-auth
+    harden-auth   install scripts/launch/ws-pg-hba.conf (WS-ENV-HBA-001) into the container's data
+                  directory, validate it, reload the config, assert it (idempotent; data kept)
+    auth-check    negative + positive authentication probes: passwordless / wrong-password logins as
+                  every LOGIN role must be refused; each LOGIN role logs in with its own password;
+                  runtime roles hold no role membership (no SET ROLE path to the migrator/superuser)
     bootstrap     ONLY on a verified, EMPTY database: CI role bootstrap, trust roles, passwords (stdin),
                   pre-migration, `prisma migrate deploy` + seed as telvyn_migrator, post-migration
                   (always), runtime grants, drift + privilege checks, instance markers
@@ -22,7 +28,7 @@
 #>
 param(
   [Parameter(Mandatory = $true)][ValidateSet('ws-a', 'ws-e')][string]$Workstream,
-  [Parameter(Mandatory = $true)][ValidateSet('init-secrets', 'up', 'bootstrap', 'migrate', 'migrate-only', 'checks', 'status', 'stop')][string]$Action
+  [Parameter(Mandatory = $true)][ValidateSet('init-secrets', 'up', 'harden-auth', 'auth-check', 'bootstrap', 'migrate', 'migrate-only', 'checks', 'status', 'stop')][string]$Action
 )
 # 'Continue': native tools (docker, psql, prisma) write progress to stderr; every step checks
 # its exit code explicitly and throws, which still terminates the script.
@@ -64,7 +70,9 @@ function Get-ContainerIdentity([string]$name, [string]$internalPort) {
   return "$($j.Config.Image)|$bind|$($j.Config.Labels.'com.docker.compose.project')|$health"
 }
 # Container identity: image, single loopback binding, Compose project and health must all match exactly.
-function Assert-Identity {
+# Every database action also requires the hardened client authentication (WS-ENV-HBA-001) unless
+# -SkipHba (only harden-auth itself, which installs it).
+function Assert-Identity([switch]$SkipHba) {
   $got = Get-ContainerIdentity $pgC '5432/tcp'
   $want = "postgres:18-alpine|127.0.0.1:$($c.pg)|$($c.project)|healthy"
   if ($got -ne $want) { throw "ABORT: container identity mismatch for $pgC (got $got; expected $want)" }
@@ -73,6 +81,137 @@ function Assert-Identity {
   if ($rgot -ne $rwant) { throw "ABORT: container identity mismatch for $redisC (got $rgot; expected $rwant)" }
   $db = (Invoke-Admin -Sql 'SELECT current_database() || ''|'' || current_user || ''|'' || current_setting(''server_version_num'')' -Quiet)
   if ($db -notmatch "^$($c.db)\|telvyn\|18\d{4}$") { throw "ABORT: connected database identity mismatch" }
+  if (-not $SkipHba) { Assert-HardenedHba; Assert-HbaLoaded }
+}
+
+# WS-ENV-HBA-001 / GOV-AUTH-001: the stock postgres image trusts the socket and loopback TCP for
+# every role. The canonical file keeps socket trust for the bootstrap superuser `telvyn` only (the
+# sanctioned admin path) and requires SCRAM for everything else. pg_hba_file_rules reads the file on
+# disk, so it is validated BEFORE the reload; a reload never applies a file that has errors.
+$hbaSource = Join-Path $PSScriptRoot 'ws-pg-hba.conf'
+function Get-HbaViolations {
+  # Rules allowed: local/all/{telvyn}/trust; anything else must be scram-sha-256 and not replication.
+  return (Invoke-Admin -Sql @"
+SELECT coalesce(string_agg(format('%s:%s/%s/%s/%s%s', line_number, coalesce(type, '?'), coalesce(array_to_string(database, ','), '?'), coalesce(array_to_string(user_name, ','), '?'), coalesce(auth_method, '?'), coalesce(' ERR ' || error, '')), '; ' ORDER BY line_number), '')
+  FROM pg_hba_file_rules
+ WHERE error IS NOT NULL
+    OR 'replication' = ANY (database)
+    OR NOT ((type = 'local' AND database = '{all}' AND user_name = '{telvyn}' AND auth_method = 'trust')
+            OR auth_method = 'scram-sha-256')
+"@ -Quiet)
+}
+function Assert-HardenedHba {
+  $v = Get-HbaViolations
+  $n = Invoke-Admin -Sql "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NULL" -Quiet
+  if ($v -or [int]$n -lt 1) { throw "ABORT: $pgC client authentication is not hardened (WS-ENV-HBA-001): $v. Run -Action harden-auth." }
+}
+# pg_hba_file_rules shows the file ON DISK, not the rules the server has loaded: a reload silently
+# keeps the previous rules when the new file has any error (2026-12-15: a BOM on line 1 did exactly
+# that). The loaded state is therefore proven by behaviour with a canary role that does NOT exist,
+# so no session is ever established: under `trust` the server accepts the authentication step and
+# then reports "role ... does not exist"; under scram-sha-256 it first demands a password (mock
+# authentication), which psql -w reports as "no password supplied".
+function Assert-HbaLoaded([int]$Tries = 1) {
+  $canary = 'telvyn_hba_canary'
+  $exists = Invoke-Admin -Sql "SELECT count(*) FROM pg_roles WHERE rolname = '$canary'" -Quiet
+  if ($exists -ne '0') { throw "ABORT: canary role $canary must not exist" }
+  for ($i = 1; $i -le $Tries; $i++) {
+    # Stringify each line: Out-String would wrap a long native stderr ErrorRecord at the console width.
+    $res = @()
+    foreach ($h in @(@('-h', '127.0.0.1'), @())) {
+      $o = (& docker exec $pgC psql @h -U $canary -d $c.db -w -X -At -c 'SELECT 1' 2>&1 | ForEach-Object { "$_" }) -join ' '
+      $res += $(if ($o -match 'no password supplied') { 'scram' } elseif ($o -match 'does not exist') { 'TRUST' } else { 'UNKNOWN' })
+    }
+    if (($res -join ',') -eq 'scram,scram') { return }
+    if ($i -lt $Tries) { Start-Sleep -Seconds 2 }
+  }
+  throw "ABORT: $pgC LOADED client authentication is not hardened (canary tcp,socket = $($res -join ',')); the server kept older rules - check the hba file and the server log"
+}
+function Set-HardenedHba {
+  if (-not (Test-Path $hbaSource)) { throw "ABORT: $hbaSource not found" }
+  $want = ((Get-Content -Raw -Encoding UTF8 $hbaSource) -replace "`r", '')
+  if ($want -match '[^\x09\x0A\x20-\x7E]') { throw 'ABORT: ws-pg-hba.conf must be printable ASCII' }
+  $path = Invoke-Admin -Sql 'SHOW hba_file' -Quiet
+  if ($path -notmatch '^/var/lib/postgresql/[0-9]+/docker/pg_hba\.conf$') { throw "ABORT: unexpected hba_file path '$path'" }
+  # Byte-exact comparison (md5 of the file in the container vs the canonical LF bytes): a decoded text
+  # comparison would hide a BOM, which makes the whole file invalid for the server.
+  $want = $want.TrimEnd("`n") + "`n"
+  $md5 = [System.Security.Cryptography.MD5]::Create()
+  $wantMd5 = (($md5.ComputeHash([System.Text.Encoding]::ASCII.GetBytes($want)) | ForEach-Object { $_.ToString('x2') }) -join '')
+  $curMd5 = ((docker exec $pgC md5sum $path 2>&1 | Out-String).Trim() -split '\s+')[0]
+  if ($LASTEXITCODE -ne 0) { throw "ABORT: cannot read $path in $pgC" }
+  if ($curMd5 -eq $wantMd5) { "== hba: $pgC already has the canonical file ($path, md5 $wantMd5)" }
+  else {
+    # Keep the first pre-hardening original next to it (never overwritten), then replace atomically
+    # as the postgres OS user (owner 0600, as initdb creates it).
+    # No double quotes in sh scripts: Windows PowerShell 5.1 strips them from native arguments
+    # (the validated path contains no blanks or shell metacharacters).
+    $sh = 'f=$1; [ -f $f.pre-ws-hardening ] || cp -p $f $f.pre-ws-hardening || exit 11; tr -d ''\r\357\273\277'' > $f.tmp && chmod 600 $f.tmp && mv $f.tmp $f'
+    # Windows PowerShell appends a newline (and may prepend a BOM) when piping to a native program:
+    # send the text without its final newline; tr removes CR and BOM bytes (the source is ASCII-only).
+    $null = $want.TrimEnd("`n") | & docker exec -i -u postgres $pgC sh -c $sh sh $path 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "ABORT: writing $path in $pgC failed (exit $LASTEXITCODE)" }
+    $newMd5 = ((docker exec $pgC md5sum $path 2>&1 | Out-String).Trim() -split '\s+')[0]
+    $v = Get-HbaViolations
+    if ($newMd5 -ne $wantMd5) { $v = "$v content md5 $newMd5 differs from canonical $wantMd5" }
+    if ($v) {
+      $null = & docker exec -u postgres $pgC sh -c 'cp -p $1.pre-ws-hardening $1' sh $path 2>&1
+      throw "ABORT: installed hba file failed validation ($v); original restored, nothing reloaded"
+    }
+    "== hba: canonical file installed in $pgC ($path; original kept as pg_hba.conf.pre-ws-hardening)"
+  }
+  $r = Invoke-Admin -Sql 'SELECT pg_reload_conf()' -Quiet
+  if ($r -ne 't') { throw 'ABORT: pg_reload_conf() did not return true' }
+  Assert-HardenedHba
+  Assert-HbaLoaded -Tries 5
+  '== hba: reloaded; rules = local telvyn trust (socket admin path only), scram-sha-256 for every other connection, no replication'
+}
+
+# Authentication probes run INSIDE the container (`docker exec ... psql -h <loopback>`): the paths the
+# 2026-12-14 incident used. Passwords travel only through the PGPASSWORD environment of this process
+# (docker exec -e PGPASSWORD, value not on the command line) and are never printed.
+$loginRoles = @(@{ r = 'telvyn_migrator'; k = 'MIGRATOR_PASSWORD' }, @{ r = 'telvyn_app'; k = 'APP_PASSWORD' },
+  @{ r = 'telvyn_authn'; k = 'AUTHN_PASSWORD' }, @{ r = 'telvyn_finance'; k = 'FINANCE_PASSWORD' })
+function Invoke-Probe([string]$role, [string[]]$hostArgs, $password) {
+  $a = @('exec', '-i')
+  # $null = no password at all (PGPASSWORD is not passed into the container).
+  if ($null -ne $password) { $env:PGPASSWORD = $password; $a += @('-e', 'PGPASSWORD') }
+  try {
+    $out = (& docker @($a + @($pgC, 'psql') + $hostArgs + @('-U', $role, '-d', $c.db, '-w', '-X', '-At', '-c', "SELECT current_user || '|' || session_user")) 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $code = $LASTEXITCODE
+  } finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+  return @{ code = $code; out = $out }
+}
+function Invoke-AuthCheck($kv) {
+  # Never probe a real LOGIN role unless the LOADED rules are proven hardened first: under trust a
+  # passwordless probe would itself be the forbidden login (GOV-AUTH-001).
+  Assert-HbaLoaded
+  $fail = 0
+  $paths = @(@{ n = 'tcp 127.0.0.1'; a = @('-h', '127.0.0.1') }, @{ n = 'tcp ::1'; a = @('-h', '::1') }, @{ n = 'unix socket'; a = @() })
+  foreach ($lr in $loginRoles) {
+    foreach ($p in $paths) {
+      # 1. No password at all (-w: never prompt). Must be refused BY AUTHENTICATION, not by any other error.
+      $x = Invoke-Probe $lr.r $p.a $null
+      if ($x.code -ne 0 -and $x.out -match 'no password supplied') { "  NEG_OK   $($lr.r) passwordless via $($p.n): refused (password required)" }
+      elseif ($x.code -ne 0 -and $p.n -eq 'tcp ::1' -and $x.out -match 'Address not available|Connection refused|could not connect') { "  NEG_NA   $($lr.r) via $($p.n): no IPv6 loopback listener (not reachable)" }
+      else { $fail++; "  NEG_FAIL $($lr.r) passwordless via $($p.n): exit $($x.code) ($(($x.out -split "`n")[0]))" }
+    }
+    # 2. Wrong password over loopback TCP.
+    $x = Invoke-Probe $lr.r @('-h', '127.0.0.1') (New-Hex 24)
+    if ($x.code -ne 0 -and $x.out -match 'password authentication failed') { "  NEG_OK   $($lr.r) wrong password via tcp 127.0.0.1: refused" }
+    else { $fail++; "  NEG_FAIL $($lr.r) wrong password via tcp 127.0.0.1: exit $($x.code)" }
+    # 3. Own password over loopback TCP: the supported credential path still works, as that role.
+    $x = Invoke-Probe $lr.r @('-h', '127.0.0.1') $kv[$lr.k]
+    if ($x.code -eq 0 -and $x.out -eq "$($lr.r)|$($lr.r)") { "  POS_OK   $($lr.r) with its password via tcp 127.0.0.1: current_user = session_user = $($lr.r)" }
+    else { $fail++; "  POS_FAIL $($lr.r) with its password via tcp 127.0.0.1: exit $($x.code)" }
+  }
+  # 4. No role-membership path from a runtime/migrator LOGIN role to the migrator, superuser or another identity.
+  $m = Invoke-Admin -Sql "SELECT coalesce(string_agg(u.rolname || '->' || g.rolname, ',' ORDER BY u.rolname, g.rolname), '') FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles u ON u.oid = m.member WHERE u.rolname IN ('telvyn_app','telvyn_authn','telvyn_finance','telvyn_migrator')" -Quiet
+  $s = Invoke-Admin -Sql "SELECT coalesce(string_agg(rolname, ','), '') FROM pg_roles WHERE rolname IN ('telvyn_app','telvyn_authn','telvyn_finance','telvyn_migrator') AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication)" -Quiet
+  if ($m) { $fail++; "  MEMBER_FAIL login roles hold memberships: $m" } else { '  MEMBER_OK no membership for telvyn_app / telvyn_authn / telvyn_finance / telvyn_migrator (no SET ROLE path)' }
+  if ($s) { $fail++; "  ATTR_FAIL elevated attributes on: $s" } else { '  ATTR_OK  no SUPERUSER / CREATEROLE / CREATEDB / BYPASSRLS / REPLICATION on the LOGIN roles' }
+  if ($fail -gt 0) { throw "ABORT: auth-check found $fail failure(s)" }
+  "AUTH_CHECK_OK: $pgC"
 }
 function Invoke-Admin([string]$Sql = '', [string]$File = '', [string[]]$Vars = @(), [switch]$Quiet, [switch]$Secret) {
   $a = @('exec', '-i', $pgC, 'psql', '-U', 'telvyn', '-d', $c.db, '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1')
@@ -179,6 +318,8 @@ switch ($Action) {
       if ((Get-ContainerIdentity $pgC '5432/tcp') -like '*|healthy' -and (Get-ContainerIdentity $redisC '6379/tcp') -like '*|healthy') { break }
       Start-Sleep -Seconds 2
     }
+    Assert-Identity -SkipHba
+    Set-HardenedHba
     Assert-Identity
     "UP: $($c.project) healthy (PG 127.0.0.1:$($c.pg) $($c.db), Redis 127.0.0.1:$($c.redis))"
   }
@@ -200,6 +341,9 @@ switch ($Action) {
     Invoke-Checks $kv | Select-Object -Last 2
     "BOOTSTRAPPED: $($c.db)"
   }
+  # WS-ENV-HBA-001: idempotent; needs no secrets. Data and container are kept (config reload only).
+  'harden-auth' { Assert-Identity -SkipHba; Set-HardenedHba }
+  'auth-check' { $kv = Read-Env; Assert-Identity; Invoke-AuthCheck $kv }
   'migrate' { $kv = Read-Env; Assert-Identity; Invoke-Migrate $kv; Invoke-Checks $kv }
   # Additive (SEC-RLS-001 / C0 tooling): the same migration path (identity, LF bytes, pre/post
   # ledger scripts, deploy, seed, runtime grants) WITHOUT the checks, for callers that must

@@ -52,7 +52,9 @@ identities), NOLOGIN `telvyn_ledger_fn` and `telvyn_fin_gov`. Passwords are rand
 ```powershell
 # from the worktree that holds .env.ws-a (the env file is per worktree and gitignored)
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action init-secrets   # refuses to overwrite
-powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action up             # port-ownership + identity checks
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action up             # port-ownership + identity checks + harden-auth
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action harden-auth    # install the hardened pg_hba.conf, validate, reload (idempotent)
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action auth-check     # passwordless/wrong-password logins refused, own-password logins work
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action bootstrap      # ONLY on an empty, never-bootstrapped DB
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action migrate        # additive: pre, deploy+seed, post, grants, checks
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-a -Action migrate-only   # as migrate, WITHOUT checks (run checks next)
@@ -65,6 +67,34 @@ database action first verifies container identity (image, single loopback bindin
 health) and the connected `current_database()` / `current_user` / server version. `bootstrap` refuses
 unless the database has no user objects, no role settings and none of the Telvyn roles. There is no
 action that drops a database, resets it or deletes a volume — those need explicit owner authorization.
+
+Client authentication (WS-ENV-HBA-001, GOV-AUTH-001, 2026-12-15). The stock `postgres` image
+trusts the Unix socket and loopback TCP for **every** role, so any process that could `docker exec`
+into a workstream container, or join its network namespace, could log in as `telvyn_app`,
+`telvyn_migrator` or `telvyn_finance` without a password. `harden-auth` (also run by `up`) replaces
+the container's `pg_hba.conf` with `scripts/launch/ws-pg-hba.conf`:
+
+| Connection | Rule |
+|---|---|
+| Unix socket, user `telvyn` | `trust` - the sanctioned admin path only (`Invoke-Admin`, `e2e-local.ps1 -Mark`: `docker exec ... psql -U telvyn`) |
+| Unix socket, any other role | `scram-sha-256` |
+| TCP `127.0.0.1/32`, `::1/128`, any other address | `scram-sha-256` for every role, the superuser included |
+| Replication | no rule (rejected) |
+
+The first original is kept next to it as `pg_hba.conf.pre-ws-hardening`. The file is compared
+byte-exactly (md5), validated through `pg_hba_file_rules` before `pg_reload_conf()` (an invalid file
+is reverted and never reloaded), and the LOADED rules are then proven by behaviour: a canary role
+that does not exist must be asked for a password (scram) on both TCP and the socket - under `trust`
+the server would instead report that the role does not exist, so no session is ever opened. Every
+database action (`bootstrap`, `migrate`, `checks`, `status`, `auth-check`) refuses a container that
+is not hardened. Data, volume and container are kept; nothing is restarted. `auth-check` reads the
+passwords in-process from the env file (never printed) and must never probe a real role before the
+canary proves the loaded rules (a passwordless probe under `trust` would itself be the forbidden
+login).
+
+Rule (Step 13, GOV-AUTH-001): no agent logs in as a LOGIN role through container loopback or a
+sidecar sharing a container's network namespace without that role's password. If a credential is
+unavailable or its read is denied, stop that operation and report it.
 
 Migration bytes must equal the LF repository blobs: `.gitattributes` pins `migration.sql` to `eol=lf`
 and `ws-env.ps1` refuses to migrate if any migration file contains a CR byte (Prisma would otherwise
