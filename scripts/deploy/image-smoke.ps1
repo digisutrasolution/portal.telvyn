@@ -67,39 +67,63 @@ foreach ($k in $images.Keys) {
 }
 
 $hard = @('--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges')
+# `node -e <this> <base64>` runs a base64-encoded script (no shell needed in the image).
+$nodeEvalB64 = "eval(Buffer.from(process.argv[1],'base64').toString())"
+# uid + read-only probe without `id`/`touch` (works on shell-less images).
+$probeJs = "console.log(process.getuid());try{require('fs').writeFileSync('/app/.w','x');console.log('WRITABLE')}catch(e){console.log('READONLY')}"
+# Final-layer content inspection. Written in JavaScript and run with the image's own `node` so the
+# same checks work on images WITHOUT a shell or coreutils (distroless, IMG-MIN-001); every value is
+# computed exactly like the former `sh`/`find` version (symlinks are not followed, as with `find`).
+# Added (stricter): npm module directories, CA bundle, shell presence (info), Node.js version (info).
 $contentScript = @'
-set -u
-echo "app_top=$(ls -1A /app | tr '\n' ' ')"
-echo "api_dir=$(ls -1A /app/apps/api | tr '\n' ' ')"
-echo "pnpm_packages=$(ls -1 /app/node_modules/.pnpm | wc -l)"
-echo "dev_packages=$(ls -1 /app/node_modules/.pnpm | grep -cE '^(@swc|@swc-node|typescript@|prisma@|vitest@|@vitest|tsx@|supertest@|esbuild@)' || true)"
-echo "ts_sources=$(find /app/apps/api -name '*.ts' ! -name '*.d.ts' ! -path '*/node_modules/*' | wc -l)"
-echo "tests=$(find /app/apps/api -name '*.test.*' ! -path '*/node_modules/*' | wc -l)"
-echo "source_maps=$(find /app/apps/api -name '*.map' ! -path '*/node_modules/*' | wc -l)"
-echo "env_files=$(find /app -name '.env*' ! -path '*/node_modules/*' | wc -l)"
-echo "migrations=$(find /app -path '*prisma/migrations*' | wc -l)"
-echo "prisma_engine=$(find /app/node_modules/.pnpm -name 'libquery_engine-debian-openssl-3.0.x.so.node' | wc -l)"
-echo "npm=$(command -v npm || echo absent)"
-echo "dist_files=$(find /app/apps/api/dist -name '*.js' | wc -l)"
+const fs = require("node:fs"), path = require("node:path");
+const walk = (root, out = []) => { let es; try { es = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
+  for (const e of es) { const p = path.join(root, e.name); out.push(p); if (e.isDirectory()) walk(p, out); } return out; };
+const ls = (d) => { try { return fs.readdirSync(d).sort(); } catch { return []; } };
+const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+const noNm = (p) => !p.split(path.sep).includes("node_modules");
+const api = walk("/app/apps/api"), all = walk("/app");
+const onPath = (b) => (process.env.PATH || "").split(":").map((d) => path.join(d, b)).find(exists) || "absent";
+const pnpm = ls("/app/node_modules/.pnpm");
+const out = {
+  app_top: ls("/app").join(" "),
+  api_dir: ls("/app/apps/api").join(" "),
+  pnpm_packages: pnpm.length,
+  dev_packages: pnpm.filter((n) => /^(@swc|@swc-node|typescript@|prisma@|vitest@|@vitest|tsx@|supertest@|esbuild@)/.test(n)).length,
+  ts_sources: api.filter((p) => noNm(p) && p.endsWith(".ts") && !p.endsWith(".d.ts")).length,
+  tests: api.filter((p) => noNm(p) && /\.test\./.test(path.basename(p))).length,
+  source_maps: api.filter((p) => noNm(p) && p.endsWith(".map")).length,
+  env_files: all.filter((p) => noNm(p) && path.basename(p).startsWith(".env")).length,
+  migrations: all.filter((p) => p.includes("prisma/migrations")).length,
+  prisma_engine: walk("/app/node_modules/.pnpm").filter((p) => path.basename(p) === "libquery_engine-debian-openssl-3.0.x.so.node").length,
+  npm: onPath("npm"),
+  npm_modules: ["/usr/local/lib/node_modules/npm", "/nodejs/lib/node_modules/npm", "/usr/local/lib/node_modules/corepack", "/nodejs/lib/node_modules/corepack"].filter(exists).join(",") || "absent",
+  dist_files: walk("/app/apps/api/dist").filter((p) => p.endsWith(".js")).length,
+  ca_bundle: exists("/etc/ssl/certs/ca-certificates.crt") ? "present" : "absent",
+  shell: exists("/bin/sh") ? "present" : "absent",
+  node: process.version + " (" + process.execPath + ")",
+};
+for (const [k, v] of Object.entries(out)) console.log(k + "=" + v);
 '@
 
 try {
   # ---------------- static checks ----------------
   foreach ($k in @('api', 'authn', 'finance')) {
     $img = $images[$k]
-    $u = Docker-Out @('run', '--rm', '--network', 'none', '--entrypoint', 'id', $img, '-u')
-    $g = Docker-Out @('run', '--rm', '--network', 'none', '--entrypoint', 'id', $img, '-g')
+    $u = Docker-Out @('run', '--rm', '--network', 'none', '--entrypoint', 'node', $img, '-e', 'console.log(process.getuid())')
+    $g = Docker-Out @('run', '--rm', '--network', 'none', '--entrypoint', 'node', $img, '-e', 'console.log(process.getgid())')
     Check "$k uid:gid = 1000:1000" (($u.out.Trim() -eq '1000') -and ($g.out.Trim() -eq '1000')) "$($u.out.Trim()):$($g.out.Trim())"
 
-    # Passed as base64: Windows PowerShell 5.1 mangles embedded double quotes in native arguments.
+    # Passed as base64 argv: Windows PowerShell 5.1 mangles embedded double quotes in native arguments.
     $b64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(($contentScript -replace "`r", '')))
-    $c = Docker-Out (@('run', '--rm', '--network', 'none') + $hard + @('--entrypoint', 'sh', $img, '-c', "echo $b64 | base64 -d | sh"))
+    $c = Docker-Out (@('run', '--rm', '--network', 'none') + $hard + @('--entrypoint', 'node', $img, '-e', $nodeEvalB64, $b64))
     foreach ($l in ($c.out -split "`n")) { if ($l) { Log "  $k $l" } }
     $kv = @{}; foreach ($l in ($c.out -split "`n")) { if ($l -match '^([a-z_]+)=(.*)$') { $kv[$matches[1]] = $matches[2].Trim() } }
     Check "$k no devDependencies" ($kv['dev_packages'] -eq '0')
     Check "$k no TS sources / tests / source maps / .env" (($kv['ts_sources'] -eq '0') -and ($kv['tests'] -eq '0') -and ($kv['source_maps'] -eq '0') -and ($kv['env_files'] -eq '0'))
-    Check "$k no migrations, no npm" (($kv['migrations'] -eq '0') -and ($kv['npm'] -eq 'absent'))
+    Check "$k no migrations, no npm" (($kv['migrations'] -eq '0') -and ($kv['npm'] -eq 'absent') -and ($kv['npm_modules'] -eq 'absent'))
     Check "$k prisma engine (openssl-3) present" ([int]$kv['prisma_engine'] -ge 1)
+    Check "$k CA certificate bundle present" ($kv['ca_bundle'] -eq 'present')
 
     $f = Docker-Out (@('run', '--rm', '--network', 'none', '--init') + $hard + @('-e', 'NODE_ENV=production', $img))
     $names = ([regex]::Matches($f.out, '\b[A-Z][A-Z0-9_]{5,}\b') | ForEach-Object { $_.Value } | Where-Object { $_ -ne 'NODE_ENV' } | Sort-Object -Unique) -join ','
@@ -183,7 +207,7 @@ w("finance", "finance_database_url", db); w("finance", "attestation_public_key",
       $lg = Docker-Out @('logs', '--tail', '25', "$prefix-$k")
       foreach ($l in ($lg.out -split "`n")) { Log "    log $k | $l" }
     } else {
-      $u = Docker-Out @('exec', "$prefix-$k", 'sh', '-c', 'id -u; touch /app/.w 2>/dev/null && echo WRITABLE || echo READONLY')
+      $u = Docker-Out @('exec', "$prefix-$k", 'node', '-e', $probeJs)
       $parts = $u.out -split "`n"
       Check "$k running as uid 1000, /app not writable" (($parts[0].Trim() -eq '1000') -and ($u.out -match 'READONLY')) ($u.out -replace "`n", ' ')
     }
@@ -202,8 +226,33 @@ w("finance", "finance_database_url", db); w("finance", "attestation_public_key",
     do { Start-Sleep -Seconds 3; $status = (Docker-Out @('inspect', '--format', '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{end}}', "$prefix-web")).out.Trim() }
     while ($status -notmatch '/healthy$' -and $status -notmatch '^(exited|dead)' -and (Get-Date) -lt $deadline)
     Check 'web HEALTHCHECK healthy (read-only FS)' ($status -match '/healthy$') $status
-    $u = Docker-Out @('exec', "$prefix-web", 'id', '-u')
+    $u = Docker-Out @('exec', "$prefix-web", 'node', '-e', 'console.log(process.getuid())')
     Check 'web running as uid 1000' ($u.out.Trim() -eq '1000') $u.out.Trim()
+  }
+
+  # ---------------- graceful shutdown (IMG-MIN-001) ----------------
+  # info: PID 1 behaviour WITHOUT an init. A second api container (same hardening, no --init) is
+  # stopped with SIGTERM; exit code and duration are recorded. Not a gate: the documented runtime
+  # contract is "run with an init" (docs/deploy/IMAGES.md).
+  $noInit = "$prefix-api-noinit"
+  $r = Docker-Out (@('run', '-d', '--name', $noInit, '--label', "telvyn.smoke=$runId", '--network', $net) + $hard +
+       @('-e', 'NODE_ENV=production') + $svc['api'] + @('-v', "$(Join-Path $tmp 'api'):/run/secrets:ro", $images['api']))
+  if ($r.code -eq 0) {
+    $deadline = (Get-Date).AddSeconds($HealthTimeoutSec); $status = ''
+    do { Start-Sleep -Seconds 3; $status = (Docker-Out @('inspect', '--format', '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{end}}', $noInit)).out.Trim() }
+    while ($status -notmatch '/healthy$' -and $status -notmatch '^(exited|dead)' -and (Get-Date) -lt $deadline)
+    $t0 = Get-Date; [void](Docker-Out @('stop', '-t', '20', $noInit)); $dt = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+    $ec = (Docker-Out @('inspect', '--format', '{{.State.ExitCode}}', $noInit)).out.Trim()
+    Log ("info: api WITHOUT --init (node is PID 1): before stop '{0}', SIGTERM -> exit {1} after {2}s (137 = killed after the 20 s grace period)" -f $status, $ec, $dt)
+  } else { Log "info: api WITHOUT --init could not be started: $($r.out)" }
+
+  # gate: every service started with --init (the documented contract) exits 0 or 143 on SIGTERM within the
+  # grace period, i.e. it is not SIGKILLed (exit 137) by `docker stop`.
+  $order = @('api', 'authn', 'finance'); if ($WebImage) { $order += 'web' }
+  foreach ($k in $order) {
+    $t0 = Get-Date; [void](Docker-Out @('stop', '-t', '20', "$prefix-$k")); $dt = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+    $ec = (Docker-Out @('inspect', '--format', '{{.State.ExitCode}}', "$prefix-$k")).out.Trim()
+    Check "$k SIGTERM -> clean exit (0 or 143) within grace period (with --init)" ((($ec -eq '0') -or ($ec -eq '143')) -and ($dt -lt 20)) "exit=$ec after ${dt}s"
   }
 }
 finally {
