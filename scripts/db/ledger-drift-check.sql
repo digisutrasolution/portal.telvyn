@@ -2433,3 +2433,140 @@ BEGIN
 END
 $$;
 \echo 'EMAIL_VERIFY_DRIFT_OK: telvyn_identity_fn owns exactly the two hardened email-verification definers with column-only privileges; EV001 guard and token invalidation on email change; no runtime identity may write emailVerifiedAt.'
+
+-- -----------------------------------------------------------------------------
+-- FUNDING CORRECTION NON-POSTING PREREQUISITES (Step 13 / WS-A; migration
+-- 20261216000000; ADR-0029 D1 / D7, ADR-0028 amendment N2 / N3 / N5 / N6). INERT:
+-- one reversal per original (unique partial index), structural eligibility and
+-- separation-of-duty helpers that no function calls and no runtime identity may
+-- execute, and the four reversal / refund step-up purposes registered as needing an
+-- out-of-band confirmation. No reversal / refund operation or permission exists.
+-- The posting slice must update the "no caller" and "no operation" pins below.
+-- -----------------------------------------------------------------------------
+DO $$
+DECLARE
+  r     record;
+  v     int;
+  v_txt text;
+BEGIN
+  -- N2: unique, valid, single-column, partial on reversalOfId IS NOT NULL.
+  IF NOT EXISTS (SELECT 1 FROM pg_index ix
+                  WHERE ix.indexrelid = to_regclass('public."LedgerTransaction_reversalOfId_one_reversal_key"')
+                    AND ix.indrelid = 'public."LedgerTransaction"'::regclass
+                    AND ix.indisunique AND ix.indisvalid AND ix.indisready AND ix.indnatts = 1
+                    AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a
+                                         WHERE a.attrelid = 'public."LedgerTransaction"'::regclass AND a.attname = 'reversalOfId')
+                    AND pg_get_expr(ix.indpred, ix.indrelid) = '("reversalOfId" IS NOT NULL)') THEN
+    RAISE EXCEPTION 'DRIFT: the one-reversal-per-original unique partial index is missing or changed (ADR-0029 D1)';
+  END IF;
+  SELECT count(*) INTO v FROM (SELECT t."reversalOfId" FROM public."LedgerTransaction" t
+                                WHERE t."reversalOfId" IS NOT NULL GROUP BY 1 HAVING count(*) > 1) d;
+  IF v <> 0 THEN RAISE EXCEPTION 'DRIFT: % original ledger transaction(s) have more than one reversal', v; END IF;
+
+  -- N3 / N5 helpers: SECURITY INVOKER, owner telvyn_ledger_fn, pinned search_path, expected
+  -- volatility, read-only (no write, no dynamic SQL), EXECUTE = owner + telvyn_migrator only.
+  FOR r IN SELECT * FROM (VALUES
+      ('billing.funding_reversal_original_check(uuid,uuid,uuid,"Currency")', 's'),
+      ('billing.funding_reversal_sod_check(uuid,uuid,uuid)', 's'),
+      ('billing.refund_sod_check(uuid,uuid,uuid[])', 'i'),
+      ('billing.refund_settlement_sod_check(uuid,uuid,uuid,uuid)', 'i'),
+      ('billing.refund_destination_sod_check(uuid,uuid,uuid,uuid)', 'i')) AS t(sig, vol) LOOP
+    SELECT p.prosrc INTO v_txt FROM pg_proc p
+     WHERE p.oid = to_regprocedure(r.sig) AND NOT p.prosecdef AND p.proowner = 'telvyn_ledger_fn'::regrole
+       AND p.provolatile = r.vol AND p.prorettype = 'void'::regtype
+       AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig);
+    IF v_txt IS NULL THEN
+      RAISE EXCEPTION 'DRIFT: % missing, or not an INVOKER void helper of telvyn_ledger_fn with volatility % and a pinned search_path', r.sig, r.vol;
+    END IF;
+    IF v_txt ~* '\m(insert|update|delete|truncate|execute|ledger_post|set_config)\M' OR v_txt ~* '\mformat\s*\(' THEN
+      RAISE EXCEPTION 'DRIFT: % must stay a read-only check (no write, posting or dynamic SQL)', r.sig;
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+      FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure(r.sig) AND a.privilege_type = 'EXECUTE';
+    IF v_txt IS DISTINCT FROM 'telvyn_ledger_fn,telvyn_migrator' THEN
+      RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', r.sig, coalesce(v_txt, '<none>');
+    END IF;
+  END LOOP;
+
+  -- The rules themselves.
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.funding_reversal_original_check(uuid,uuid,uuid,"Currency")');
+  IF v_txt NOT LIKE '%''prepaid.funding.manual''%' OR v_txt NOT LIKE '%"reversalOfId" IS NOT NULL%'
+     OR v_txt NOT LIKE '%r."reversalOfId" = t."id"%' OR v_txt NOT LIKE '%q."status" <> ''APPROVED''%'
+     OR v_txt NOT LIKE '%''cash_clearing:'' || p_currency::text%' OR v_txt NOT LIKE '%''customer_funds:'' || ba."accountNumber"%'
+     OR v_txt NOT LIKE '%v_legs <> 2%' OR v_txt NOT LIKE '%FV010%' THEN
+    RAISE EXCEPTION 'DRIFT: funding_reversal_original_check lost a structural rule (N3)';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.funding_reversal_sod_check(uuid,uuid,uuid)');
+  IF v_txt NOT LIKE '%p_reversal_maker_user_id = p_reversal_checker_user_id%' OR v_txt NOT LIKE '%q."requesterUserId"%'
+     OR v_txt NOT LIKE '%q."decidedByUserId"%' OR v_txt NOT LIKE '%FV021%' THEN
+    RAISE EXCEPTION 'DRIFT: funding_reversal_sod_check lost a D7 rule';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.refund_sod_check(uuid,uuid,uuid[])');
+  IF v_txt NOT LIKE '%RF020%' OR v_txt NOT LIKE '%= ANY (p_destination_changer_user_ids)%' OR v_txt NOT LIKE '%RF021%' THEN
+    RAISE EXCEPTION 'DRIFT: refund_sod_check lost a D7 rule';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.refund_settlement_sod_check(uuid,uuid,uuid,uuid)');
+  IF v_txt NOT LIKE '%RF020%' OR v_txt NOT LIKE '%RF022%' OR v_txt NOT LIKE '%RF023%' THEN
+    RAISE EXCEPTION 'DRIFT: refund_settlement_sod_check lost a D7 (s1) / (s2) rule';
+  END IF;
+  SELECT prosrc INTO v_txt FROM pg_proc WHERE oid = to_regprocedure('billing.refund_destination_sod_check(uuid,uuid,uuid,uuid)');
+  IF v_txt NOT LIKE '%RF020%' OR v_txt NOT LIKE '%RF024%' THEN
+    RAISE EXCEPTION 'DRIFT: refund_destination_sod_check lost the D7 (s3) rule';
+  END IF;
+
+  -- Inert: nothing calls the helpers (update this pin when the posting slice adds its callers).
+  SELECT string_agg(p.oid::regprocedure::text, ',') INTO v_txt FROM pg_proc p
+   WHERE p.prosrc ~ '(funding_reversal_original_check|funding_reversal_sod_check|refund_sod_check|refund_settlement_sod_check|refund_destination_sod_check)'
+     AND p.oid NOT IN (to_regprocedure('billing.funding_reversal_original_check(uuid,uuid,uuid,"Currency")'),
+                       to_regprocedure('billing.funding_reversal_sod_check(uuid,uuid,uuid)'),
+                       to_regprocedure('billing.refund_sod_check(uuid,uuid,uuid[])'),
+                       to_regprocedure('billing.refund_settlement_sod_check(uuid,uuid,uuid,uuid)'),
+                       to_regprocedure('billing.refund_destination_sod_check(uuid,uuid,uuid,uuid)'));
+  IF v_txt IS NOT NULL THEN
+    RAISE EXCEPTION 'DRIFT: a function calls a Step 13 non-posting helper: % (no posting slice is authorized)', v_txt;
+  END IF;
+  -- No reversal / refund operation or permission (N4 not implemented; postings blocked on D11).
+  IF EXISTS (SELECT 1 FROM public."FinancialOperation" o
+              WHERE o."key" LIKE 'prepaid.funding.reverse%' OR o."key" LIKE 'prepaid.refund%')
+     OR EXISTS (SELECT 1 FROM public."Permission" p
+                 WHERE p."key" IN ('billing.funding.reverse', 'billing.refund.manual', 'billing.refund.settle', 'billing.refund.destination')) THEN
+    RAISE EXCEPTION 'DRIFT: a reversal / refund operation or permission exists before ADR-0029 is accepted';
+  END IF;
+
+  -- N6: exactly the two funding purposes plus the four reversal / refund purposes need a
+  -- confirmation (owner telvyn_ledger_fn; EXECUTE grantees unchanged).
+  SELECT string_agg(x.p, ',' ORDER BY x.p COLLATE "C") INTO v_txt
+    FROM unnest(ARRAY['prepaid.funding.request', 'prepaid.funding.approve', 'prepaid.funding.reject', 'prepaid.funding.cancel',
+                      'prepaid.funding.reverse.request', 'prepaid.funding.reverse.approve', 'prepaid.refund.request',
+                      'prepaid.refund.approve', 'prepaid.refund.settle', 'prepaid.refund.destination', 'prepaid.funding.reverse',
+                      'prepaid.refund.manual', 'bank_recon.match.decide', 'billing_account.provision']) AS x(p)
+   WHERE "billing"."step_up_requires_confirmation"(x.p);
+  IF v_txt IS DISTINCT FROM 'prepaid.funding.approve,prepaid.funding.request,prepaid.funding.reverse.approve,prepaid.funding.reverse.request,prepaid.refund.approve,prepaid.refund.request'
+     OR "billing"."step_up_requires_confirmation"(NULL) THEN
+    RAISE EXCEPTION 'DRIFT: the confirmation-required purposes changed: % (ADR-0026 F9, Step 13 N6)', coalesce(v_txt, '<none>');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'billing.step_up_requires_confirmation(text)'::regprocedure
+                   AND NOT p.prosecdef AND p.proowner = 'telvyn_ledger_fn'::regrole AND p.provolatile = 'i'
+                   AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)) THEN
+    RAISE EXCEPTION 'DRIFT: step_up_requires_confirmation must stay an IMMUTABLE invoker function of telvyn_ledger_fn';
+  END IF;
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a
+   WHERE p.oid = 'billing.step_up_requires_confirmation(text)'::regprocedure AND a.privilege_type = 'EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_authn,telvyn_ledger_fn,telvyn_migrator,telvyn_recon_fn' THEN
+    RAISE EXCEPTION 'DRIFT: step_up_requires_confirmation EXECUTE grantees changed: %', coalesce(v_txt, '<none>');
+  END IF;
+  -- N6 digest parity (TypeScript vector; funding-correction.contract.test.ts pins the same value).
+  IF "billing"."operation_digest"('prepaid.funding.reverse.request', jsonb_build_object(
+       'billingAccountId', '01a21242-0000-7000-8000-0000000ba001', 'currency', 'USD', 'amountMinor', '250000',
+       'originalTransactionId', '01a21242-0000-7000-8000-0000000c0001', 'idempotencyKey', 'rev-unit-key-0001'))
+     <> '19ad9c53bbe897681b62cdade835d261ec87cd08229ddf22652c21f465cf3cdd'
+     OR "billing"."operation_digest"('prepaid.refund.request', jsonb_build_object(
+       'billingAccountId', '01a21242-0000-7000-8000-0000000ba001', 'currency', 'USD', 'amountMinor', '250000',
+       'destinationFingerprint', 'v1:' || repeat('ab', 32), 'idempotencyKey', 'refund-unit-key-0001'))
+     <> '43f90c290b72f04ba7756d93699d9996ded79d58bdc6929bcf1b4f1516a561e9' THEN
+    RAISE EXCEPTION 'DRIFT: billing.operation_digest no longer matches the TypeScript reversal / refund core digest (Step 13 N6)';
+  END IF;
+END
+$$;
+\echo 'FUNDING_CORRECTION_PREREQ_DRIFT_OK: one reversal per original (unique partial index, no duplicate data); N3 / N5 helpers read-only, uncalled, owner-only; no reversal / refund operation or permission; six confirmation-required purposes; reversal / refund core digest parity.'
