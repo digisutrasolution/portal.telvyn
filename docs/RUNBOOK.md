@@ -526,7 +526,11 @@ after it never lowers the new window. A window key expires one hour after its wi
 key that has already expired is a no-op (the key is not recreated). To compare a gauge with the rows,
 sum `amountMicros` of the tenant's ACTIVE holds in that currency whose `createdAt` falls in the window.
 The window-less per-currency keys `fraud:spend:{tenantId}:{currency}:{DAILY|MONTHLY}` used before
-F-S13-RR-01 are no longer read or written; they expire with their window TTL.
+F-S13-RR-01 are no longer read or written. They usually expire with the TTL they were given, but the
+pre-fix decrement script's zero floor could `SET` a key without a TTL, so some may never expire. After
+the drain-and-deploy, list them with `redis-cli --scan --pattern 'fraud:spend:*:DAILY'` and
+`--pattern 'fraud:spend:*:MONTHLY'` (no window suffix), confirm `TTL` is `-1`, and `DEL` those keys;
+they are not read by any decision, so removing them changes no admission outcome.
 Keys in the pre-Wave-2 format `fraud:spend:{tenantId}:{period}` are no longer read
 for decisions; holds created before Wave 2 (no fingerprint) are still returned to
 that legacy key when finalized or expired, so the new per-currency gauges are never
