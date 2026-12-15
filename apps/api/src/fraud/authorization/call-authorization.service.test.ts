@@ -229,14 +229,17 @@ describe("authorizeCall — ALLOW commit", () => {
 
   it("enforces a period spend cap against the same-currency reserved total, compensating", async () => {
     const readReserved = vi.fn().mockResolvedValue({ DAILY: 5000 });
+    const countedAt = new Date("2026-12-15T23:59:59.000Z");
     const { svc, release, releaseConcurrent, recordCall } = make({
       decide: vi.fn().mockResolvedValue(decision({ spendLimits: [{ period: "DAILY", amountMicros: 1000, currency: "EUR" }], spendCurrency: "EUR" })),
       readReserved,
+      reserve: vi.fn().mockResolvedValue({ reservation: reservationView({ admittedAt: null, createdAt: countedAt }), created: true }),
     });
     const r = await svc.authorizeCall(ctx, input);
     expect(r.decision).toBe("DENY");
     expect(r.reasons[0].code).toBe("DAILY_SPEND_EXCEEDED");
-    expect(readReserved).toHaveBeenCalledWith("t1", "EUR");
+    // F-S13-RR-01: the post-commit check reads the windows the hold was counted in.
+    expect(readReserved).toHaveBeenCalledWith("t1", "EUR", countedAt);
     expect(release).toHaveBeenCalledOnce();
     expect(releaseConcurrent).toHaveBeenCalledOnce();
     expect(recordCall).not.toHaveBeenCalled();

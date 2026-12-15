@@ -517,7 +517,20 @@ investigate the caller, not the gauge.
 | DENY `idempotency/AUTHORIZATION_IN_PROGRESS` | a retry arrived while the original authorization was still deciding | caller retries after the original answer; never treat as ALLOW. If the original process crashed mid-authorization, every retry gets this until the 6 h TTL: recover with `/abandon` for that `callKey` (or use a new `callKey`) |
 | DENY `currency/CURRENCY_MISMATCH` (alerted) | the tenant's enabled spend limits use more than one currency | the tenant aligns its spend limits to one currency; no conversion is ever applied |
 
-Spend gauges are kept per currency: `fraud:spend:{tenantId}:{currency}:{DAILY|MONTHLY}`.
+Spend gauges are kept per currency and per UTC window (F-S13-RR-01):
+`fraud:spend:{tenantId}:{currency}:DAILY:{yyyymmdd}` and `fraud:spend:{tenantId}:{currency}:MONTHLY:{yyyymm}`.
+A decision reads the keys of the current UTC day and month. A hold is counted in the windows of the
+instant it was reserved, which is stored as its `SpendReservation.createdAt`; settle, release and the
+sweep lower exactly those keys, so a hold reserved before 00:00 UTC (or before the 1st) and finalized
+after it never lowers the new window. A window key expires one hour after its window ends; lowering a
+key that has already expired is a no-op (the key is not recreated). To compare a gauge with the rows,
+sum `amountMicros` of the tenant's ACTIVE holds in that currency whose `createdAt` falls in the window.
+The window-less per-currency keys `fraud:spend:{tenantId}:{currency}:{DAILY|MONTHLY}` used before
+F-S13-RR-01 are no longer read or written. They usually expire with the TTL they were given, but the
+pre-fix decrement script's zero floor could `SET` a key without a TTL, so some may never expire. After
+the drain-and-deploy, list them with `redis-cli --scan --pattern 'fraud:spend:*:DAILY'` and
+`--pattern 'fraud:spend:*:MONTHLY'` (no window suffix), confirm `TTL` is `-1`, and `DEL` those keys;
+they are not read by any decision, so removing them changes no admission outcome.
 Keys in the pre-Wave-2 format `fraud:spend:{tenantId}:{period}` are no longer read
 for decisions; holds created before Wave 2 (no fingerprint) are still returned to
 that legacy key when finalized or expired, so the new per-currency gauges are never
