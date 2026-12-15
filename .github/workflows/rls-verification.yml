@@ -8,8 +8,8 @@
 # NOT a required check (the ruleset is unchanged) and independent of ci.yml.
 #
 # Identity model (GOV-AUTH-001): every database session is a REAL LOGIN of its role over TCP
-# with a per-run, masked password (password auth over the port mapping is expected, not
-# probed by a wrong-password test) — telvyn_migrator applies migrations and the policy set
+# with a per-run, masked password (no-password / wrong-password refusal over the port mapping is
+# EXECUTED by the guard-negative job below on a cluster of this service's shape) — telvyn_migrator applies migrations and the policy set
 # (through SET ROLE inside a deployment window that is closed again), telvyn_app /
 # telvyn_authn / telvyn_finance / telvyn_fixture run the gates. The bootstrap administrator
 # only creates roles, grants, markers and the parent rows; it never produces privilege

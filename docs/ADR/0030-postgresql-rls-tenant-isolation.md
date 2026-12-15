@@ -325,4 +325,36 @@ and changes no production path.
   database; the administrator-run scripts also refuse unless the cluster's `data_directory` is the
   dedicated path the workflow sets (`PGDATA`). A manual run on a Launch Control or local cluster
   (image default data directory, other databases present) is therefore refused before any
-  cluster-wide role or membership is created.
+  cluster-wide role or membership is created. **EXECUTED** (review M-1; job `guard-negative` of the
+  same workflow, `scripts/db/rls-verification/guard-negative.sh`, run 49654907901 / job
+  152937478180 at `5a4545f`): on throwaway PostgreSQL 18.7 clusters on the GitHub runner, every
+  lane script refused a wrong database (even one carrying a forged marker), a missing or foreign
+  marker, a missing lane flag, a non-dedicated `data_directory`, an extra database and a
+  non-designated server port, with roles, memberships, databases, database settings and the target
+  database's objects, ACLs, policies and row counts identical before and after (43 cases); a
+  positive control on the dedicated cluster ran all 7 scripts successfully. `ci-rls-apply.sql`
+  runs as `telvyn_migrator`, which cannot read `data_directory` (EXECUTED: "permission denied to
+  examine"); it refused with the window closed, as `telvyn_app` and as the superuser (3 cases), and
+  the migrator login was refused CREATE / ALTER / DROP ROLE, role GRANTs, CREATE DATABASE and
+  setting the marker on any database (11 cases), all with identical state. **Residual (EXECUTED):** with the window forced open *by hand* on a
+  non-dedicated cluster (bypassing `ci-rls-window-pre.sql`), the apply succeeds but changes only
+  objects inside that one database; cluster-wide state was byte-identical. The shared bootstraps
+  `scripts/db/ci-bootstrap-roles.sql` and `trust-roles-bootstrap.sql` (also used by `ci.yml`)
+  create cluster-wide roles without a `data_directory` guard — they refuse only on their flag,
+  database name and (`ci-bootstrap-roles.sql`) a migrated database; not changed here (tracked).
+- **Login authentication (review L-1), EXECUTED in the same job** (89 cases passed) on a cluster initialised with
+  `--auth-local=scram-sha-256 --auth-host=scram-sha-256` (asserted first: 0 `trust` rules in
+  `pg_hba_file_rules`): for each of the 6 LOGIN roles, login without a password was refused over
+  TCP, over the container's local socket and over its loopback, and a wrong password was refused
+  over TCP; `telvyn_app`, `telvyn_authn`, `telvyn_finance` and `telvyn_fixture` were refused
+  `SET ROLE` to the migrator, both owner roles, `telvyn_ledger_fn` and the superuser,
+  `SET SESSION AUTHORIZATION` to the migrator and superuser, granting themselves the migrator or
+  owner role, and `ALTER ROLE` to SUPERUSER / BYPASSRLS; the migrator was refused `SET ROLE` /
+  `SET SESSION AUTHORIZATION` to the superuser; the app password does not authenticate the migrator
+  or the superuser. **OBSERVED, not tested by login:** the image-default `pg_hba` (the shape of the
+  lane's own service) holds 6 `trust` rules for the container's local socket and loopback; the lane
+  never uses them (every session is TCP through the port mapping, from a non-loopback address that
+  only a `scram-sha-256` rule matches; no-password and wrong-password TCP logins were refused for
+  every LOGIN role on that shape too). Local-socket login on that shape is deliberately not
+  attempted (GOV-AUTH-001). Probes of the lane service itself, rather than a same-shape cluster, are
+  NOT RUN.

@@ -333,10 +333,35 @@ the 8 telecom/fraud tables to a fresh **ephemeral** GitHub Actions PostgreSQL 18
 55433, database `telvyn_rls_verify`, marker `telvyn-e2e/ci-rls`, server port, all migration checksums,
 restricted non-owner `telvyn_fixture`, NOLOGIN owner without members, FORCE on exactly the protected
 set, exclusive run lease and worker fence). Every gate session is a real LOGIN over TCP with a per-run
-masked password (no superuser `SET ROLE`; password authentication over the runner's port mapping is
-expected but not tested by a wrong-password probe). The lane scripts refuse any cluster but the
+masked password (no superuser `SET ROLE`). The lane scripts refuse any cluster but the
 dedicated ephemeral service (its `data_directory`, and no other database present), so a manual
-run on a Launch Control or local cluster is refused before any cluster-wide role is created. It proves the
+run on a Launch Control or local cluster is refused before any cluster-wide role is created.
+**Review M-1 / L-1, EXECUTED** (job `guard-negative`, `scripts/db/rls-verification/guard-negative.sh`,
+run 49654907901 / job 152937478180 at `5a4545f`, 154 cases passed, 0 failed, 1 observation), on
+throwaway PostgreSQL 18.7 clusters on the GitHub runner only:
+- *M-1:* every lane script refused a wrong database (also with a forged marker), a missing or
+  foreign marker, a missing lane flag, a non-dedicated `data_directory`, an extra database and a
+  non-designated server port, with roles, memberships, databases, database settings and target
+  objects / ACLs / policies / rows identical before and after (43 cases); positive control on the
+  dedicated cluster: all 7 scripts succeed. `ci-rls-apply.sql` (migrator login, cannot read
+  `data_directory`) refused with the window closed, as `telvyn_app` and as the superuser; the
+  migrator login cannot CREATE / ALTER / DROP a role, GRANT a role, CREATE DATABASE or set the
+  marker (11 cases). *Residual:* with the window forced open by hand on a non-dedicated cluster
+  the apply runs, changing only objects in that database; cluster-wide state is unchanged.
+  *Open (tracked):* the shared bootstraps `ci-bootstrap-roles.sql` / `trust-roles-bootstrap.sql`
+  (also used by `ci.yml`) create cluster-wide roles without a `data_directory` guard.
+- *L-1:* on a cluster with scram-sha-256 for local and host (0 `trust` rules, asserted before any
+  login), login without a password is refused for all 6 LOGIN roles over TCP, the local socket
+  and the container loopback, and a wrong password over TCP; the four runtime logins cannot
+  `SET ROLE` / `SET SESSION AUTHORIZATION` to the migrator, the owner roles or the superuser,
+  cannot grant themselves those roles and cannot `ALTER ROLE` themselves to SUPERUSER / BYPASSRLS;
+  the app password does not authenticate the migrator or the superuser (89 cases).
+  *OBSERVED:* the image-default `pg_hba` (the lane service's shape) has 6 `trust` rules for the
+  container's local socket / loopback; the lane never uses them, and on that shape TCP through the
+  port mapping still requires a password for every LOGIN role (EXECUTED). Local login on that
+  shape is not attempted (GOV-AUTH-001); probing the lane service itself is NOT RUN.
+
+The lane proves the
 DB-level gates (missing and invalid context, cross-tenant reads/writes, rollback, connection reuse,
 worker isolation, platform authorization at membership level only, financial trust-boundary
 compatibility). ADR-0030 §5's per-permission platform check is not in the lane; it is required in

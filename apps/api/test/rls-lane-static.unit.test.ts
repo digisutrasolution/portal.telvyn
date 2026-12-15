@@ -143,7 +143,7 @@ describe("RLS verification SQL", () => {
     expect([...sh.matchAll(/\b(5544\d)\b/g)].map((m) => m[1]).every((p) => /^5544[1-4]$/.test(p))).toBe(true);
     // Never trust auth as a login shortcut: no POSTGRES_HOST_AUTH_METHOD and no trust rule written.
     expect(sh).not.toMatch(/POSTGRES_HOST_AUTH_METHOD|pg_hba\.conf/);
-    expect(wf).toMatch(/\n  guard-negative:\n/);
+    expect(wf).toContain("\n  guard-negative:\n");
     expect(wf).toContain("bash \"$GN\" positive");
   });
 
