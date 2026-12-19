@@ -6,9 +6,30 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
-- 2026-12-15 — **Funding reversal / refund non-posting prerequisites (Step 13 WS-A; PR #72, draft; migration 55
-  `20261216000000_funding_correction_nonposting_prereqs`; inert, not deployed).** Builds on PR #67 (merged;
-  the ADR-0028 amendment stays Proposed except E4).
+- 2026-12-19 — **test(rls): guarded RLS verification lane (Step 13; PR #74, merged 2026-12-19 as `b5996b0`;
+  verification only; no migration; nothing deployed).** RLS stays **not active** on `main`'s runtime, in the CI
+  application lanes and in every deployed environment; ADR-0030 stays **Proposed**.
+  - New non-required workflow `.github/workflows/rls-verification.yml` (`workflow_dispatch` and PRs touching
+    RLS paths; **no push trigger**). It applies an A1-shaped policy set for 8 telecom/fraud tables to an
+    ephemeral GitHub Actions database `telvyn_rls_verify` only, behind the additive `ci-rls` guard profile
+    (`apps/api/test/e2e-target-guard.ts`; the existing profiles are unchanged), and runs the gates in
+    `apps/api/test/rls/` as real LOGIN sessions. Job `guard-negative` runs refusal cases on throwaway runner
+    clusters. Gates 7.4 / 7.5 HTTP BLOCKED, 7.6 NOT RUN. Details: `docs/SECURITY.md` "RLS verification lane".
+  - ADR-0030 gains the §11 Step 13 amendment A1 (Proposed); new draft `docs/ADR/drafts/RLS-TXN-TENANT-CONTEXT.md`
+    (reserved ADR-0037, draft).
+  - Evidence: automatic post-merge CI (push) run 50535199672 — success. **Manual** `workflow_dispatch` RLS
+    verification run 50535232794 on `b5996b0` — success (54 migrations / 54 checksums; guard-negative reported
+    154 passed, 0 failed, 1 observation).
+- 2026-12-15 — **docs(telecom): Step 13 SIP edge, media and call-lifecycle slice plan (PR #71, merged
+  2026-12-15 as `8656ee9`; Proposed; design only).** New `docs/telecom/slices/` (README with dependency graph,
+  waves W0–W3 and an isolated-lab environment spec — the lab is not created — plus TS-01..TS-12). ADR-0032
+  gains only an appended "Step 13 implementation slice plan (Proposed)" pointer. Findings F-S13-TEL-01..07
+  recorded, not fixed. ADR-0032 / ADR-0033 stay Proposed; no product code, migration, contract change or
+  live traffic. Post-merge CI run 49581442297 — success.
+- 2026-12-15 — **Funding reversal / refund non-posting prerequisites (Step 13 WS-A; PR #72, merged
+  2026-12-19 as `720cc11`; migration 55 `20261216000000_funding_correction_nonposting_prereqs`; inert, not
+  deployed).** Builds on PR #67 (merged as `85394d6`; the ADR-0028 amendment stays Proposed except E4).
+  Post-merge CI run 50539050196 — success. **No reversal or refund capability exists.**
   - Unique partial index: at most one reversal per original ledger transaction (ADR-0029 D1).
   - Structural reversal-eligibility helper `billing.funding_reversal_original_check`. Another tenant's original
     is indistinguishable from an absent one.
@@ -19,11 +40,12 @@ Format: Keep a Changelog; SemVer once releases begin.
   - No operation, permission, posting, API, OpenAPI or UI change.
   - Not implemented: N4 (permission names only in Proposed ADR text) and the FA006 extension (it touches the
     live audit guard).
-  - ADR-0029 stays Proposed; D11 is open. Details: `docs/DATABASE.md`.
+  - ADR-0029 stays Proposed; D11 is open. Details: `docs/DATABASE.md`. The `docs/SECURITY.md` purpose-list
+    text was deferred (file leased) and is added by the Step 13 docs-sync PR.
 
 ### Security
-- 2026-12-20 — **fix(db): server-identity guards for the role bootstrap scripts (S13 bootstrap identity; PR #80,
-  draft; no migration; nothing deployed).**
+- 2026-12-20 — **fix(db): server-identity guards for the role bootstrap scripts (S13 bootstrap identity; PR #80;
+  no migration; nothing deployed). Supersedes the #78 "proposal only" note for `trust-roles-bootstrap.sql`.**
   - `ci-bootstrap-roles.sql` and `trust-roles-bootstrap.sql` share one guard that refuses before any
     `CREATE` / `ALTER ROLE` or `GRANT` unless the caller is SUPERUSER / CREATEROLE and declares
     `-v env_identity` (equal to the new database-level marker `telvyn.env_identity`), `-v server_port`,
@@ -31,7 +53,29 @@ Format: Keep a Changelog; SemVer once releases begin.
   - Callers updated: `ci.yml`, `web-acceptance.yml`, `rls-verification.yml`, `ws-env.ps1`, the
     local-verify runbook and `deploy/RUNBOOK_DEPLOY_ROLLBACK.md` 4.1 (`docs/DEVOPS.md` "Bootstrap server identity").
   - `guard-negative` case I: 36 executable cases on throwaway runner clusters (`EXPECTED_PASS` 163 → 199).
-- 2026-12-19 — **fix(telecom): F-S13-TEL-06 routing target validation (PR #77; no migration; nothing deployed).**
+- 2026-12-19 — **fix(rls): RLS lane test-environment authentication and bootstrap server guards (PR #78,
+  merged 2026-12-19 as `c71e2c6`; follow-up to #74; verification only; no migration; nothing deployed).**
+  - The lane's `rls-gates` service is initialised with `scram-sha-256` for local and host; a step asserts 0
+    `trust` rules and 0 hba errors on the service before any role login.
+  - Every lane script now refuses a server port other than 5432 (new guard-negative case W); guard-negative
+    snapshots also cover the probe's own database (review L2).
+  - `scripts/db/ci-bootstrap-roles.sql` refuses a cluster holding any non-`telvyn*` database (case B); no
+    caller changed. `trust-roles-bootstrap.sql` is **unchanged** — a guard for it is a **proposal** only
+    (ADR-0030 §11.9).
+  - Evidence: automatic post-merge CI (push) run 50539757920 — success. **Manual** `workflow_dispatch` RLS
+    verification run 50539799909 on `c71e2c6` — success (55 migrations / 55 checksums;
+    `RLS_LANE_AUTH_OK trust_rules=0`; guard-negative reported 163 passed, 0 failed, 1 observation). RLS is
+    still not active on `main`'s runtime or any deployed environment; ADR-0030 stays Proposed.
+- 2026-12-15 — **fix(launch): SCRAM for workstream PostgreSQL logins (WS-ENV-HBA-001 / GOV-AUTH-001; PR #76,
+  merged 2026-12-15 as `789c4a0`; Launch Control dev/test tooling only).** New canonical
+  `scripts/launch/ws-pg-hba.conf` for the ws-a / ws-e containers: socket `trust` only for the `telvyn` admin
+  path; `scram-sha-256` for every other socket and all TCP; no replication rule. `ws-env.ps1` gains
+  `harden-auth` (validated reload, no restart) and `auth-check`, and every database action refuses an
+  unhardened container. Compose files: comments only. `verify-clean` / `local-verify` are not covered
+  (follow-up). No application code; no CI workflow exercises `scripts/launch`. Post-merge CI run 49619206002
+  — success. Details: `docs/DEVOPS.md`, `docs/LAUNCH_CONTROL.md`.
+- 2026-12-19 — **fix(telecom): F-S13-TEL-06 routing target validation (PR #77, merged 2026-12-19 as `58b9b93`;
+  post-merge CI run 50537286840 — success; no migration; nothing deployed).**
   - *Proposal contract:* `docs/contracts/proposals/edge-control.v1.proposal.yaml` → `0.0.2-proposal`.
     `AdmissionDecision.targets[]` no longer carries a free `uri` (nor `transport`); `targetRef` is
     pattern-bounded to `carrier:<uuid>:<n>` / `trunk:<uuid>` and resolved by the edge only from the verified
@@ -55,7 +99,29 @@ Format: Keep a Changelog; SemVer once releases begin.
     owner decision) in `docs/telecom/slices/README.md` §5.
 
 ### Fixed
-- 2026-12-15 — **docs: Step 13 documentation accuracy and ADR numbering map (docs only).** No code,
+- 2026-12-20 — **docs: Step 13 docs sync (CHANGELOG, PROJECT_STATE, SECURITY purpose list; docs only).** Adds
+  the missing entries for PRs #69, #71, #73, #74, #75, #76 and #78, adds merge SHAs and post-merge CI run ids
+  to the existing #67, #70, #72 and #77 entries, updates PROJECT_STATE's Step 13 status to `main` `c71e2c6`
+  (55 migrations), and adds the migration-55 confirmation-required step-up purposes to `docs/SECURITY.md`
+  (text deferred from PR #72). No code, SQL, workflow or migration change; no ADR status change.
+- 2026-12-15 — **fix(fraud): spend gauges are window-stamped (F-S13-RR-01, Medium; PR #75, merged 2026-12-15
+  as `1f421b8`; no migration; nothing deployed).** Keys are now `fraud:spend:{tenant}:{cur}:DAILY:{yyyymmdd}`
+  and `…:MONTHLY:{yyyymm}` (UTC). A hold records its counted-at instant (`SpendReservation.createdAt`, now set
+  by the application), and settle / release / expiry / reserve compensation lower that instant's windows, not
+  "now". Before this, a hold straddling 00:00 UTC or a month boundary lowered the new window's gauge and
+  under-counted it. The DECR script no longer recreates an expired key without a TTL, and the zero floor keeps
+  the TTL. The post-commit cap check reads the hold's windows. Not changed: R6 sweeper liveness,
+  FRAUD-GAUGE-RECONCILE-001. **Not mixed-version safe:** deploy and rollback need a full admission drain to
+  zero ACTIVE fingerprinted holds (`docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` §5A / §7A); key format in
+  `docs/RUNBOOK.md`. Post-merge CI run 49616884573 — success.
+- 2026-12-15 — **fix(web): Step 13 navigation / permission audit (PR #73, merged 2026-12-15 as `4b8cd58`;
+  apps/web only; nothing deployed).** Audit in `docs/launch/STEP13-WEB-NAV-A11Y-AUDIT.md`. F-01: the engine
+  detail page requests status / health / config history only with `telecom.health.read`; F-02: "Manage roles"
+  needs `member.manage` and `role.read`; F-03: search copy no longer promises number search; F-04: nine table
+  wrappers use the keyboard-scrollable `ScrollRegion` (WCAG 2.1.1). F-05..F-10 deferred (see the audit). No
+  API, contract, schema or migration change. Post-merge CI run 49608927203 — success.
+- 2026-12-15 — **docs: Step 13 documentation accuracy and ADR numbering map (PR #70, merged 2026-12-15 as
+  `3d74230`; post-merge CI run 49563290888 — success; docs only).** No code,
   migration, API, database or environment change. No ADR file was renamed and no decision changed status.
   - *ADR numbering:* new `docs/ADR/NUMBERING.md`. The planned WS-A billing-gate / `UsageReservation` ADR,
     cited as "ADR-0034" in the WS-B/C drafts, is reserved as **ADR-0035** (0034 stays the Accepted Next.js
@@ -71,10 +137,22 @@ Format: Keep a Changelog; SemVer once releases begin.
     Commercial Beta NOT READY). Stale RLS text corrected: the WS-E section's "RLS prototype (ADR-0030
     §9.1)" gains a status note (no §9.1 exists; the prototype is unmerged; ADR-0030 stays Proposed; RLS is
     not active on `main`, in CI or in any deployed environment).
+  - *DATABASE.md (added by the 2026-12-20 docs sync; omitted above):* the tenant-isolation "database layer"
+    paragraph keeps the historical `enable-rls.sql` plan and gains a current-state note (do not apply that file;
+    ADR-0030 Proposed; RLS not active).
 
 ### Changed
+- 2026-12-19 — **docs(rating): Step 13 sell-tariff foundation and reservation renewal design (PR #69, merged
+  2026-12-19 as `1eaf656`; Proposed; docs only).** ADR-0033 gains "Step 13 proposed directions" and "Owner
+  decisions 2026-12-19" (Q1–Q14 status; **Q9 mandatory equality NOT accepted**; Q3 / Q5 / Q8 / Q10 / Q11 / Q13
+  values PENDING; Q10 windows are synthetic benchmark candidates only). New
+  `docs/telecom/RESERVATION-RENEWAL-DESIGN.md` and `docs/telecom/CUSTOMER-SELL-TARIFF-FOUNDATION.md`;
+  `WS-BC-OWNER-DECISIONS.md` (OD-C17 direction) and a `docs/TELECOM.md` pointer. ADR-0032 / ADR-0033 stay
+  Proposed; no value chosen, no slice authorized, no code or migration. Post-merge CI run 50536690232 —
+  success.
 - 2026-12-15 — **docs(finance): ADR-0029 Step 13 policy directions, accountant review package and ADR-0028
-  evidence amendment (all Proposed; docs only).** No code, migration, API or database change.
+  evidence amendment (all Proposed; docs only; PR #67, merged 2026-12-19 as `85394d6`; post-merge CI run
+  50535957492 — success).** No code, migration, API or database change.
   - *ADR-0029:* new §"Owner policy directions — Step 13 amendment (Proposed)". It maps the owner's proposed
     directions for D9, D12, D3, D6, D8 and D10 to the ADR's own decision text, quoting the text where the ADR
     has no option ids. It lists only the material remaining differences and the exact acceptance questions
