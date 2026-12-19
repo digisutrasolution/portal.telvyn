@@ -502,22 +502,23 @@ case "$cmd" in
     # On the never-bootstrapped `boot` cluster every refusal happens while NO telvyn role exists,
     # so a refused run that got past the guard would have created roles (the snapshot would differ).
     G=BOOT/I
-    OK=(-v env_identity=ci/gn-boot -v server_port=5432)
+    BOOT_PORT=$(container_port boot) # the designated server port of the boot cluster
+    OK=(-v env_identity=ci/gn-boot -v "server_port=$BOOT_PORT")
     if [ "$(apsql boot -At -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'telvyn\_%'")" != 0 ]; then
       echo "FAIL: the boot cluster already holds telvyn_* roles"; exit 1
     fi
     id_both $G I-no-declaration boot admin "$DB" "$ID_P declare -v env_identity=<class>/<name> and -v server_port=<port>; refusing." --
     id_both $G I-port-not-declared boot admin "$DB" "$ID_P declare -v env_identity=<class>/<name> and -v server_port=<port>; refusing." -- -v env_identity=ci/gn-boot
-    id_both $G I-unknown-class boot admin "$DB" "$ID_P env_identity prod/gn-boot is not ci|launch|verify|env/<name>; refusing." -- -v env_identity=prod/gn-boot -v server_port=5432
+    id_both $G I-unknown-class boot admin "$DB" "$ID_P env_identity prod/gn-boot is not ci|launch|verify|env/<name>; refusing." -- -v env_identity=prod/gn-boot -v "server_port=$BOOT_PORT"
     id_both $G I-marker-missing boot admin "$DB" "$ID_P database marker telvyn.env_identity is <missing>, declared ci/gn-boot; refusing." -- "${OK[@]}"
     set_identity boot ci/gn-boot; echo "SETUP: boot designated (marker ci/gn-boot on $DB)"
-    id_both $G I-marker-wrong boot admin "$DB" "$ID_P database marker telvyn.env_identity is ci/gn-boot, declared ci/gn-other; refusing." -- -v env_identity=ci/gn-other -v server_port=5432
+    id_both $G I-marker-wrong boot admin "$DB" "$ID_P database marker telvyn.env_identity is ci/gn-boot, declared ci/gn-other; refusing." -- -v env_identity=ci/gn-other -v "server_port=$BOOT_PORT"
     id_both $G I-wrong-db boot admin telvyn_gn_other "ABORT: connected to $DB, expected telvyn_gn_other." -- "${OK[@]}"
     id_both $G I-wrong-port boot admin "$DB" "$ID_P server port 5432 is not the declared 5439; refusing." -- -v env_identity=ci/gn-boot -v server_port=5439
     apsql boot -c "CREATE DATABASE telvyn_gn_extra"; echo "SETUP: extra database telvyn_gn_extra"
     id_both $G I-extra-db boot admin "$DB" "$ID_P the cluster holds undeclared database(s) telvyn_gn_extra; refusing." -- "${OK[@]}"
     id_both $G I-declared-db-absent boot admin "$DB" "$ID_P declared database(s) telvyn_gn_absent not on this server; refusing." -- "${OK[@]}" -v other_dbs=telvyn_gn_extra,telvyn_gn_absent
-    id_both $G I-env-no-system-id boot admin "$DB" "$ID_P class env requires -v system_id=<recorded system identifier>; refusing." -- -v env_identity=env/gn-stage -v server_port=5432 -v other_dbs=telvyn_gn_extra
+    id_both $G I-env-no-system-id boot admin "$DB" "$ID_P class env requires -v system_id=<recorded system identifier>; refusing." -- -v env_identity=env/gn-stage -v "server_port=$BOOT_PORT" -v other_dbs=telvyn_gn_extra
     GOOD_ID=$(sysid good); BOOT_ID=$(sysid boot)
     [ -n "$GOOD_ID" ] && [ -n "$BOOT_ID" ] && [ "$GOOD_ID" != "$BOOT_ID" ] || { echo "FAIL: system identifiers unusable ($GOOD_ID / $BOOT_ID)"; exit 1; }
     id_both $G I-other-instance-system-id boot admin "$DB" "$ID_P system identifier is not the declared one; refusing." -- "${OK[@]}" -v other_dbs=telvyn_gn_extra -v "system_id=$GOOD_ID"
@@ -529,7 +530,7 @@ case "$cmd" in
     succeed $G I-positive-cb boot admin "$DB" BOOTSTRAP_IDENTITY_OK changed -- -v ci_ephemeral=1 -v db_name=$DB "${OK[@]}" -v other_dbs=telvyn_gn_extra -f "$BOOT"
     succeed $G I-positive-tr boot admin "$DB" BOOTSTRAP_IDENTITY_OK changed -- -v confirm_target=1 -v db_name=$DB "${OK[@]}" -v other_dbs=telvyn_gn_extra -f "$BOOT_TR"
     set_identity boot env/gn-stage; echo "SETUP: boot re-designated as env/gn-stage (deploy-class marker)"
-    ENV_OK=(-v env_identity=env/gn-stage -v server_port=5432 -v other_dbs=telvyn_gn_extra)
+    ENV_OK=(-v env_identity=env/gn-stage -v "server_port=$BOOT_PORT" -v other_dbs=telvyn_gn_extra)
     succeed $G I-positive-env-cb boot admin "$DB" BOOTSTRAP_IDENTITY_OK unchanged -- -v ci_ephemeral=1 -v db_name=$DB "${ENV_OK[@]}" -v "system_id=$BOOT_ID" -f "$BOOT"
     succeed $G I-positive-env-tr boot admin "$DB" BOOTSTRAP_IDENTITY_OK unchanged -- -v confirm_target=1 -v db_name=$DB "${ENV_OK[@]}" -v "system_id=$BOOT_ID" -f "$BOOT_TR"
     id_both $G I-env-other-instance-system-id boot admin "$DB" "$ID_P system identifier is not the declared one; refusing." -- "${ENV_OK[@]}" -v "system_id=$GOOD_ID"
