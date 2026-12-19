@@ -34,26 +34,33 @@ tenant-set and can be absent, so they can never be Telvyn's exposure control.
 ## 2. Root cause: why the current fraud hold cannot be extended (SOURCE-INSPECTED)
 
 The limitation is structural, not a missing endpoint. Seven independent properties of the built code
-each prevent a hold from growing in amount or lifetime:
+each prevent a hold from growing in amount or lifetime (line references refreshed to `main` `789c4a0`,
+2026-12-19, after PR #75; R1–R7 are unchanged by #75):
 
 | # | Property | Evidence | Effect on a long call |
 |---|---|---|---|
-| R1 | **The hold lifetime is a compile-time constant fixed at creation.** `CALL_RESERVATION_TTL_SECONDS = 6 * 3600`, commented "max call duration" | `apps/api/src/fraud/authorization/call-authorization.service.ts:67-68`, passed at `:149`; `expiresAt = now + ttlSeconds` computed once at `apps/api/src/fraud/reservations/spend-reservation.service.ts:210` | Nothing ever moves `expiresAt`. A call that outlives 6 h loses its hold while still running |
-| R2 | **No operation can change a hold's amount or expiry.** The service's whole surface is `readReserved`, `find`, `reserve`, `admit`, `settle`, `release`, `expireDue` | `spend-reservation.service.ts:143, :153, :169, :252, :289, :308, :329` | There is no extend primitive to call |
-| R3 | **One hold row per call key, and a repeat `reserve` returns it unchanged.** `@@unique([tenantId, idempotencyKey])`; `reserve` returns the existing row with `created: false` | `apps/api/prisma/schema.prisma:1285`; `spend-reservation.service.ts:169-171` | Re-reserving under the same key cannot add funds |
-| R4 | **The replay fingerprint binds the estimate.** The fingerprint hashes the destination and `String(estimatedCostMicros ?? 0)`; a repeat key with a different fingerprint is 409 `call_key_reused` and alerted | `call-authorization.service.ts:96-104` (estimate at `:101`), checked at `:232-241` | Re-authorizing the same call with a larger amount is treated as key reuse (an attack signal), by design (F-BC-07) |
-| R5 | **Finalized holds are terminal.** Status `ACTIVE → SETTLED / RELEASED / EXPIRED`; a replay of a non-ACTIVE key is DENY `DUPLICATE_CALL_KEY` | `schema.prisma:1250-1255`; `call-authorization.service.ts:228-231` | An expired hold of a live call cannot be revived |
-| R6 | **The sweeper expires by wall clock, with no liveness signal.** `expireDue` selects `status = ACTIVE AND expiresAt <= now` and returns the spend gauge and the concurrent slot | `spend-reservation.service.ts:329-343`; `apps/api/src/fraud/maintenance/fraud-sweeper.service.ts:38-48` | At 6 h the live call's slot and spend are returned: the tenant's `CONCURRENT_CALLS` and period caps under-count a call that is still running |
-| R7 | **The gauges are symmetric only because `amountMicros` never changes.** `reserve` raises the gauge by `amountMicros` before the row exists; every finalizer lowers it by the row's `amountMicros` | raise `spend-reservation.service.ts:183-198`; lower `:294`, `:313`, `:339` via `releaseGauge` `:351-362` | Any in-place amount change that does not move the gauge in the same step breaks the gauge invariant |
+| R1 | **The hold lifetime is a compile-time constant fixed at creation.** `CALL_RESERVATION_TTL_SECONDS = 6 * 3600`, commented "max call duration" | `apps/api/src/fraud/authorization/call-authorization.service.ts:67-68`, passed at `:149`; `expiresAt = now + ttlSeconds` computed once at `apps/api/src/fraud/reservations/spend-reservation.service.ts:235` | Nothing ever moves `expiresAt`. A call that outlives 6 h loses its hold while still running |
+| R2 | **No operation can change a hold's amount or expiry.** The service's whole surface is `readReserved`, `find`, `reserve`, `admit`, `settle`, `release`, `expireDue` | `spend-reservation.service.ts:165, :175, :191, :278, :315, :334, :355` | There is no extend primitive to call |
+| R3 | **One hold row per call key, and a repeat `reserve` returns it unchanged.** `@@unique([tenantId, idempotencyKey])`; `reserve` returns the existing row with `created: false` | `apps/api/prisma/schema.prisma:1285`; `spend-reservation.service.ts:192-193` | Re-reserving under the same key cannot add funds |
+| R4 | **The replay fingerprint binds the estimate.** The fingerprint hashes the destination and `String(estimatedCostMicros ?? 0)`; a repeat key with a different fingerprint is 409 `call_key_reused` and alerted | `call-authorization.service.ts:96-104` (estimate at `:101`), checked at `:234-243` | Re-authorizing the same call with a larger amount is treated as key reuse (an attack signal), by design (F-BC-07) |
+| R5 | **Finalized holds are terminal.** Status `ACTIVE → SETTLED / RELEASED / EXPIRED`; a replay of a non-ACTIVE key is DENY `DUPLICATE_CALL_KEY` | `schema.prisma:1250-1255`; `call-authorization.service.ts:229-232` | An expired hold of a live call cannot be revived |
+| R6 | **The sweeper expires by wall clock, with no liveness signal.** `expireDue` selects `status = ACTIVE AND expiresAt <= now` and returns the spend gauge and the concurrent slot | `spend-reservation.service.ts:355-369`; `apps/api/src/fraud/maintenance/fraud-sweeper.service.ts:38-48` | At 6 h the live call's slot and spend are returned: the tenant's `CONCURRENT_CALLS` and period caps under-count a call that is still running |
+| R7 | **The gauges are symmetric only because `amountMicros` never changes.** `reserve` raises the gauge by `amountMicros` before the row exists; every finalizer lowers it by the row's `amountMicros` | raise `spend-reservation.service.ts:209-223`; lower `:320`, `:339`, `:365` via `releaseGauge` `:379-390` | Any in-place amount change that does not move the gauge in the same step breaks the gauge invariant |
 
 **Consequence today (INFERRED):** there is no live traffic and no edge, so nothing enforces a call
 length. If a call ran longer than 6 h on the current path, its fraud hold would be swept while the call
 continued: the concurrent-call cap and the period spend caps would stop counting it, and the caller's
-later `complete` (`call-authorization.service.ts:211-216`) would see `ALREADY_EXPIRED` and return
+later `complete` (`call-authorization.service.ts:212-218`) would see `ALREADY_EXPIRED` and return
 nothing. That is the confirmed "cannot be extended for long calls" limitation. A single hold sized for
 the whole call (OD-B06 off) avoids R1–R7 only by holding the maximum call cost up front.
 
 ### 2.1 Related finding raised while inspecting (not fixed here; fraud-plane slice)
+
+> **Status 2026-12-19: FIXED on `main`** by PR #75 (merge `1f421b8`, commit `f8028fd`): gauge keys are
+> window-stamped (`spendGaugeKey`, `spend-reservation.service.ts:432-434`) and every finalizer lowers the
+> windows of the hold's recorded `createdAt` (`releaseGauge` `:379-390`). The owner's 2026-12-19 Q12
+> answer keeps this fix. The text below is the original finding; its line references are to the
+> pre-#75 file (`main` `81a0ec6`).
 
 **F-S13-RR-01 — spend gauge released into the wrong window (Medium; latent, no live traffic).** The
 spend gauge key has no window identifier: `fraud:spend:{tenant}:{currency}:{DAILY|MONTHLY}`
@@ -115,7 +122,7 @@ Invariants every renewal design must hold (each is a pass criterion in §8):
 
 | Alternative | Problem |
 |---|---|
-| Re-`reserve` with a new key per window (independent holds) | Each new hold would be `admitted` and therefore slot-owning (`SLOT_OWNING`, `spend-reservation.service.ts:122-124`), so the slot would be returned once per window (breaks I3) unless the slot rules change; nothing ties the holds together for settlement or reconciliation |
+| Re-`reserve` with a new key per window (independent holds) | Each new hold would be `admitted` and therefore slot-owning (`SLOT_OWNING`, `spend-reservation.service.ts:148-149`), so the slot would be returned once per window (breaks I3) unless the slot rules change; nothing ties the holds together for settlement or reconciliation |
 | Mutate `amountMicros` / `expiresAt` in place with no history | Loses the audit trail of who extended what and why; a lost response cannot be told apart from a second grant; retries cannot be answered from a stored decision (I6) |
 | Re-authorize under the same `callKey` with a larger estimate | Refused by design as key reuse (R4); weakening F-BC-07 is not acceptable |
 | Heartbeat that only pushes `expiresAt` | Extends lifetime without funds; violates I1 |
@@ -194,7 +201,7 @@ Invariants every renewal design must hold (each is a pass criterion in §8):
 ### 5.4 Sweeper and finalizer changes this design requires
 
 - **Expiry must re-check expiry.** Today `expireDue` selects due rows, then `transition` updates with
-  a guard on `status` only (`spend-reservation.service.ts:271, :273, :336`). With renewal, a segment
+  a guard on `status` only (`spend-reservation.service.ts:356-359, :297, :299, :362`). With renewal, a segment
   that commits between the select and the update would be expired anyway. The guarded update must add
   `expiresAt <= now`.
 - **Release lowers the windows actually counted.** Finalizers lower each segment's amount from the
@@ -273,7 +280,7 @@ outcomes differ.
   remainder is released. A rated amount above the cumulative hold (only possible if I1 failed) settles
   the held amount and records an F5 exception for the excess. The fraud parent is settled to the
   **rated** amount from the server, replacing today's caller-supplied `actualCostMicros`
-  (`call-authorization.service.ts:211-212`; `authorization.dto.ts:38`).
+  (`call-authorization.service.ts:213-214`; `authorization.dto.ts:38`).
 
 ## 6. Exposure bound (INFERRED; symbols only, no values)
 
@@ -406,4 +413,146 @@ For each owner-supplied candidate window `W` and lead time `L`:
 ## 10. Owner questions this design depends on
 
 Listed in ADR-0033 "Step 13 proposed directions" (questions Q1–Q14); the ones specific to renewal are
-Q3–Q12 there.
+Q3–Q12 there. **The owner answered them on 2026-12-19**; statuses are recorded in ADR-0033 "Owner
+decisions 2026-12-19". Effects on this design: Q4 → no partial final segment (exhaustion ends the call
+at the current funded cap, 5.9); Q5 → prepaid fail-closed, no postpaid grace (postpaid exposure policy
+pending its own acceptance); Q6 → OD-B08 = GLOBAL tears down live calls, so the GLOBAL switch denies
+renewals and EP5 ends calls (5.8); tenant scope is "prepare" only; Q7 → live calls end at their cap in
+the initial Beta drain (5.8); Q8 → the OD-C06 expiry rule (ADR-0033) is accepted as direction, margin pending;
+Q9 → equality is **not** mandatory (§11). This document stays **Proposed**; no value is chosen.
+
+## 11. Q9 — fraud `SpendReservation` vs financial `UsageReservation`: invariant analysis
+
+The owner did **not** accept mandatory equality of the two holds' amounts (2026-12-19) and asked when
+equal estimates are correct, when separate accounting is required, and why neither model can weaken
+the other. Labels: SOURCE-INSPECTED = read on `main` `789c4a0`; INFERRED = reasoning from that code and
+the cited design text. Nothing here was executed.
+
+### 11.1 The two contracts as they stand
+
+| | Fraud `SpendReservation` | Financial `UsageReservation` |
+|---|---|---|
+| Exists? | Built: model `schema.prisma:1257-1289`, service `spend-reservation.service.ts` (SOURCE-INSPECTED) | **Design only.** No model in `schema.prisma`, no code under `apps/` (SOURCE-INSPECTED by search); contract ADR-0033 §6, ADR-0022 D2/D3/decision 3; implementation ADR-0035 (reserved) |
+| Purpose | In-flight exposure gauge against **tenant-authored** caps (`PER_CALL`, `DAILY`, `MONTHLY`, `CONCURRENT_CALLS`); no ledger effect ever (SOURCE-INSPECTED, header `:7-29`) | Funds hold: Telvyn sets aside prepaid balance or postpaid credit headroom; off-ledger until settlement, which posts and closes the hold in one DB transaction (ADR-0022 D2) |
+| Amount today | caller `estimatedCostMicros ?? 0` (`call-authorization.service.ts:145`) (SOURCE-INSPECTED) | none (not built) |
+| Currency | the tenant's **spend-limit** currency, or `NULL` when no limit set one; a `NULL` hold counts against no gauge (`spend-reservation.service.ts:89-90`, `:209`, `:380`) (SOURCE-INSPECTED) | the billing account's currency (ADR-0033 §6 `reserve` input) |
+| Raise / lower | gauge raised by `amountMicros` before the row exists (`:209-223`); every finalizer lowers by the row's **`amountMicros`**, never `settledMicros`, in the windows of the recorded `createdAt` (`:320`, `:339`, `:365` → `:379-390`) (SOURCE-INSPECTED) | under the `BillingAccount` row lock (ADR-0022 D3); available = posted − Σ active holds |
+| Settled spend | recorded in `settledMicros` only; the period caps count **in-flight** holds only (`:27-28`; check `fraud-decision.ts:199-205`, post-commit `call-authorization.service.ts:169-177`) (SOURCE-INSPECTED) | rated amount posted to the ledger; remainder released; rated > hold → F5 exception (§5.9) |
+| Expiry | `now + 6 h`, constant `call-authorization.service.ts:67-68`, passed `:149`, computed **once** at `spend-reservation.service.ts:235`; nothing moves it (SOURCE-INSPECTED) | configurable (ADR-0022 decision 3); Q8 direction `answeredAt + funded cap + margin` |
+| Store failure | Redis read fails closed (`:165-172`); lowering is best-effort, so a miss over-counts (`:379-390`) (SOURCE-INSPECTED) | PostgreSQL only; Redis is never the financial authority (§1) |
+| Coordination | fraud first, billing second, compensate fraud on billing failure, reconciliation as backstop; no cross-store atomic commit (ADR-0022 "Fraud ↔ billing reservation coordination") | same |
+
+### 11.2 Invariants each must hold
+
+- **Fraud:** I3 one slot per call; I4 gauge symmetry (removed exactly once, by the amount added, from
+  the window it was added to — SOURCE-INSPECTED as built for single holds); I5 no resurrection; fail-closed
+  read; a period cap is never evaluated against an unknown total; **a live call is counted until it
+  ends** (violated today for calls longer than 6 h — R1/R6, the "six-hour fixed fraud hold
+  limitation").
+- **Financial:** I1 funded cap (edge cap never above what the cumulative usage hold pays for); I2 no
+  negative prepaid; I6 idempotent decisions; settlement posts and closes atomically; a shortfall is an
+  F5 exception, never a silent negative; Q8 "expiry must never come before exposure is resolved".
+- **Shared:** I7 fail closed; I8 server-sized amounts (Q2 accepted as a rule).
+
+### 11.3 When equal amounts are correct (INFERRED)
+
+When **all** of these hold for one `(callSessionId, segment n)`: both amounts come from the **one**
+server-computed estimate of Q2; computed from the same session-pinned tariff version and
+`RatingPolicy` snapshot; the fraud hold's currency is non-NULL and **equal** to the billing account's
+currency; and both are granted in the same renewal step. Then both holds price the same projected
+charge, so recording the same number is correct and makes per-segment reconciliation a plain
+comparison. This is the normal case and the recommended way to size both.
+
+### 11.4 When separate accounting is required
+
+| Case | Why the holds legitimately differ | Label |
+|---|---|---|
+| No tenant spend limit | fraud hold has `currency = NULL` and counts against no gauge (`:380`); the usage hold must still exist | SOURCE-INSPECTED (fraud side) |
+| Spend-limit currency ≠ billing currency | equal micros are not equal value; no FX exists and none may be invented. F-BC-08 fails closed only on **mixed spend limits** (`fraud-decision.ts:183-185`), not on a limit-vs-billing mismatch | SOURCE-INSPECTED / INFERRED |
+| Release timing | the fraud hold ends at `complete` / `abandon` / expiry; the usage hold stays until rated settlement or its own expiry (late CDR, §5.9). At any instant the amounts held differ even when granted equal | INFERRED |
+| Different expiry rules today | fixed 6 h fraud expiry vs configurable usage expiry: one can expire under a live call while the other continues | SOURCE-INSPECTED (fraud) / INFERRED |
+| Settlement | fraud keeps an in-flight gauge (lowered by `amountMicros`, `settledMicros` informational); finance posts the rated amount and releases the rest. A rated amount must never be fed into a fraud gauge | SOURCE-INSPECTED / INFERRED |
+| Partial failure / compensation | fraud granted, billing failed → fraud segment compensated; on a crash the fraud hold over-counts until finalization or expiry (§5.6) | INFERRED |
+| Different caps | fraud: tenant `PER_CALL` / period / concurrency caps; finance: balance, credit headroom, exposure limit (Q11 pending). Either can deny a segment the other would grant; with Q4 (no partial segment) neither grants a reduced amount | INFERRED |
+| Store failure modes | Redis outage affects only the fraud side (deny on read; over-count on missed lower); PostgreSQL lock timeout affects both | SOURCE-INSPECTED / INFERRED |
+
+### 11.5 Proof sketch: neither model can weaken the other (INFERRED unless marked)
+
+1. **Admission and renewal need both.** Composition order is fraud ALLOW, then usage RESERVED
+   (ADR-0022); a grant is complete only when both committed, otherwise the fraud side is compensated
+   and the call ends at its current cap (Q4, I7). The edge cap is derived from the cumulative **usage**
+   hold (I1, ADR-0033 §5 inverse) and is bounded by the fraud `PER_CALL` cap through the same estimate.
+   A permissive result on one side therefore cannot widen what the other side denied.
+2. **Release of one never releases the other.** Different keys (`callKey = "cs:"+callSessionId` vs
+   `usage:{callSessionId}`, ADR-0033 §1/§6), different rows, different finalizers. The fraud finalizers
+   update only `SpendReservation` rows and `fraud:*` keys (`spend-reservation.service.ts:315-369`,
+   SOURCE-INSPECTED); usage finalizers (design) update only the usage hold and the ledger. Neither code
+   path calls the other's finalizer.
+3. **The fraud gauge is never decremented by financial settlement.** A fraud finalizer lowers by the
+   row's own `amountMicros` (`:320`, `:339`, `:365`, SOURCE-INSPECTED); no financial amount reaches
+   `releaseGauge`. The renewal design keeps this: the fraud parent's `settledMicros` may record the
+   rated amount (§5.9), but the gauge is lowered by the cumulative segment amounts that raised it (I4).
+4. **Every permitted divergence is in the safe direction.** Compensation residue and missed lowers
+   over-count fraud (more denials); a usage hold that outlives the fraud hold keeps funds set aside
+   (less spend). The only unsafe divergence is a fraud hold expiring while its call is live (R1/R6:
+   fraud caps under-count) — the six-hour limitation, removed by the Q8 expiry rule and the Q12 expiry
+   re-check (§12, slices 1–2). The mirror risk on the financial side (a usage hold below the estimate)
+   is excluded by I1 and I8.
+5. **Equality is not needed for safety.** Safety needs each hold ≥ the server estimate for the segment
+   it covers, plus the edge cap ≤ the usage-funded cap. Mandatory equality would additionally forbid
+   the safe asymmetries above and would couple the two lifecycles that ADR-0021/ADR-0022 keep apart.
+
+### 11.6 Recommendation (Proposed; for owner acceptance)
+
+**One estimate, two separate books.** For each `(callSessionId, segment n)` the control plane computes
+one server estimate (Q2) from the session-pinned tariff, and records that estimate's reference
+(`ratingFunctionVersion`, `inputsHash`) on both segments. Each hold records exactly that amount when it
+is granted; neither is constrained to equal the other afterwards. Each hold keeps its own lifecycle,
+finalizers and Q8 expiry; neither ever finalizes, adjusts or lowers the other. When the tenant's
+spend-limit currency differs from the billing account currency, billable admission is **denied** (fail
+closed, no conversion) — a fraud-policy change that needs the owner's acceptance before it is built.
+Reconciliation reports per-segment differences by named class (compensated, expired-under-live-call,
+currency-NULL, rated > hold), never silently corrected.
+
+## 12. Implementation preparation (accepted directions → slices; none authorized by this document)
+
+Each slice needs its own implementation authorization, contract-first OpenAPI where an API changes,
+migrations only, tests and docs in the same unit of work. Order prioritizes the six-hour fixed fraud
+hold limitation (owner direction 2026-12-19).
+
+| # | Slice | Owner basis | Depends on | Notes |
+|---|---|---|---|---|
+| 1 | **Fraud expiry re-check** — expiry transition guarded by `expiresAt <= now` (5.4); keeps the #75 window-stamped gauges | Q12 (accepted as separate slice) | — | No fraud-policy change. Negative test: a hold whose expiry moved between select and update is not expired |
+| 2 | **Fraud hold expiry rule** — replace the fixed 6 h constant (R1) on the renewal path with `answeredAt + funded cap + margin`, recomputed on renewal | Q8 (direction) | 1; margin value (pending) | Changes fraud-hold lifetime → needs explicit authorization ("No fraud-policy change without authorization"). Until the margin is set the renewal path stays off and the current 6 h path is unchanged |
+| 3 | **Customer tariff foundation** — versioned, effective-dated, platform-authored schema; no values | Q13 | — | Migration; every `CUSTOMER-SELL-TARIFF-FOUNDATION.md` §9 parameter pending |
+| 4 | **Server estimate + no-tariff deny** — admission computes the estimate; missing / invalid / stale pricing or no tariff → DENY; never zero; fingerprint no longer binds a caller estimate (R4) | Q2, Q14 | 3 | Fraud-plane change (OD-C15/C16 route scope) |
+| 5 | **UsageReservation** — parent + segments under the D3 lock | Q3, ADR-0035 (reserved, WS-A) | 3, 4 | Separate records from fraud (§11) |
+| 6 | **Renewal protocol** on both holds; exhaustion ends the call at the current cap; prepaid fail-closed | Q3, Q4, Q5 | 1, 2, 5 | Disabled until a window is accepted with EXECUTED §8 evidence |
+| 7 | **Kill switch:** GLOBAL denies renewals and tears down live calls (EP5); **tenant-scoped termination** prepared per the ADR-0033 Q6 design note | Q6 | 6 | Tenant scope must be shown unable to affect other tenants |
+| 8 | **Synthetic harness** (§8, §13) | Q10 | can start with 5–6 | NOT RUN; no harness exists |
+| 9 | **Drain runbook update** (§5A D3 wording) when renewal ships | Q7 | 6 | Beta: live calls end at their cap |
+| 10 | **Edge-record rating ingest** | Q1 | F-BC-04, OD-B09/B11/B12, P-6 | Carrier CDRs stay reconciliation evidence |
+
+## 13. Q10 synthetic benchmark plan (NOT RUN — no harness exists)
+
+- **Candidate windows `W` = 15, 30, 60, 120, 300 s are SYNTHETIC BENCHMARK CANDIDATES ONLY** (owner,
+  2026-12-19). They are test inputs; no result becomes a production value without a separate owner
+  decision. Lead times `L` are not given: each run derives the minimum `L` from measured M1 and M6
+  (§8.5 criterion 2) using a synthetic margin, labelled as such. Q11 maximum duration and exposure
+  limits use synthetic values in the isolated environment only (§8.1).
+- **What to measure** (scenarios §8.3, metrics §8.4):
+
+| Area | Measures | Scenarios |
+|---|---|---|
+| Renewal overhead | M1 latency p50–max; M2 lock wait / `40001` / `40P01`; M3 throughput; renewals per call per `W` | 1, 2 |
+| Termination latency | M6 cap-to-BYE; M7 kill-switch → last renewal / last call ended | 1, 6 |
+| Exposure enforcement | M5 overshoot; I1/I2 at every sample; held vs the §6 bound per call and per account | 3, 5 |
+| Failure recovery | M9; I3/I4 auditor clean without manual resets; zero extensions on injected faults (I7) | 4, 5, 8, 9 |
+| Concurrency | I3/I6 under many calls per account and platform-wide; sweeper vs renewal races | 1, 2, 9 |
+| Resources | **M10 (added):** per `api` instance CPU, memory, event-loop delay, DB pool use, Redis ops/s, PostgreSQL connections, WAL volume and lock counts, per `W` | all |
+
+- **Environment:** the §8.1 isolated test environment (no protected ports, INC-DB-001 guards). The
+  local workstation is not suitable (memory); the environment depends on the owner's infrastructure
+  direction (nothing purchased or provisioned).
+- **Output:** per candidate `W`, the §8.5 evidence package labelled EXECUTED with commit SHA. Until
+  then every metric above is **NOT RUN**.

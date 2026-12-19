@@ -17,6 +17,8 @@
 - **Step 13 proposed amendment (2026-12-15, not accepted):** section "Step 13 proposed directions"
   below; designs `docs/telecom/CUSTOMER-SELL-TARIFF-FOUNDATION.md` and
   `docs/telecom/RESERVATION-RENEWAL-DESIGN.md`.
+- **Owner decisions 2026-12-19 (recorded, ADR still Proposed):** Q1–Q14 statuses in "Owner decisions
+  2026-12-19" below; Q9 analysis in `RESERVATION-RENEWAL-DESIGN.md` §11.
 
 ## Context
 
@@ -328,6 +330,63 @@ off-ledger per D2):
 
 Dependency order: Q1 → Q2, Q13, Q14 → OD-C02/C03/C04/C07/C10 values → Q3, Q8, Q9 → Q4–Q7, Q11 → Q10
 → harness run → window decision. Q12 is independent and can be answered first.
+
+### Owner decisions 2026-12-19 (recorded; this ADR stays Proposed)
+
+- **Source:** the owner's instruction of 2026-12-19, transcribed verbatim in
+  `portal.telvyn-launch\checkpoints\STEP13-OWNER-DECISIONS-2026-12-19.md` (section "PR #69"). The
+  quotations below are the owner's words from that transcription.
+- **What this records:** policy and design directions. It does **not** accept this ADR, ADR-0032 or
+  any OD row as a whole, does not authorize a migration, code or contract merge, and chooses **no**
+  value. Each implementation slice needs its own authorization (list:
+  `docs/telecom/RESERVATION-RENEWAL-DESIGN.md` §12).
+- **Status codes:** ACCEPTED (direction) = design direction, nothing built or activated;
+  ACCEPTED (rule) = a behavioural rule the implementation must follow; NOT ACCEPTED = the proposed
+  answer was refused; PENDING VALUE = a value the owner has not set.
+
+| Q | Owner's words (2026-12-19) | Status | Still pending |
+|---|---|---|---|
+| Q1 | "accept authenticated edge-produced call records as the rating source, keeping the edge-security and pen-test prerequisites." | ACCEPTED (direction) | F-BC-04, OD-B09, OD-B11, OD-B12, P-6 must close before any edge record becomes a money input |
+| Q2 | "accept mandatory server-generated estimates; missing, invalid or stale pricing denies billable prepaid admission." | ACCEPTED (rule) | — (tariff values: Q13) |
+| Q3 | "accept the renewable reservation architecture as design direction only. No production duration is approved." | ACCEPTED (direction) | reservation window / duration: PENDING VALUE |
+| Q4 | "terminate at the current funded cap if renewal cannot be authorized." | ACCEPTED (rule) | — (no partial final segment) |
+| Q5 | "prepaid calls terminate at their cap during a control-plane failure. No additional postpaid grace period; postpaid exposure policies are subject to their own acceptance." | ACCEPTED (rule) | postpaid exposure policy: PENDING VALUE (own acceptance) |
+| Q6 | "the global kill switch terminates live calls. Prepare authorized tenant-scoped termination with strict isolation, explicit permissions and audit, and verify it cannot affect other tenants." | GLOBAL: ACCEPTED (rule). Tenant scope: ACCEPTED (direction), prepare only | tenant-scoped termination design and isolation evidence (design note below); nothing implemented |
+| Q7 | "during the initial Beta deployment drain, end live calls at their cap. Preserve the drain and rollback runbook." | ACCEPTED (rule), initial Beta | runbook §5A D3 wording changes only when renewal ships |
+| Q8 | "accept answer time + authorized cap + safety margin as the expiry direction. The margin stays pending measurement; expiry must never come before exposure is resolved." | ACCEPTED (rule) | safety margin: PENDING VALUE (after measurement) |
+| Q9 | "NOT accepted as mandatory equality." Invariant analysis requested. | NOT ACCEPTED (mandatory equality) | analysis and recommendation: `RESERVATION-RENEWAL-DESIGN.md` §11 (Proposed) |
+| Q10 | "synthetic benchmark candidates of 15, 30, 60, 120 and 300 s are TEST VALUES ONLY, not accepted windows." | PENDING VALUE | production windows, lead times, thresholds; benchmark plan `RESERVATION-RENEWAL-DESIGN.md` §13 (NOT RUN) |
+| Q11 | "production maximum duration and exposure limits stay pending; use synthetic limits in isolated tests." | PENDING VALUE | maximum call duration; per-account exposure limits |
+| Q12 | "accept a separate fraud expiry re-check remediation slice, keeping the #75 counter fix. No fraud-policy change without authorization." | ACCEPTED (direction): separate slice | slice not built; #75 (`1f421b8`) F-S13-RR-01 fix preserved |
+| Q13 | "accept the customer tariff foundation architecture, versioned and effective-dated. Commercial values remain unapproved." | ACCEPTED (direction) | every `CUSTOMER-SELL-TARIFF-FOUNDATION.md` §9 parameter: PENDING VALUE |
+| Q14 | "refuse billable calls with no valid tariff; no silent default and no zero-cost fallback." | ACCEPTED (rule) | — (no default tariff exists or is to be created) |
+
+**Explicitly pending (no value is chosen or implied anywhere in this ADR or its design documents):**
+reservation window and duration; the Q8 safety margin; Q10 production windows (15 / 30 / 60 / 120 /
+300 s are **SYNTHETIC BENCHMARK CANDIDATES ONLY**); Q11 maximum call duration and exposure limits;
+the postpaid exposure policy; and every tariff or commercial value — customer and carrier prices,
+currency, billing increments, minimum charges, rounding.
+
+**Owner's closing directions (verbatim):** "Do not invent customer or carrier prices, currency, billing
+increments, minimum charges, rounding, reservation duration or maximum exposure. Keep fraud and
+financial reservations separate. Prioritize the six-hour fixed fraud hold limitation."
+
+**Q6 design note — tenant-scoped termination (prepare only; no implementation in this change).** The
+owner's direction is to prepare tenant-scoped termination "with strict isolation, explicit permissions
+and audit". Requirements for the future slice:
+
+1. *Strict tenant isolation:* the target tenant is resolved server-side from the authenticated
+   context or an explicit platform-scoped target, never from an edge-supplied or free-form value; the
+   termination selects calls and holds through the tenant-scoped data path only.
+2. *Explicit permission:* a dedicated, deny-by-default permission, distinct from the GLOBAL switch;
+   its name and role mapping are fixed in the contract-first OpenAPI change, not here. MFA step-up
+   applies as for other call-affecting actions.
+3. *Audit:* every activation and deactivation is audited (actor, action, tenant, reason, IP) and
+   emits an outbox event.
+4. *Must be shown unable to affect other tenants:* negative tests with at least two tenants prove that
+   activating tenant A's switch does not deny tenant B's admissions or renewals, does not end B's live
+   calls, and does not change B's fraud gauges, concurrent slot or usage holds; positive tests prove
+   A's live calls end and A's renewals are denied.
 
 ## Consequences
 
