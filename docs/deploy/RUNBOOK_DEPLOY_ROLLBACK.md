@@ -63,7 +63,7 @@ The order is the one documented in `docs/DEVOPS.md` for every environment; the s
 
 | # | Step | Credential | Abort if |
 |---|---|---|---|
-| 4.1 | `trust-roles-bootstrap.sql` (idempotent role assertions) | bootstrap admin | any assertion fails |
+| 4.1 | `trust-roles-bootstrap.sql` (idempotent role assertions) with `-v confirm_target=1 -v db_name=<db>` and the environment's server-identity declaration `-v env_identity=env/<staging\|production> -v server_port=<port> -v other_dbs=<list> -v system_id=<id>` from the environment record (`DEVOPS.md` "Bootstrap server identity") | bootstrap admin | any assertion fails, including an identity refusal (wrong server / port / marker / databases / system identifier): stop, nothing has changed |
 | 4.2 | `ledger-migration-pre.sql` (opens the window; asserts role state) | bootstrap admin | any assertion fails |
 | 4.3 | `prisma migrate deploy` from `apps/api` (+ `prisma db seed` where the release requires it) | `telvyn_migrator` | any migration fails |
 | 4.4 | `ledger-migration-post.sql` (**always**, also after a failed 4.3 — closes the window) | bootstrap admin | membership or elevation remains |

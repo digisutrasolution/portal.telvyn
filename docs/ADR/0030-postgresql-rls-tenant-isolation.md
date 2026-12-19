@@ -358,7 +358,13 @@ and changes no production path.
   databases. Proposal: an explicit per-environment server-identity declaration (e.g. the
   operator passes the expected `system_identifier` recorded for that environment, CI/dev callers
   a `ci_ephemeral`-style class flag), adopted with the deploy runbook and `ws-env.ps1` in one
-  owner-approved change.
+  owner-approved change. *Evidence note 2026-12-20 (S13 bootstrap-identity slice, PR #PRNUM, draft;
+  this ADR stays Proposed):* implemented in that shape for **both** role bootstraps - a byte-identical
+  guard refuses before any role change unless the caller is SUPERUSER / CREATEROLE and declares
+  `env_identity` (equal to the database-level marker `telvyn.env_identity`), `server_port`, the
+  cluster's other databases and, for class `env`, the recorded `system_identifier`; CI, `ws-env.ps1`,
+  the verification runbooks and `RUNBOOK_DEPLOY_ROLLBACK.md` 4.1 pass it (`docs/DEVOPS.md` "Bootstrap
+  server identity"). Executable cases: `guard-negative` job, case I (results in the PR).
 - **Login authentication (review L-1), EXECUTED in the same job** (89 cases passed) on a cluster initialised with
   `--auth-local=scram-sha-256 --auth-host=scram-sha-256` (asserted first: 0 `trust` rules in
   `pg_hba_file_rules`): for each of the 6 LOGIN roles, login without a password was refused over

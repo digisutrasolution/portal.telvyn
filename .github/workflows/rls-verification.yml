@@ -166,9 +166,15 @@ jobs:
       - name: Bootstrap restricted roles, mark the instance, create the A1 verification roles
         run: |
           set -euo pipefail
+          # Server-identity declaration (S13 bootstrap identity): marker, then the same
+          # identity + server port (+ no other database) declared to both role bootstraps.
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 \
+            -c "ALTER DATABASE telvyn_rls_verify SET telvyn.env_identity = 'ci/rls'"
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=telvyn_rls_verify \
+            -v env_identity=ci/rls -v server_port=5432 \
             -f scripts/db/ci-bootstrap-roles.sql
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v confirm_target=1 -v db_name=telvyn_rls_verify \
+            -v env_identity=ci/rls -v server_port=5432 \
             -f scripts/db/trust-roles-bootstrap.sql
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_rls=1 \
             -f scripts/db/rls-verification/ci-rls-mark-instance.sql
@@ -352,7 +358,7 @@ jobs:
           retention-days: 30
 
   # PR #74 review M-1 / L-1 — EXECUTABLE negative tests (not source inspection). Starts its own
-  # throwaway Docker PostgreSQL 18 clusters on THIS runner (127.0.0.1:55441..55444, same image as
+  # throwaway Docker PostgreSQL 18 clusters on THIS runner (127.0.0.1:55441..55445, same image as
   # the service above; never a protected port, never another machine) and proves, per guarded
   # script, refusal on: wrong database, missing / wrong marker, missing lane flag, wrong
   # data_directory, an extra database, a non-designated instance — each with identical
@@ -387,7 +393,7 @@ jobs:
           DATABASE_URL: postgresql://unused@127.0.0.1:55441/unused # generate reads the var; it does not connect
         run: pnpm --filter @telvyn/api exec prisma generate
 
-      - name: "Setup: start 4 throwaway clusters (good / pgdata / extradb / port)"
+      - name: "Setup: start 5 throwaway clusters (good / pgdata / extradb / port / boot)"
         run: bash "$GN" start
 
       - name: "Setup: prime clusters (bootstrap roles, all migrations as telvyn_migrator)"
@@ -421,6 +427,9 @@ jobs:
 
       - name: "M-1 W: server port 5439 with the marker set by hand - every later script refuses on its port check"
         run: bash "$GN" case-wrong-port
+
+      - name: "Bootstrap I: server-identity declaration of both role bootstraps - refusals before any role exists, positive controls, non-admin, forged markers"
+        run: bash "$GN" case-bootstrap-identity
 
       - name: "Bootstrap B: ci-bootstrap-roles.sql accepts a telvyn-only cluster, refuses one holding a non-Telvyn database"
         run: bash "$GN" case-bootstrap-server

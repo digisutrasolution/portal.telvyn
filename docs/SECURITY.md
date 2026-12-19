@@ -359,6 +359,13 @@ throwaway PostgreSQL 18.7 clusters on the GitHub runner only:
   it runs on long-lived / staging / production databases before a release, so a guard needs an
   owner-approved per-environment identity declaration together with the deploy runbook
   (ADR-0030 §11.9).
+  *Update 2026-12-20 (S13 bootstrap-identity slice, PR #PRNUM, draft):* both role bootstraps now refuse,
+  before any role change, unless the caller is the bootstrap administrator and declares
+  `env_identity` (= the database-level marker `telvyn.env_identity`), `server_port`, the other
+  databases of the cluster and, for class `env` (staging / production), the recorded
+  `system_identifier`; every repository caller and deploy runbook step 4.1 pass it
+  (`docs/DEVOPS.md` "Bootstrap server identity"). Executable refusal / positive cases: `guard-negative`
+  case I. An interlock against misdirected runs, not a security boundary.
 - *L-1:* on a cluster with scram-sha-256 for local and host (0 `trust` rules, asserted before any
   login), login without a password is refused for all 6 LOGIN roles over TCP, the local socket
   and the container loopback, and a wrong password over TCP; the four runtime logins cannot

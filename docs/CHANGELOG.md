@@ -22,6 +22,15 @@ Format: Keep a Changelog; SemVer once releases begin.
   - ADR-0029 stays Proposed; D11 is open. Details: `docs/DATABASE.md`.
 
 ### Security
+- 2026-12-20 — **fix(db): server-identity guards for the role bootstrap scripts (S13 bootstrap identity; PR #PRNUM,
+  draft; no migration; nothing deployed).**
+  - `ci-bootstrap-roles.sql` and `trust-roles-bootstrap.sql` share one guard that refuses before any
+    `CREATE` / `ALTER ROLE` or `GRANT` unless the caller is SUPERUSER / CREATEROLE and declares
+    `-v env_identity` (equal to the new database-level marker `telvyn.env_identity`), `-v server_port`,
+    `-v other_dbs` (exact database set) and, for class `env` (staging / production), `-v system_id`.
+  - Callers updated: `ci.yml`, `web-acceptance.yml`, `rls-verification.yml`, `ws-env.ps1`, the
+    local-verify runbook and `deploy/RUNBOOK_DEPLOY_ROLLBACK.md` 4.1 (`docs/DEVOPS.md` "Bootstrap server identity").
+  - `guard-negative` case I: 36 executable cases on throwaway runner clusters (`EXPECTED_PASS` 163 → 199).
 - 2026-12-19 — **fix(telecom): F-S13-TEL-06 routing target validation (PR #77; no migration; nothing deployed).**
   - *Proposal contract:* `docs/contracts/proposals/edge-control.v1.proposal.yaml` → `0.0.2-proposal`.
     `AdmissionDecision.targets[]` no longer carries a free `uri` (nor `transport`); `targetRef` is
