@@ -4,7 +4,9 @@
 # and produces the per-image acceptance evidence: tag, image id (content digest), size, runtime
 # UID, secret isolation, smoke test (incl. the TRUSTED_PROXY_CIDRS refusals), a fresh image-level
 # Trivy vulnerability + secret scan with a per-advisory diff against the 2026-12-04 preliminary
-# scan, and a fresh CycloneDX SBOM per image.
+# scan, and a fresh CycloneDX SBOM per image. Since IMG-DL-001 (distroless runtime): runtime base
+# provenance (pin parity, cosign signature, digest freshness), a scanner-coverage report and (NODE-SBOM-001)
+# a Node.js runtime SBOM with an advisory match against the Node.js project's own release and security data.
 #
 # Boundaries: pull_request / workflow_dispatch only; no registry push, no deployment, no
 # repository secrets or credentials (smoke uses throwaway keys and an internal Docker network);
@@ -51,6 +53,9 @@ jobs:
       TELVYN_TRIVY: ${{ github.workspace }}/scripts/deploy/trivy-docker.sh
       TRIVY_CACHE_DIR: ${{ github.workspace }}/.trivy-cache
       EVIDENCE: ${{ github.workspace }}/ci-evidence
+      # Sigstore cosign, pinned by index digest (gcr.io/projectsigstore/cosign tag v2.6.6, resolved
+      # 2026-12-15 from the gcr.io registry API). Used only to VERIFY the runtime base signature.
+      COSIGN_IMAGE: gcr.io/projectsigstore/cosign:v2.6.6@sha256:c0a27beac000421ab241a3e6e5a26e2abf4a1b33b984303f32712903a120b9d5
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -83,6 +88,95 @@ jobs:
       - name: Build telvyn-web
         shell: pwsh
         run: ./scripts/deploy/ci-build-one.ps1 -Service web -Tag '${{ steps.tag.outputs.tag }}'
+
+      # IMG-DL-001 runtime base provenance (gate). The api and web Dockerfiles must pin the SAME distroless
+      # index digest and Node.js release; NODE_IMAGE and RUNTIME_IMAGE must be pinned @sha256:<64 hex>;
+      # the digest's keyless cosign signature must verify against the identity and issuer the distroless
+      # project publishes. Recorded (info): the signed SPDX SBOM of the base, the digest the `nonroot` tag
+      # points to today (a different digest = a newer base is available; refresh per
+      # docs/deploy/IMAGE_REVIEW.md) and each image's base.name label.
+      - name: Runtime base provenance (pin parity, cosign signature, digest freshness)
+        id: provenance
+        continue-on-error: true
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          out="$EVIDENCE/base-provenance.txt"
+          arg() { sed -n "s/^ARG $1=//p" "$2" | tr -d '\r'; }
+          for a in NODE_VERSION NODE_IMAGE RUNTIME_IMAGE; do
+            if [ "$(arg "$a" apps/api/Dockerfile)" != "$(arg "$a" apps/web/Dockerfile)" ]; then
+              echo "::error::$a differs between apps/api/Dockerfile and apps/web/Dockerfile"; exit 1
+            fi
+          done
+          # Digest pinning, asserted directly (gate): every base must end in @sha256:<64 hex>, in both files.
+          for f in apps/api/Dockerfile apps/web/Dockerfile; do
+            for a in NODE_IMAGE RUNTIME_IMAGE; do
+              v="$(arg "$a" "$f")"
+              if ! printf '%s' "$v" | grep -Eq '@sha256:[0-9a-f]{64}$'; then
+                echo "::error::$a in $f is not pinned by digest: '${v}'"; exit 1
+              fi
+            done
+          done
+          ref="$(arg RUNTIME_IMAGE apps/api/Dockerfile)"
+          repo="${ref%%:*}"; rest="${ref#*:}"; tagname="${rest%%@*}"; digest="${ref##*@}"
+          path="${repo#gcr.io/}"
+          {
+            echo "runtime_image=${ref}"
+            echo "node_image=$(arg NODE_IMAGE apps/api/Dockerfile)"
+            echo "node_version=$(arg NODE_VERSION apps/api/Dockerfile)"
+          } | tee "$out"
+          docker run --rm "$COSIGN_IMAGE" verify "${repo}@${digest}" \
+            --certificate-oidc-issuer https://accounts.google.com \
+            --certificate-identity keyless@distroless.iam.gserviceaccount.com \
+            > "$EVIDENCE/base-cosign-verify.json" 2> "$EVIDENCE/base-cosign-verify.log"
+          echo "cosign_signature=VERIFIED (${repo}@${digest}, keyless@distroless.iam.gserviceaccount.com, https://accounts.google.com)" | tee -a "$out"
+          # The distroless attestation is a signed SPDX SBOM (predicate https://spdx.dev/Document; observed
+          # in run 49531729960 — there is no SLSA provenance predicate). Verify it and keep its package
+          # list as an independent cross-check of what Trivy detects (scan-coverage.cjs).
+          if docker run --rm "$COSIGN_IMAGE" verify-attestation --type spdx "${repo}@${digest}" \
+              --certificate-oidc-issuer https://accounts.google.com \
+              --certificate-identity keyless@distroless.iam.gserviceaccount.com \
+              > "$EVIDENCE/base-cosign-attestation.json" 2> "$EVIDENCE/base-cosign-attestation.log"; then
+            echo "spdx_sbom_attestation=VERIFIED" | tee -a "$out"
+            # The predicate is the SPDX document as a JSON string; it covers every architecture of the
+            # index, so keep the linux/amd64 (and arch-independent) packages the CI image is built from.
+            spdx_tmp="$(mktemp)"
+            if head -n 1 "$EVIDENCE/base-cosign-attestation.json" | jq -r '.payload' | base64 -d \
+                | jq -r '.predicate | (if type == "string" then fromjson else . end) | .packages[]
+                    | select(.versionInfo != null)
+                    | [.name, .versionInfo, ((.externalRefs // [])[0].referenceLocator // "")] as $p
+                    | select($p[2] | test("arch=(amd64|all)|linux-x64"))
+                    | $p | @tsv' | sort -u > "$spdx_tmp" && [ -s "$spdx_tmp" ]; then
+              mv "$spdx_tmp" "$EVIDENCE/base-spdx-packages.tsv"
+              echo "spdx_packages_amd64=$(wc -l < "$EVIDENCE/base-spdx-packages.tsv")" | tee -a "$out"
+            else
+              rm -f "$spdx_tmp"
+              echo "spdx_packages=UNPARSED (info)" | tee -a "$out"
+            fi
+          else
+            echo "spdx_sbom_attestation=NOT_VERIFIED (info; see base-cosign-attestation.log)" | tee -a "$out"
+          fi
+          # Freshness (info only): a registry outage must not fail the required check; the cosign
+          # verification above stays fatal.
+          token="$(curl -fsS --max-time 20 "https://gcr.io/v2/token?scope=repository:${path}:pull&service=gcr.io" | jq -r .token)" || token=""
+          current=""
+          if [ -n "$token" ] && [ "$token" != "null" ]; then
+            current="$(curl -fsSI --max-time 20 -H "Authorization: Bearer ${token}" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json' \
+              "https://gcr.io/v2/${path}/manifests/${tagname}" | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}')" || current=""
+          fi
+          if [ -z "$current" ]; then current="UNAVAILABLE"; fresh="UNKNOWN (registry lookup failed)"
+          elif [ "$current" = "$digest" ]; then fresh="CURRENT"; else fresh="NEWER_BASE_AVAILABLE"; fi
+          echo "tag_${tagname}_now=${current} pinned=${digest} -> ${fresh} (info)" | tee -a "$out"
+          # base.name label (info only): it comes from the same build arg as FROM, so it cannot prove
+          # which base was used; the digest pin above and the cosign verification are the controls.
+          for s in api authn finance web; do
+            base="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.base.name" }}' "telvyn-${s}:${TAG}")" || base=""
+            if [ "$base" = "$ref" ]; then m="match"; else m="MISMATCH"; echo "::warning::telvyn-${s} declares base '${base}'"; fi
+            echo "image telvyn-${s}:${TAG} base.name=${base} (${m}, info)" | tee -a "$out"
+          done
 
       - name: Trivy vulnerability DB (download once)
         shell: bash
@@ -122,6 +216,61 @@ jobs:
         shell: pwsh
         run: ./scripts/deploy/image-smoke.ps1 -Tag '${{ steps.tag.outputs.tag }}' -WebImage 'telvyn-web:${{ steps.tag.outputs.tag }}' -EvidenceFile "$env:EVIDENCE/image-smoke.txt"
 
+      # IMG-DL-001 scanner coverage (info; never suppresses or changes a finding). Summarises, per image,
+      # the OS Trivy detected and the packages it detected per target (OS / node-pkg) next to the SBOM
+      # component counts, and runs `trivy rootfs --list-all-pkgs` over the exported api and web
+      # filesystems to show whether any analyzer reports the Node.js runtime binary itself.
+      - name: Scanner coverage (info)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for s in api web; do
+            root="${GITHUB_WORKSPACE}/.rootfs-${s}"
+            rm -rf "$root"; mkdir -p "$root"
+            cid="$(docker create "telvyn-${s}:${TAG}")"
+            docker export "$cid" | tar -x -C "$root" --no-same-owner --exclude='dev/*' || true
+            docker rm "$cid" > /dev/null
+            "$TELVYN_TRIVY" rootfs --skip-db-update --quiet --scanners vuln --list-all-pkgs \
+              --format json --output "ci-evidence/rootfs-${s}.json" ".rootfs-${s}"
+            rm -rf "$root"
+          done
+          node scripts/deploy/scan-coverage.cjs ci-evidence "${TAG}" | tee ci-evidence/SCAN-COVERAGE.md
+
+      # NODE-SBOM-001 (info; owner condition A6). The image scan does not see the Node.js runtime binary or the
+      # OpenSSL statically linked into it (IMAGE_REVIEW.md §4). Capture the runtime from each built image
+      # (process.versions + sha256 of the binary; no app code, no network, read-only, uid 1000), fetch the
+      # Node.js project's own release list, lifecycle schedule, security-wg advisory DB and SHASUMS256.txt,
+      # and write node-runtime.cdx.json plus NODE-RUNTIME.md. A fetch failure records UNAVAILABLE.
+      # Not part of the gate below: it reports; the digest-refresh cadence (§9) acts on it.
+      - name: Node.js runtime SBOM + advisory match (info, NODE-SBOM-001)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for s in api authn finance web; do
+            docker run --rm --network none --read-only --user 1000:1000 "telvyn-${s}:${TAG}" \
+              node -e 'const c=require("node:crypto"),f=require("node:fs");process.stdout.write(JSON.stringify({versions:process.versions,release:process.release,execPath:process.execPath,binarySha256:c.createHash("sha256").update(f.readFileSync(process.execPath)).digest("hex")}))' \
+              > "ci-evidence/node-runtime-${s}.json" || echo "::warning::node runtime capture failed for telvyn-${s}"
+          done
+          ver="$(sed -n 's/^ARG NODE_VERSION=//p' apps/api/Dockerfile | tr -d '\r')"
+          fetch() { curl -fsSL --max-time 30 -o "ci-evidence/$1" "$2" || { rm -f "ci-evidence/$1"; echo "fetch $2 UNAVAILABLE"; }; }
+          fetch nodejs-dist-index.json https://nodejs.org/dist/index.json
+          fetch nodejs-schedule.json https://raw.githubusercontent.com/nodejs/Release/main/schedule.json
+          fetch nodejs-core-vulns.json https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json
+          fetch nodejs-SHASUMS256.txt "https://nodejs.org/dist/${ver}/SHASUMS256.txt"
+          node scripts/deploy/node-runtime-sbom.cjs ci-evidence "${TAG}" | tee ci-evidence/NODE-RUNTIME.md
+          if grep -E '^(security_release|known_advisories|lifecycle)=' ci-evidence/NODE-RUNTIME.md \
+              | grep -Eq 'NEWER_SECURITY_RELEASE|known_advisories=[1-9]|EOL'; then
+            echo "::warning::Node.js runtime needs a refresh (see NODE-RUNTIME.md)"
+          fi
+
       - name: Upload evidence (scans, SBOMs, smoke log)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -140,8 +289,9 @@ jobs:
           V_FINANCE: ${{ steps.v_finance.outcome }}
           V_WEB: ${{ steps.v_web.outcome }}
           SMOKE: ${{ steps.smoke.outcome }}
+          PROVENANCE: ${{ steps.provenance.outcome }}
         run: |
-          echo "verify api=$V_API authn=$V_AUTHN finance=$V_FINANCE web=$V_WEB smoke=$SMOKE"
-          for o in "$V_API" "$V_AUTHN" "$V_FINANCE" "$V_WEB" "$SMOKE"; do
+          echo "verify api=$V_API authn=$V_AUTHN finance=$V_FINANCE web=$V_WEB smoke=$SMOKE provenance=$PROVENANCE"
+          for o in "$V_API" "$V_AUTHN" "$V_FINANCE" "$V_WEB" "$SMOKE" "$PROVENANCE"; do
             [ "$o" = "success" ] || { echo "::error::image acceptance checks failed"; exit 1; }
           done

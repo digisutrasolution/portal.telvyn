@@ -39,7 +39,8 @@ x-api-image: &api-image
     context: .
     dockerfile: apps/api/Dockerfile
   image: telvyn-api:isolation-local
-  # Non-root (the image already ends with USER node; stated here so an image change cannot silently run as root).
+  # Non-root (the image already ends with USER 1000:1000 -- a numeric uid; the distroless runtime has no `node`
+  # user and no passwd entry for 1000; stated here so an image change cannot silently run as root).
   user: "1000:1000"
   restart: unless-stopped
   read_only: true

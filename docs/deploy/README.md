@@ -12,7 +12,8 @@
 | [`BACKUP_RECOVERY.md`](BACKUP_RECOVERY.md) | RPO/RTO proposal, PITR, ledger-safe recovery (side instance + forward-fix + reconciliation), restore drills |
 | [`MONITORING_ALERTING.md`](MONITORING_ALERTING.md) | Signals, SLO proposal, alert severities, instrumentation gaps |
 | [`TRUSTED_PROXY.md`](TRUSTED_PROXY.md) | F-07 deployment boundary: trusted hop, CIDRs, `X-Forwarded-For` overwrite, IPv6, multi-hop; config contract proposed to WS-E |
-| [`IMAGE_REVIEW.md`](IMAGE_REVIEW.md) | Controller Step 5 self-review of the images with evidence labels |
+| [`IMAGE_REVIEW.md`](IMAGE_REVIEW.md) | Controller Step 5 self-review of the images with evidence labels; §IMG-DL-001 distroless runtime |
+| [`OPERATIONS_WITHOUT_SHELL.md`](OPERATIONS_WITHOUT_SHELL.md) | Diagnostics and emergency debugging for the shell-less (distroless) images: in-process `node` probes, ephemeral debug container, rules |
 | [`RUNBOOK_DEPLOY_ROLLBACK.md`](RUNBOOK_DEPLOY_ROLLBACK.md) | DRAFT operator procedure: release record, pre-flight, migration window, rollout order, application rollback, forward-fix, database recovery hand-off; platform bindings after ADR-0031 |
 
 ## Files changed by WS-F

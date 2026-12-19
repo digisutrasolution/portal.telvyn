@@ -8,7 +8,7 @@
 
   Checks (each PASS / FAIL, mandatory unless marked info):
     identity      image id (content digest), size, created, Config.User, healthcheck present
-    uid           runtime `id -u` / `id -g` = 1000 / 1000 (non-root)
+    uid           runtime uid / gid (probed with the image's node) = 1000 / 1000 (non-root)
     env-names     no secret-looking variable baked into the image config (names only are inspected)
     foreign       (api / authn / finance) the process refuses to start when a secret that belongs to
                   another service is present (ADR-0025 secret isolation); dummy value, no network
@@ -63,12 +63,18 @@ $sizeMB = [math]::Round($meta.Size / 1MB)
 Log ("image id {0}  size {1} MB  created {2}  user '{3}'  revision label '{4}'" -f $meta.Id, $sizeMB, $meta.Created, $meta.Config.User,
   $(if ($meta.Config.Labels -and $meta.Config.Labels.PSObject.Properties.Name -contains 'org.opencontainers.image.revision') { $meta.Config.Labels.'org.opencontainers.image.revision' } else { '' }))
 Check 'Config.User is numeric 1000:1000' ($meta.Config.User -eq '1000:1000') $meta.Config.User
+$cfgNames = $meta.Config.PSObject.Properties.Name
+$ep = if (($cfgNames -contains 'Entrypoint') -and $meta.Config.Entrypoint) { ($meta.Config.Entrypoint -join ' ') } else { '(none)' }
+$cmd = if (($cfgNames -contains 'Cmd') -and $meta.Config.Cmd) { ($meta.Config.Cmd -join ' ') } else { '(none)' }
+$baseName = if ($meta.Config.Labels -and $meta.Config.Labels.PSObject.Properties.Name -contains 'org.opencontainers.image.base.name') { $meta.Config.Labels.'org.opencontainers.image.base.name' } else { '(none)' }
+Log ("info: entrypoint '{0}'  cmd '{1}'  base '{2}'  env SSL_CERT_FILE={3}" -f $ep, $cmd, $baseName, $(if (@($meta.Config.Env | Where-Object { $_ -like 'SSL_CERT_FILE=*' }).Count) { 'set' } else { 'unset' }))
 $hasHc = ($meta.Config.PSObject.Properties.Name -contains 'Healthcheck') -and $meta.Config.Healthcheck -and $meta.Config.Healthcheck.Test
 Check 'HEALTHCHECK defined' ([bool]$hasHc)
 
 # ---- runtime uid ----
-$u = Docker-Out @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'id', $img, '-u')
-$g = Docker-Out @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'id', $img, '-g')
+# Probed with the image's own `node` (no `id` binary in shell-less images, IMG-MIN-001).
+$u = Docker-Out @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'node', $img, '-e', 'console.log(process.getuid())')
+$g = Docker-Out @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'node', $img, '-e', 'console.log(process.getgid())')
 Check 'runtime uid:gid = 1000:1000 (non-root)' (($u.out.Trim() -eq '1000') -and ($g.out.Trim() -eq '1000')) "$($u.out.Trim()):$($g.out.Trim())"
 
 # ---- baked env names (names only) ----
@@ -90,7 +96,8 @@ $trivy = (Get-Command -Name $TrivyPath -ErrorAction Stop).Source
 $tj = Join-Path $OutDir "trivy-$Service.json"
 $tt = Join-Path $OutDir "trivy-$Service.txt"
 $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-& $trivy image --image-src docker --skip-db-update --quiet --scanners vuln,secret --format json --output $tj $img
+# --list-all-pkgs: the JSON also lists every DETECTED package per target (scanner-coverage evidence).
+& $trivy image --image-src docker --skip-db-update --quiet --scanners vuln,secret --list-all-pkgs --format json --output $tj $img
 $c1 = $LASTEXITCODE
 & $trivy image --image-src docker --skip-db-update --quiet --scanners vuln,secret --severity CRITICAL,HIGH --format table --output $tt $img
 $ErrorActionPreference = $prev
