@@ -426,7 +426,8 @@ an additive migration or code change; migration 40 stays as applied.
 
 ## Amendment — refund, reversal and settlement evidence (Proposed, Step 13, 2026-12-15)
 
-**Status: PROPOSED. This amendment is not accepted and not implemented.** It states what reconciliation must
+**Status: PROPOSED. This amendment is not accepted as a whole and not implemented. E4 alone was accepted by
+the owner on 2026-12-19 (see E4).** It states what reconciliation must
 provide for ADR-0029, which is itself Proposed:
 
 - owner decisions D1, D2, D4, D5 and D7, recorded 2026-12-14;
@@ -477,7 +478,7 @@ Each item needs owner acceptance of this text and its own slice authorization. R
   - no live settlement cites it;
   - it has no unresolved exception.
 - **Bank recall.** The same reference type serves `BANK_RECALL` evidence for a funding reversal (ADR-0029
-  D3/D12, open).
+  D3/D12; owner answered 2026-12-19: bank-recall evidence is required for `BANK_RECALL`).
 
 ### E4 — Authorized access to refund-settlement evidence
 
@@ -492,6 +493,15 @@ Each item needs owner acceptance of this text and its own slice authorization. R
 - **Boundary change.** This changes the pinned A12 rule "`telvyn_ledger_fn` holds nothing on the
   reconciliation tables" into "holds EXECUTE on exactly this reader". The drift pin `RECON_OWNER_DRIFT_OK`
   changes with it. **The owner must accept this change explicitly.**
+- **Owner acceptance (2026-12-19): E4 ACCEPTED.** Source: `portal.telvyn-launch\checkpoints\STEP13-OWNER-DECISIONS-2026-12-19.md`.
+  The owner accepted "the restricted internal finance read function: exactly that function, no unrestricted
+  bank-row access, no extra table privileges, no unrelated financial permissions." Consequences:
+  - the A12 boundary change and the `RECON_OWNER_DRIFT_OK` pin change are accepted **as worded above and no
+    wider**;
+  - A12 and the drift pin are changed only by the implementing slice (N10), which still needs its own
+    authorization; the A12 text in the implementation addendum above stays as the current state until then;
+  - this acceptance covers E4 only. E1–E3 and E5–E8 remain **Proposed**, and so does this amendment as a
+    whole. The ADR's overall status (Accepted, 2026-12-03) is unchanged.
 - **Human read access.** People keep reading through `billing.recon.read` (R8, R9), plus the settlement
   permission defined in ADR-0029, for settlement screens.
 
@@ -536,8 +546,8 @@ Operational rules:
   as for account fingerprints (A8).
 - The full account identifier is never stored. Its handling at payout time is outside the platform and not
   specified in the repository.
-- Tenants see refunds and reversals only through their own statements and notifications (ADR-0029 D10,
-  open), with the last-4 hint.
+- Tenants see refunds and reversals only through their own statements and notifications (ADR-0029 D10;
+  stages and dedicated categories accepted 2026-12-19, recipient concept open), with the last-4 hint.
 
 ### Non-posting prerequisites
 
@@ -560,6 +570,19 @@ posting slice (FUND-REV-001, FUND-REFUND-001) is blocked on D11 and on ADR-0029 
 | N9 | E1 counterparty evidence capture | **Implementable now** (evidence only; D5 decided), after owner acceptance of E1. |
 | N10 | E3/E4 DEBIT-row reader and cross-owner read path | **Implementable now** after the owner accepts the E4 boundary change. |
 | N11 | Append-only link from exceptions or matches to correction cases (E7) | **Blocked on D9** (Q9.1, Q9.2). |
+
+**Status update after the owner answers of 2026-12-19** (ADR-0029 §"Recorded 2026-12-19 (Step 13)"). The
+table above keeps the 2026-12-15 text; these notes change no row's authorization:
+
+- **N10:** the E4 boundary change is accepted, so N10 is implementable once its slice is authorized.
+- **N3b:** D3 (Q3.1, Q3.3, Q3.4), Q9.1 and Q12.1 are answered. Still blocked on Q12.2 (evidence mapping for
+  three codes), Q3.5 and, for refunds, Q6.3 and the outstanding-obligation definition.
+- **N6:** Q12.1 and Q12.3 are answered (closed code set; bounded optional note). The final digest field set
+  still waits for the Q12.2 evidence mapping.
+- **N7:** still blocked on Q6.2.
+- **N8:** Q6.1 is answered (closure only for Beta). Still blocked on Q6.2 and Q6.6.
+- **N11:** Q9.1 and the append-only part of Q9.2 are answered. The owning domain of the link (Q9.2) and the
+  R7 resolution code (Q9.3) are still open.
 
 ## Consequences
 

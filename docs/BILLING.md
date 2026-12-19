@@ -380,9 +380,12 @@ evidence only.
 
 - **Decided policy.** The owner decided D1, D2, D4, D5 and D7 on 2026-12-14. These choices fix accounting
   policy only and authorize no implementation.
-- **Step 13 directions (Proposed).** The owner's policy directions for D3, D6, D8, D9, D10 and D12 are
-  recorded as **Proposed** text, with exact acceptance questions, in ADR-0029 §"Owner policy directions —
-  Step 13 amendment (Proposed)". None of them is accepted.
+- **Step 13 directions.** The acceptance questions for D3, D6, D8, D9, D10 and D12 are in ADR-0029
+  §"Owner policy directions — Step 13 amendment (Proposed)". The owner answered them on **2026-12-19**
+  (ADR-0029 §"Recorded 2026-12-19 (Step 13)"), including **D6 Form 2: refunds at closure only during initial
+  Commercial Beta** and the closed reason-code set `POSTED_IN_ERROR`, `BANK_RECALL`, `DUPLICATE_RECEIPT`,
+  `CLOSURE_REFUND`. Several sub-questions remain OPEN and are listed there. These are policy directions only;
+  ADR-0029 stays **Proposed** and nothing is authorized for implementation.
 - **Accountant review (D11).** The review material is `docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md`:
   - the real chart of accounts: `customer_funds:<accountNumber>`, `cash_clearing:<CUR>`, and the PROPOSED
     `refund_payable:<CUR>`;

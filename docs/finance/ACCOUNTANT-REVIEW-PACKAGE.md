@@ -9,7 +9,11 @@
     them exists. Their implementation needs ADR-0029 acceptance and separate owner authorization.
   - ADR-0022 BA-11 applies: example postings are "illustrative, not accepted accounting treatment" until each
     posting-matrix entry is approved.
-- **Prepared:** 2026-12-15 (Step 13, docs only) from `main` `81a0ec6` (54 migrations).
+- **Prepared:** 2026-12-15 (Step 13, docs only) from `main` `81a0ec6` (54 migrations). **Updated
+  2026-12-19** with the owner policy answers for D3, D6, D8, D9, D10, D12 and ADR-0028 E4 (§12A), from `main`
+  `789c4a0` (54 migrations). These are owner policy directions, **not** accountant acceptance. Where an
+  earlier section still says "open" or "direction, Proposed" for one of these items, §12A gives the current
+  state.
 - **Sources:**
   - ADR-0022 (ledger rules R1–R6, BA-06, BA-10, BA-11, owner decision 4), ADR-0026 (prepaid manual funding
     F1–F12), ADR-0027 (balances and statements), ADR-0028 (bank reconciliation) and ADR-0029 (reversal and
@@ -67,8 +71,9 @@
 
 These accounts would be needed only if a future decision requires them. None is proposed by this package:
 
-- fee revenue (D8: no platform refund fee during Beta, per the owner direction, Proposed);
-- bank-charges expense (D8 third-party charges: UNDECIDED);
+- fee revenue (D8: owner policy 2026-12-19, no platform refund fee during Beta);
+- bank-charges expense (D8: refunds are paid in full with no unauthorized deduction of bank charges; the
+  platform's own bank-charge accounting is subject to accountant approval, question A8);
 - loss / write-off expense (for example a misdirected payout: UNDECIDED);
 - tenant receivable (D2=(a) keeps recovery outside the prepaid ledger for Beta; ADR-0022 BA-10 receivables
   are planned before 13-4);
@@ -189,8 +194,10 @@ initiate a transfer itself.
   reconciliation. PROPOSED (ADR-0028 amendment).
 - **Reversal of a reconciled funding.**
   - The original evidence is preserved, and the compensating transaction links to the original funding. This
-    is the D9 owner direction, Proposed.
-  - Whether the CONFIRMED match must be reopened first is an open D9 question.
+    is the D9 owner policy (2026-12-19).
+  - Owner policy 2026-12-19 (D9, Q9.1): the original CONFIRMED match is reopened (ADR-0028 R7 reopen
+    maker-checker) **before** the reversal. Which R7 resolution code explains the reversed funding's CREDIT row
+    (Q9.3) is still open.
 - **Bank balance and `cash_clearing`.** A bank-reported balance is **not** required to equal `cash_clearing`,
   because the bank account may carry unrelated movements (R13). Whether the accountant wants a periodic
   bank-to-ledger reconciliation statement beyond R13 is question A2.
@@ -206,8 +213,10 @@ The closure flow is ADR-0029 V6, PROPOSED:
 
 - **BL008** (EXISTS, migration `20261128180000_billing_account_lifecycle`) refuses `CLOSING → CLOSED` while any
   ledger account linked to the billing account has a non-zero balance. There is no forfeiture path. EXISTS.
+- **Refund trigger (owner policy 2026-12-19, D6 Form 2):** refunds are made at closure only during initial
+  Commercial Beta. ADR-0026 F6 is unchanged.
 - **BL008 does not see a platform `refund_payable` balance.** Whether `CLOSED` waits for the **settled payout**
-  or only for the **approved refund** is open (D6). CLOSED is terminal and allows no postings (ADR-0022 BA-06).
+  or only for the **approved refund** is still open (D6 Q6.2). CLOSED is terminal and allows no postings (ADR-0022 BA-06).
   A refund that fails after closure would therefore have nowhere to post.
 - **Synthetic end state.** After X1, X2 (a second funding, FR-2, of 25000), X3, X4 and X5, every balance is
   zero (§11). Only then can BL008 pass.
@@ -216,9 +225,9 @@ The closure flow is ADR-0029 V6, PROPOSED:
 
 | Topic | State |
 |---|---|
-| Platform refund fee | **Owner direction (Proposed, not accepted): none during Beta.** No fee revenue account is needed. The end of "Beta" is not defined in the repository. |
-| Third-party (bank) charges | **UNDECIDED.** The direction requires an explicit policy. Exact-amount settlement (P4) fails if a charge is netted from the transfer. |
-| Platform's own bank charges in this ledger | **UNDECIDED.** This would need a new expense account (§2.3). |
+| Platform refund fee | **Owner policy (2026-12-19, D8): none during Beta.** No fee revenue account is needed. The end of "Beta" is not defined in the repository, and whether a new decision is required before Beta ends is open. |
+| Third-party (bank) charges | **Owner policy (2026-12-19, D8):** "full eligible refund payment; no unauthorized deduction of bank charges". No deduction is authorized, so the refund is paid in full and exact-amount settlement (P4) applies. |
+| Platform's own bank charges in this ledger | **UNDECIDED.** The owner made this subject to accountant approval (question A8). It would need a new expense account (§2.3). |
 | Tax on any fee | **UNDECIDED.** Tax handling is an open owner item (`docs/BILLING.md` UNKNOWN 5). |
 | Currency of a refund | The billing account's currency. Same-currency only, with no FX (ADR-0029 V8). |
 | Multi-currency or settlement-currency policy | **UNDECIDED** (`docs/BILLING.md` UNKNOWN 4). |
@@ -247,18 +256,36 @@ show the raw balance after each step. Σ is the trial-balance total.
 
 | Case | Treatment | Status |
 |---|---|---|
-| **Reversal of spent funds.** D1: funding 10000. D2: an on-demand refund of 6000 is approved (Dr `customer_funds` +60,000,000 / Cr `refund_payable:USD` −60,000,000, which needs D6). The funded balance is now 4000. A reversal of the 10000 funding is then requested. | Refused, with no entry (D2=(a)). `cash_clearing` keeps the receipt, and reconciliation shows it as referred. Recovery happens outside the prepaid ledger. | D2 decided; the recovery method is UNDECIDED |
+| **Reversal of spent funds.** D1: funding 10000. D2: an on-demand refund of 6000 is approved (Dr `customer_funds` +60,000,000 / Cr `refund_payable:USD` −60,000,000). *Illustrative only: under D6 Form 2 (2026-12-19) on-demand refunds are not permitted during Beta; the same shortfall would arise from any other reduction of the funded balance.* The funded balance is now 4000. A reversal of the 10000 funding is then requested. | Refused, with no entry (D2=(a)). `cash_clearing` keeps the receipt, and reconciliation shows it as referred. Recovery happens outside the prepaid ledger. | D2 decided; the recovery method is UNDECIDED |
 | Duplicate request or retry | The idempotency key returns the original result or 409; at most one ledger transaction per key. A second reversal of the same original is refused by the proposed unique index. | Index PROPOSED |
 | Concurrent reversal and refund on one account | Both take the billing-account lock (BA-07) and re-check the funded balance under it, so they serialize. | PROPOSED, following the funding pattern |
 | Posting failure (leg imbalance, wrong owner, or wrong currency) | The whole transaction rolls back: LG002 Σ = 0, LG003, LG004 and the composite currency FK. Nothing is partly posted. | EXISTS |
 | **Payout failed or returned before settlement** | Candidate P5. F1: funding 10000. F2: refund approved (X4 shape). F3: Dr `refund_payable:USD` +100,000,000 / Cr `customer_funds` −100,000,000, linked to F2 by `reversalOfId`. The funded balance is restored to 10000, and a new refund can follow. **This entry is not in ADR-0029.** | UNDECIDED (question A4) |
 | Payout returned **after** settlement (a bank CREDIT for the returned amount) | No defined treatment. The returned CREDIT would appear in reconciliation as an unmatched receipt. | UNDECIDED (question A4) |
 | Payout to a wrong or fraudulent destination | The customer is still owed the money. Restoring the claim would need a loss account, which does not exist. | UNDECIDED (question A5) |
-| Bank recall of a funding | Reversal P2 with reason `BANK_RECALL` (candidate code). The bank evidence is a DEBIT row, cited through the proposed DEBIT-row reference. | D3 and D12 open |
-| DEBIT amount differs from the refund (netted bank charge) | The settlement is refused, because the amount must match exactly. The refund stays approved and unpaid until D8 sets a policy. | D8 open |
+| Bank recall of a funding | Reversal P2 with reason `BANK_RECALL` (code accepted 2026-12-19, D12). Bank-recall evidence is required (D3); it is a DEBIT row, cited through the proposed DEBIT-row reference. | D3/D12 policy recorded; DEBIT-row reference PROPOSED |
+| DEBIT amount differs from the refund (netted bank charge) | The settlement is refused, because the amount must match exactly. The refund stays approved and unpaid. D8 (2026-12-19) requires full payment with no unauthorized deduction, so the payout must be corrected; the treatment of the netted charge is question A8. | D8 policy recorded; A8 open |
 | Unclaimed or undeliverable refund | `refund_payable` ages. The ageing limit and any legal treatment of unclaimed funds are not specified. | UNDECIDED (question A6) |
 | Reversal of a reversal, or reversal of a refund other than P5 | Proposed: forbidden. Corrected with a new operation instead. | PROPOSED, not decided |
-| Error found outside the D3 window | No correction path exists yet. The item stays `REFERRED_FOR_CORRECTION`. | D3 open (question A7) |
+| Error that cannot be reversed (D3 has no time window since 2026-12-19, but funds may be spent (D2=(a)) or the account CLOSED) | No correction path exists yet. The item stays `REFERRED_FOR_CORRECTION`. | Q3.5 open (question A7) |
+
+## 12A. Owner policies recorded 2026-12-19 — for accountant review
+
+The owner answered D3, D6, D8, D9, D10, D12 and ADR-0028 E4 on 2026-12-19 (ADR-0029 §"Recorded 2026-12-19
+(Step 13)"; ADR-0028 E4). They are **owner policy directions**. They are **not** accountant acceptance, they
+do not make ADR-0029 Accepted, and engineering approval does not substitute for D11. The accountant is asked
+to review them together with §2–§12 and to record any objection in §14.
+
+| Item | Owner policy (2026-12-19) | Still open |
+|---|---|---|
+| D3 reversal window and triggers | No fixed time limit. Eligible billing-account statuses: ACTIVE, SUSPENDED, CLOSING; CLOSED excluded. Bank-recall evidence required for `BANK_RECALL`; every reversal requires appropriate structured evidence. Original-funding eligibility, sufficient funds (D2=(a)), maker-checker, immutable history and applicable legal requirements preserved. | Q3.5 unreversible errors (A7) |
+| D6 refund triggers | **Form 2: closure-only refunds during initial Commercial Beta.** Package wording: "closure only for Beta … needs no limits, keeps ADR-0026 F6 unchanged, and drops `CUSTOMER_REQUEST` from D12. The proposed policy becomes the post-Beta target." Controls preserved: verified payout destination, sufficient eligible funds, outstanding-obligation checks, independent authorization, pending refund liability (`refund_payable`), verified outgoing payment evidence, final settlement controls. The Beta restriction does not override customer refund rights or regulatory obligations. | Q6.2 (`CLOSED` after settlement or after approval), Q6.3 (eligible funds), Q6.4 (originator), Q6.6 (`CLOSING → ACTIVE` with unsettled refund); definition of "outstanding obligations"; handling of a legally required non-closure refund (A10) |
+| D8 fees and charges | No platform refund fee during Beta; full eligible refund payment; no unauthorized deduction of bank charges. | Platform bank-charge accounting (A8); re-decision before Beta ends |
+| D9 reconciled fundings | Reopen the original reconciliation match before reversal; preserve the original reconciliation evidence; append-only correction linkage; never delete or overwrite historical evidence; reopening must not bypass financial authorization or enable duplicate reversals. | Q9.2 owning domain of the link; Q9.3 R7 resolution code |
+| D10 customer communication | Stages: reversal posted; refund approved; refund settled; refund failed, returned or cancelled. Dedicated statement categories (needs an ADR-0027 D6 amendment). Recipient direction: a verified, authorized customer billing contact. Undelivered status is recorded accurately. | Billing-contact concept (none exists in the schema); go-live without a transport |
+| D12 reason codes | Closed set: `POSTED_IN_ERROR`, `BANK_RECALL`, `DUPLICATE_RECEIPT` (reversal); `CLOSURE_REFUND` (refund). No additional codes; `CUSTOMER_REQUEST` excluded. Structured evidence references required; only bounded optional notes. | Evidence mapping for `POSTED_IN_ERROR`, `DUPLICATE_RECEIPT`, `CLOSURE_REFUND` |
+| ADR-0028 E4 | Accepted: the restricted internal finance read function only (one recon-owned reader, EXECUTE for `telvyn_ledger_fn`); no unrestricted bank-row access, no extra table privileges, no unrelated financial permissions. | Implementation slice (N10) not authorized |
+| D11 accountant sign-off | **Pending.** Not obtained. | §14 |
 
 ## 13. Questions for the accountant
 
@@ -289,6 +316,7 @@ show the raw balance after each step. Σ is the trial-balance total.
 | Firm / qualification | |
 | Jurisdiction(s) reviewed | |
 | Sections reviewed (§2–§12) | |
+| Owner policies of 2026-12-19 reviewed (§12A), objections | |
 | Entries accepted (P1–P5) | |
 | Entries rejected or amended, with reasons | |
 | Answers to A1–A11 | |

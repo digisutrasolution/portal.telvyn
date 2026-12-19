@@ -49,6 +49,20 @@ Format: Keep a Changelog; SemVer once releases begin.
     Dx/D11". The proposed permission names `billing.refund.settle` and `billing.refund.destination` are
     marked PROPOSED.
   - *BILLING.md:* cross-reference section "Funding reversal and refund — PROPOSED".
+  - *2026-12-19 update (same PR) — owner answers recorded, docs only.* ADR-0029 §"Owner decisions recorded"
+    gains §"Recorded 2026-12-19 (Step 13)": D3 (no fixed time limit; ACTIVE/SUSPENDED/CLOSING; bank-recall
+    evidence for `BANK_RECALL`), D6 **Form 2** (closure-only refunds during initial Commercial Beta; ADR-0026
+    F6 unchanged), D8 (no platform refund fee in Beta; full payment, no unauthorized deduction), D9 (reopen the
+    CONFIRMED match first; append-only linkage), D10 (stages and dedicated statement categories accepted;
+    recipient = verified, authorized billing contact, which has **no data concept** in the schema yet), D12
+    (closed set `POSTED_IN_ERROR`, `BANK_RECALL`, `DUPLICATE_RECEIPT`, `CLOSURE_REFUND`; `CUSTOMER_REQUEST`
+    excluded). Each owner sentence is mapped to its Q-numbered sub-question; unanswered sub-questions are
+    listed as **OPEN** (Q3.5, Q6.2, Q6.3, Q6.4, Q6.6, Q8.1 second part, Q8.3, Q9.2 owning domain, Q9.3,
+    Q10.3 data concept, Q10.4 go-live condition, Q12.2 mapping for three codes). ADR-0028 **E4 accepted** by
+    the owner (restricted read function only); the rest of the ADR-0028 amendment stays Proposed. The
+    accountant package gains §12A listing these policies for review; the §14 sign-off block stays blank.
+    **D11 not obtained; ADR-0029 stays Proposed.** ADR-0027 D6 (Accepted) is not edited: the dedicated
+    categories need a separate additive amendment.
 - 2026-12-14 — **Revert PR #60 (Debian 13 slim image base) on owner decision (Step 12 closure; not deployed).**
   - PR #60 merged as `d8f2a21`, although the owner had asked to hold it. This revert restores the Debian 12
     `node:22.23.5-bookworm-slim` pin in `apps/api/Dockerfile` and `apps/web/Dockerfile`, plus `docs/deploy/IMAGES.md`

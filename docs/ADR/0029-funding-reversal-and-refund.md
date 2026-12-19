@@ -3,8 +3,10 @@
 - **Status:** **Proposed** (2026-12-07). Engineering design only. **Nothing in this ADR is implemented,
   and no reversal or refund posting may be built until the owner accepts it** (Phase 13-3F launch
   rule). Every "V" item below is an engineering proposal. Owner decisions **D1, D2, D4, D5 and D7
-  were decided on 2026-12-14** (§"Owner decisions recorded"); the other decisions stay open, and D11
-  (accountant sign-off) remains the gate for acceptance. The ADR stays **Proposed**.
+  were decided on 2026-12-14**. On **2026-12-19** the owner gave policy answers for **D3, D6 (Form 2,
+  closure only for initial Commercial Beta), D8, D9, D10 and D12**; several sub-questions remain OPEN
+  (§"Owner decisions recorded"). D11 (accountant sign-off) is **not obtained** and remains the gate for
+  acceptance. The ADR stays **Proposed**.
 - **Date:** 2026-12-07
 - **Deciders:** owner (pending); proposed by WS-A (13-3F financial hardening)
 - **Related:**
@@ -208,9 +210,151 @@ Consequences and dependencies of these choices (no new decisions):
   amendment aligns the name).
 - **D7** adds no journal; it fixes who may cause each posting. The (s1)–(s3) rules and the settlement
   decision need the new permissions and the FA006 allow-list extension for `telvyn_ledger_fn`.
-- Still open: D3, D6, D8, D9, D10, D12, and **D11** (external accounting sign-off — the gate for moving
-  this ADR to Accepted). The reversal slice (FUND-REV-001) also needs D3, D9 and D12; the refund slice
-  (FUND-REFUND-001) also needs D6, D8 and D12.
+- Still open as of 2026-12-14: D3, D6, D8, D9, D10, D12, and **D11** (external accounting sign-off — the
+  gate for moving this ADR to Accepted). The reversal slice (FUND-REV-001) also needs D3, D9 and D12; the
+  refund slice (FUND-REFUND-001) also needs D6, D8 and D12. The 2026-12-19 answers below close part of
+  D3, D6, D8, D9, D10 and D12; the remaining sub-questions are listed as OPEN there.
+
+### Recorded 2026-12-19 (Step 13): D3, D6, D8, D9, D10, D12
+
+Source: the owner's instruction of 2026-12-19, transcribed in
+`portal.telvyn-launch\checkpoints\STEP13-OWNER-DECISIONS-2026-12-19.md` (section PR #67), answering the
+questions of `STEP13-CONSOLIDATED-OWNER-APPROVAL.md` §A and of §"Owner policy directions — Step 13
+amendment (Proposed)" below. D1, D2, D4, D5 and D7 above are unchanged and are not re-decided here.
+
+- **Scope.** These answers fix **policy direction** only. They are not accountant sign-off (D11), they
+  accept no ADR, and they authorize **no** implementation, migration or posting. Each slice still needs
+  its own owner authorization; every posting slice is still blocked on D11 and on this ADR being Accepted.
+- **Method.** Each owner sentence is mapped to the Q-numbered sub-questions below. Only what the owner
+  said is recorded. A sub-question the owner's words do not answer is marked **OPEN**; nothing is
+  inferred.
+- **Owner statement (applies to all of D6):** "The Beta restriction must not override customer refund
+  rights or regulatory obligations."
+
+#### D3 — Reversal time window and triggers
+
+Owner: "no fixed time limit. Eligible states are ACTIVE, SUSPENDED and CLOSING; CLOSED is excluded.
+Bank-recall evidence is required for BANK_RECALL. Every reversal requires the appropriate structured
+evidence. Preserve original-funding eligibility, sufficient funds, maker-checker, immutable history and
+applicable legal requirements."
+
+| Q | Recorded answer | Status |
+|---|---|---|
+| Q3.1 window form | "no fixed time limit" = the decision-text alternative "Any time" (bounded only by account status). | Recorded |
+| Q3.2 N and clock start | Not applicable: no window. | Not applicable |
+| Q3.3 account statuses | ACTIVE, SUSPENDED and CLOSING; CLOSED excluded (consistent with ADR-0022 S7-R2). | Recorded |
+| Q3.4 triggers and evidence | Triggers: the three reversal codes accepted under D12. Bank-recall evidence is required for `BANK_RECALL`; every reversal requires "the appropriate structured evidence" (per-code mapping: see Q12.2). | Recorded; per-code mapping OPEN (Q12.2) |
+| Q3.5 out-of-window errors | Not answered. With no window the question is moot as to time, but errors that cannot be reversed for other reasons (funds already spent, D2=(a); account CLOSED) still have no correction path. | **OPEN** (also accountant question A7) |
+
+Additional constraints the owner restated: original-funding eligibility (N3), sufficient funds (= D2=(a)),
+maker-checker (D7), immutable history (ADR-0022 R1/R2), applicable legal requirements (not specified in
+the repository). Material difference 4 of the Step 13 D3 section (window vs D9) no longer arises, because
+no window applies.
+
+#### D6 — Refund triggers: Form 2
+
+Owner: "**Form 2, closure-only refunds during initial Commercial Beta**, using the exact Form 2 wording
+from the package. Preserve the verified payout destination, sufficient eligible funds,
+outstanding-obligation checks, independent authorization, pending refund liability, verified outgoing
+payment evidence and final settlement controls. Missing Q6 answers are not to be inferred; identify any
+unresolved questions. The Beta restriction must not override customer refund rights or regulatory
+obligations."
+
+Form 2 wording (package `STEP13-CONSOLIDATED-OWNER-APPROVAL.md` §A.2), as adopted:
+
+> **Form 2: closure only for Beta** (the controller's conservative choice). This needs no limits, keeps
+> ADR-0026 F6 unchanged, and drops `CUSTOMER_REQUEST` from D12. The proposed policy becomes the post-Beta
+> target.
+
+"The proposed policy" is the 2026-12-16 text quoted in the package §A.2 ("Refund eligible unused prepaid
+funds following an authorized customer request or approved account closure, …"). It is a **post-Beta
+target only**, not an accepted policy; adopting it later needs the Form 1 answers (Q6.2–Q6.6 including
+Q6.5 limits). The end of "initial Commercial Beta" is not defined in the repository.
+
+| Q | Recorded answer | Status |
+|---|---|---|
+| Q6.1 closure and/or on-demand | **Closure only** during initial Commercial Beta. ADR-0026 F6 unchanged. | Recorded |
+| Q6.2 `CLOSED` needs settled payout or approved refund | Not answered. The owner requires "pending refund liability, verified outgoing payment evidence and final settlement controls" to be preserved. Those are the D4=(a) two-step controls (`refund_payable`, DEBIT-row settlement); they do not state whether `CLOSING → CLOSED` waits for settlement or only for approval. | **OPEN** |
+| Q6.3 "eligible unused prepaid funds" | Not answered. "sufficient eligible funds" is required but "eligible" is not defined. | **OPEN** |
+| Q6.4 originator | Not answered. "independent authorization" restates maker-checker (D7); who originates the request is not stated. | **OPEN** |
+| Q6.5 limits | Not applicable: no on-demand refunds in Beta ("This needs no limits"). | Not applicable |
+| Q6.6 refuse `CLOSING → ACTIVE` while a refund is unsettled | Not answered. | **OPEN** |
+
+Further items from the owner's D6 words that need a definition:
+
+- **"outstanding-obligation checks"** — a new concept. No tenant receivable exists and D2=(a) puts recovery
+  outside the prepaid ledger. What counts as an outstanding obligation is **OPEN**.
+- **"verified payout destination"** — already decided by D5=(c).
+- **Customer refund rights and regulatory obligations.** The owner states that the Beta restriction does
+  not override them. No market or jurisdiction is specified in the repository, and Form 2 provides no
+  non-closure refund path or reason code. How a refund that is legally required while an account is not
+  closing would be handled is **OPEN** (it would need a new owner decision; see also accountant question
+  A10).
+
+#### D8 — Fees and charges
+
+Owner: "no platform refund fee during Beta; full eligible refund payment; no unauthorized deduction of
+bank charges. Platform bank-charge accounting stays subject to accountant approval."
+
+| Q | Recorded answer | Status |
+|---|---|---|
+| Q8.1 no platform refund fee in Beta; re-decide before Beta ends? | No platform refund fee during Beta: recorded. Whether a new decision is required before Beta ends: not answered. | First part recorded; second part **OPEN** |
+| Q8.2 interim rule: full payment, no netting | "full eligible refund payment; no unauthorized deduction of bank charges". No deduction is authorized by any policy, so the refund is paid in full. The owner's word is "unauthorized"; any future authorized deduction would need its own decision. | Recorded (owner's words) |
+| Q8.3 platform's own bank charges in this ledger | "subject to accountant approval" — deferred to accountant question A8 / D11. | **OPEN** (accountant) |
+
+#### D9 — Reconciled fundings
+
+Owner: "reopen the original reconciliation match before reversal; preserve the original reconciliation
+evidence; record append-only correction linkage; never delete or overwrite historical evidence. Reopening
+must not bypass financial authorization or enable duplicate reversals."
+
+| Q | Recorded answer | Status |
+|---|---|---|
+| Q9.1 reopen first? | Yes: "Reverse only after the CONFIRMED match is reopened" (through the ADR-0028 R7 reopen maker-checker). Automatic supersession is not chosen. | Recorded |
+| Q9.2 append-only link, never an update | The link is append-only, and historical evidence is never deleted or overwritten: recorded. Which domain owns the link record (reconciliation, as proposed in ADR-0028 E7, or another) is not stated. | Append-only recorded; owning domain **OPEN** |
+| Q9.3 R7 resolution code for the reversed funding's CREDIT row | Not answered. | **OPEN** |
+
+The owner's constraints "must not bypass financial authorization" and "must not enable duplicate
+reversals" are recorded; they are consistent with the R7 reopen maker-checker and the D1 unique reversal
+link (ADR-0028 N2).
+
+#### D10 — Customer communication
+
+Owner: "accept the proposed lifecycle stages and dedicated statement categories. The proposed recipient is
+a verified, authorized customer billing contact; confirm the exact mapping against the actual tenant and
+billing-account model. Where delivery is unavailable, record undelivered status accurately. Operations may
+continue only where permitted by the accepted policy and applicable requirements."
+
+| Q | Recorded answer | Status |
+|---|---|---|
+| Q10.1 material stages | The candidate stages are accepted: reversal posted; refund approved; refund settled; refund failed, returned or cancelled. | Recorded |
+| Q10.2 own statement categories | Dedicated categories, linked to the original, are accepted. This needs an **additive amendment of ADR-0027 D6** (today `FUNDING` / `OTHER` only); the category names are not decided and the amendment is not written here. | Recorded as direction; ADR-0027 amendment **required** |
+| Q10.3 recipient | Direction: "a verified, authorized customer billing contact". **Mapping checked against `apps/api/prisma/schema.prisma` on `main` `789c4a0`:** `Tenant` and `BillingAccount` have no contact field, and no billing-contact designation exists anywhere in the schema. Only `User.email` / `User.emailVerifiedAt` and `Membership` (user ↔ tenant, with roles) exist. "Verified" can map to `emailVerifiedAt`; "authorized billing contact" has **no** data concept. | Direction recorded; **gap**: a new data concept (designation, its governance and audit) is required and is **OPEN** |
+| Q10.4 proceed without a transport? | Owner's words: "Where delivery is unavailable, record undelivered status accurately. Operations may continue only where permitted by the accepted policy and applicable requirements." Recording undelivered status accurately is recorded (a notification stays PENDING and is never set to SENT without transport acceptance). Which accepted policy or requirement permits go-live without a transport is not identified. | First sentence recorded; go-live condition **OPEN** |
+
+#### D12 — Reason-code catalogue
+
+Owner: "accept the three proposed reversal codes and CLOSURE_REFUND. Structured evidence references are
+required, and only bounded optional notes are permitted. No additional codes."
+
+| Q | Recorded answer | Status |
+|---|---|---|
+| Q12.1 closed set | Reversal: `POSTED_IN_ERROR`, `BANK_RECALL`, `DUPLICATE_RECEIPT`. Refund: `CLOSURE_REFUND`. No additional codes. `CUSTOMER_REQUEST` is **excluded** (D6 Form 2 and "No additional codes"). | Recorded |
+| Q12.2 mandatory structured evidence reference | Yes, required for every code. For `BANK_RECALL` the owner requires bank-recall evidence (D3), which is the bank DEBIT row of the candidate mapping. The per-code mapping for `POSTED_IN_ERROR`, `DUPLICATE_RECEIPT` and `CLOSURE_REFUND` was not stated and is not inferred. | Mandatory recorded; mapping for three codes **OPEN** |
+| Q12.3 bounded free-text note | Yes: bounded and optional only; it never replaces the code or the evidence. | Recorded |
+
+#### Consequences of the 2026-12-19 answers (no new decisions)
+
+- **Slices.** FUND-REV-001 (reversal) still needs Q3.5, Q9.2 (owning domain), Q9.3, Q12.2 (mapping) and
+  D11. FUND-REFUND-001 (refund) still needs Q6.2, Q6.3, Q6.4, Q6.6, the outstanding-obligation definition,
+  Q8.3 (accountant), the billing-contact concept (Q10.3) or a Q10.4 go-live rule, the ADR-0027 D6
+  amendment, and D11.
+- **ADR-0026 F6** (closure only) is unchanged and consistent with Form 2.
+- **ADR-0027 D6** (Accepted) is **not** edited here. Q10.2 requires a separate additive amendment.
+- **ADR-0028 E4** was accepted by the owner on 2026-12-19 (recorded in ADR-0028 §"Amendment — refund,
+  reversal and settlement evidence"). E1–E3 and E5–E8 remain Proposed.
+- **D11** remains **not obtained**. The accountant review package lists these policies for review
+  (`docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md` §12A); its sign-off block is blank.
 
 ## Owner policy directions — Step 13 amendment (Proposed)
 
@@ -218,6 +362,8 @@ Consequences and dependencies of these choices (no new decisions):
 *proposed* policy directions for D3, D6, D8, D9, D10 and D12. It maps each direction to the decision text
 above. **None of these decisions is accepted by this section.** Each becomes a decision only when the owner
 answers its acceptance questions and that answer is recorded in §"Owner decisions recorded".
+The owner's answers of 2026-12-19 are recorded there (§"Recorded 2026-12-19 (Step 13)"); this section is
+kept unchanged as the question text they answer.
 
 - **D11 (external accounting sign-off) stays OPEN and mandatory.** The review material is
   `docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md`, and its sign-off block is blank. This ADR stays **Proposed**.
