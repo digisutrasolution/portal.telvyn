@@ -5,6 +5,30 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Security
+- 2026-12-19 — **fix(telecom): F-S13-TEL-06 routing target validation (PR #77; no migration; nothing deployed).**
+  - *Proposal contract:* `docs/contracts/proposals/edge-control.v1.proposal.yaml` → `0.0.2-proposal`.
+    `AdmissionDecision.targets[]` no longer carries a free `uri` (nor `transport`); `targetRef` is
+    pattern-bounded to `carrier:<uuid>:<n>` / `trunk:<uuid>` and resolved by the edge only from the verified
+    htable (unknown ⇒ no INVITE, none ⇒ reject); E.164-only `egressNumber` required on every carrier target;
+    `AdmissionDecision` / `media` / `holds` closed; `fraudCallKey` and `CallLegRecord.targetRef` pattern-bounded.
+    Source guard test `apps/api/src/telecom/edge-control-proposal.guard.test.ts`.
+  - *SIP trunk input (`POST`/`PATCH /v1/telecom/sip-trunks`):* `host` and the `sipUri` host reject loopback,
+    unspecified, link-local (cloud metadata), multicast and 240/4, IPv4-mapped / -compatible / NAT64 IPv6 in
+    any spelling, fec0::/10, internal names and non-canonical numeric IPv4 forms (helpers reused from
+    `engine-endpoint.ts`, now exported); `sipUri` also rejects URI headers, `maddr`, more than one `@`,
+    malformed / duplicate parameters, a userinfo password, a malformed IPv6 reference or port (400).
+    Bypasses M-1..M-5 / L-1..L-3 / L-5 from the independent review are fixed in the same PR, plus review
+    conditions L-A (single-label, `.svc`, `.home.arpa`, `.localdomain`, numeric-TLD names — trunk-only, the
+    engine-endpoint policy is unchanged), L-B (no `;` / `?` in the user part) and L-C (no `%` in parameter
+    names, no percent-encoded control characters). `UpdateSipTrunk` field descriptions added; web types
+    regenerated with `openapi-typescript` 7.13.0.
+    Contract field descriptions updated in `telvyn.v1.yaml` and the generated web types; no shape change.
+    Existing rows are not rewritten (nothing executes them).
+  - *Design findings recorded:* F-S13-TEL-08 (admission must authorize each Telvyn-paid target's effective
+    E.164, incl. `PHONE_NUMBER` forward/failover — TS-09) and F-S13-TEL-09 (private-range trunk endpoints:
+    owner decision) in `docs/telecom/slices/README.md` §5.
+
 ### Fixed
 - 2026-12-15 — **docs: Step 13 documentation accuracy and ADR numbering map (docs only).** No code,
   migration, API, database or environment change. No ADR file was renamed and no decision changed status.
@@ -24,6 +48,45 @@ Format: Keep a Changelog; SemVer once releases begin.
     not active on `main`, in CI or in any deployed environment).
 
 ### Changed
+- 2026-12-15 — **docs(finance): ADR-0029 Step 13 policy directions, accountant review package and ADR-0028
+  evidence amendment (all Proposed; docs only).** No code, migration, API or database change.
+  - *ADR-0029:* new §"Owner policy directions — Step 13 amendment (Proposed)". It maps the owner's proposed
+    directions for D9, D12, D3, D6, D8 and D10 to the ADR's own decision text, quoting the text where the ADR
+    has no option ids. It lists only the material remaining differences and the exact acceptance questions
+    (Q9.x, Q12.x, Q3.x, Q6.x, Q8.x, Q10.x). No eligibility window value is chosen. None of these decisions is
+    accepted. **D11 stays open and mandatory, and the ADR stays Proposed.**
+  - *New `docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md`:* for the external accountant (D11). It covers:
+    - the chart of accounts as it exists in the schema, plus `refund_payable:<CUR>` marked PROPOSED;
+    - the posting matrix P1–P5;
+    - funding, full reversal, refund approval and settlement journals;
+    - a balanced synthetic sequence with a trial balance, in integer minor units and micros, currency-tagged,
+      every example verified to Σ = 0;
+    - reconciliation, closure, fee and currency treatment, with undecided values marked UNDECIDED;
+    - exceptional and failed cases;
+    - accountant questions A1–A11;
+    - a blank sign-off block.
+  - *ADR-0028:* new §"Amendment — refund, reversal and settlement evidence (Proposed)". Items E1–E8 cover:
+    payer-account evidence; historical fundings without payer evidence; DEBIT rows as settlement evidence;
+    the cross-owner settlement-evidence reader (a change to the A12 boundary that needs owner acceptance);
+    reconciliation vs ledger settlement; duplicate-payout prevention; evidence immutability; and restricted
+    data access. Non-posting prerequisites N1–N11 are each marked "implementable now" or "blocked on
+    Dx/D11". The proposed permission names `billing.refund.settle` and `billing.refund.destination` are
+    marked PROPOSED.
+  - *BILLING.md:* cross-reference section "Funding reversal and refund — PROPOSED".
+  - *2026-12-19 update (same PR) — owner answers recorded, docs only.* ADR-0029 §"Owner decisions recorded"
+    gains §"Recorded 2026-12-19 (Step 13)": D3 (no fixed time limit; ACTIVE/SUSPENDED/CLOSING; bank-recall
+    evidence for `BANK_RECALL`), D6 **Form 2** (closure-only refunds during initial Commercial Beta; ADR-0026
+    F6 unchanged), D8 (no platform refund fee in Beta; full payment, no unauthorized deduction), D9 (reopen the
+    CONFIRMED match first; append-only linkage), D10 (stages and dedicated statement categories accepted;
+    recipient = verified, authorized billing contact, which has **no data concept** in the schema yet), D12
+    (closed set `POSTED_IN_ERROR`, `BANK_RECALL`, `DUPLICATE_RECEIPT`, `CLOSURE_REFUND`; `CUSTOMER_REQUEST`
+    excluded). Each owner sentence is mapped to its Q-numbered sub-question; unanswered sub-questions are
+    listed as **OPEN** (Q3.5, Q6.2, Q6.3, Q6.4, Q6.6, Q8.1 second part, Q8.3, Q9.2 owning domain, Q9.3,
+    Q10.3 data concept, Q10.4 go-live condition, Q12.2 mapping for three codes). ADR-0028 **E4 accepted** by
+    the owner (restricted read function only); the rest of the ADR-0028 amendment stays Proposed. The
+    accountant package gains §12A listing these policies for review; the §14 sign-off block stays blank.
+    **D11 not obtained; ADR-0029 stays Proposed.** ADR-0027 D6 (Accepted) is not edited: the dedicated
+    categories need a separate additive amendment.
 - 2026-12-14 — **Revert PR #60 (Debian 13 slim image base) on owner decision (Step 12 closure; not deployed).**
   - PR #60 merged as `d8f2a21`, although the owner had asked to hold it. This revert restores the Debian 12
     `node:22.23.5-bookworm-slim` pin in `apps/api/Dockerfile` and `apps/web/Dockerfile`, plus `docs/deploy/IMAGES.md`

@@ -180,6 +180,21 @@ describe("validation, SSRF/CRLF input, mass-assignment, health, pagination", () 
     await bad({ host: "bad host!" }).expect(400); // whitespace/invalid
     await bad({ sipUri: "http://evil.example" }).expect(400); // wrong scheme
     await bad({ sipUri: "sip:1.2.3.4\r\nEvil: x" }).expect(400); // CRLF in URI
+    // F-S13-TEL-06: a trunk endpoint is a future edge egress target — never internal-only.
+    await bad({ host: "169.254.169.254" }).expect(400); // link-local / cloud metadata
+    await bad({ host: "127.0.0.1" }).expect(400); // loopback
+    await bad({ host: "localhost" }).expect(400);
+    await bad({ sipUri: "sip:x@127.0.0.1:5060" }).expect(400);
+    await bad({ sipUri: "sip:x@sip.example.com?Route=%3Csip:premium.example%3E" }).expect(400); // URI headers
+    await bad({ sipUri: "sip:user:pw@sip.example.com" }).expect(400); // password in userinfo
+    // Positive: a real external endpoint is still accepted; an update cannot repoint it internally.
+    const okTrunk = await request(http)
+      .post("/v1/telecom/sip-trunks")
+      .set(auth(a.token))
+      .send(trunkBody("tel06ok", carrierId, { host: "sip.example.com", sipUri: "sip:+15551234567@sip.example.com;user=phone" }))
+      .expect(201);
+    await request(http).patch(`/v1/telecom/sip-trunks/${okTrunk.body.id}`).set(auth(a.token)).send({ host: "0.0.0.0" }).expect(400);
+    await request(http).patch(`/v1/telecom/sip-trunks/${okTrunk.body.id}`).set(auth(a.token)).send({ sipUri: "sip:x@[::1]:5061" }).expect(400);
     await bad({ transport: "SCTP" }).expect(400);
     await bad({ direction: "SIDEWAYS" }).expect(400);
     await bad({ maxCps: -1 }).expect(400);

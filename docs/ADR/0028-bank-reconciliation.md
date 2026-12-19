@@ -424,6 +424,166 @@ an additive migration or code change; migration 40 stays as applied.
     enforced by the drift check over their source, not by privileges. A dedicated owner role is
     proposed for 13-3F.
 
+## Amendment — refund, reversal and settlement evidence (Proposed, Step 13, 2026-12-15)
+
+**Status: PROPOSED. This amendment is not accepted as a whole and not implemented. E4 alone was accepted by
+the owner on 2026-12-19 (see E4).** It states what reconciliation must
+provide for ADR-0029, which is itself Proposed:
+
+- owner decisions D1, D2, D4, D5 and D7, recorded 2026-12-14;
+- the Step 13 policy directions, which are Proposed.
+
+Each item needs owner acceptance of this text and its own slice authorization. R1 to R16 above are
+**unchanged**, except where an item says otherwise. D11 (accountant sign-off) remains open.
+
+### E1 — Verified originating bank account evidence (D5 default path)
+
+- **Gap.** `BankTransaction` records only the platform's own receiving account, never the payer's. D5's
+  default path ("the evidenced originating bank account") therefore has nothing to verify against.
+- **Proposed change.**
+  - Add an optional counterparty account cell to the statement template, as a new template version. The cell
+    is normalized like R2 and stored only as:
+    - a `v1:` SHA-256 fingerprint;
+    - a last-4 hint.
+  - The full identifier is never stored, logged or audited.
+  - Existing rows stay NULL.
+- **"Verified" means** all of the following:
+  - a bank CREDIT row whose counterparty fingerprint is present;
+  - the row is in a **CONFIRMED** (not REOPENED) match with an APPROVED funding of the **same billing
+    account**;
+  - that funding has not been reversed.
+- **Design point.** Adding the counterparty field to `rowDigest` would change duplicate detection when old
+  statements are re-imported. A versioned digest, or excluding the field from the identity key, is an
+  engineering design point for the implementing slice. It is not decided here.
+
+### E2 — Historical funding with missing payer evidence
+
+- **No back-filling.** Rows imported before E1 have no payer evidence. They are **never back-filled by
+  UPDATE** (R4).
+- **Refund path.** A refund of funds from such fundings uses the D5 exception path, decided by the owner: a
+  separately governed destination approval with a cooling-off period.
+- **Proposed.** Supplementary payer evidence may be added later only as **new append-only evidence** that
+  links to the original `BankTransaction`. It never modifies the original row.
+- **Open.** Whether supplementary evidence is wanted at all is an owner question.
+
+### E3 — Outgoing bank payment evidence
+
+- **Matching is unchanged.** DEBIT rows stay excluded from matching (R5 unchanged).
+- **New reference type.** A D4 settlement decision may **cite** exactly one DEBIT row with:
+  - the same currency as the refund;
+  - the exact amount;
+  - a receiving account mapped to that currency's `cash_clearing`.
+- **Available DEBIT rows.** A reconciliation-owned reader exposes a DEBIT row as available only when both
+  hold:
+  - no live settlement cites it;
+  - it has no unresolved exception.
+- **Bank recall.** The same reference type serves `BANK_RECALL` evidence for a funding reversal (ADR-0029
+  D3/D12; owner answered 2026-12-19: bank-recall evidence is required for `BANK_RECALL`).
+
+### E4 — Authorized access to refund-settlement evidence
+
+- **Need.** The settlement definer is owned by `telvyn_ledger_fn`. It must read one cited `BankTransaction`,
+  and (s1) needs the statement importer's identity.
+- **Proposed path.** A recon-owned (`telvyn_recon_fn`) SECURITY DEFINER reader returns only the binding
+  fields of one row:
+  - id, receiving account, currency, direction, amount, value date, bank reference;
+  - counterparty fingerprint;
+  - importer id.
+- **Grants.** EXECUTE goes to `telvyn_ledger_fn` only. There are **no table privileges** and no write path.
+- **Boundary change.** This changes the pinned A12 rule "`telvyn_ledger_fn` holds nothing on the
+  reconciliation tables" into "holds EXECUTE on exactly this reader". The drift pin `RECON_OWNER_DRIFT_OK`
+  changes with it. **The owner must accept this change explicitly.**
+- **Owner acceptance (2026-12-19): E4 ACCEPTED.** Source: `portal.telvyn-launch\checkpoints\STEP13-OWNER-DECISIONS-2026-12-19.md`.
+  The owner accepted "the restricted internal finance read function: exactly that function, no unrestricted
+  bank-row access, no extra table privileges, no unrelated financial permissions." Consequences:
+  - the A12 boundary change and the `RECON_OWNER_DRIFT_OK` pin change are accepted **as worded above and no
+    wider**;
+  - A12 and the drift pin are changed only by the implementing slice (N10), which still needs its own
+    authorization; the A12 text in the implementation addendum above stays as the current state until then;
+  - this acceptance covers E4 only. E1–E3 and E5–E8 remain **Proposed**, and so does this amendment as a
+    whole. The ADR's overall status (Accepted, 2026-12-03) is unchanged.
+- **Human read access.** People keep reading through `billing.recon.read` (R8, R9), plus the settlement
+  permission defined in ADR-0029, for settlement screens.
+
+### E5 — Separation of reconciliation from ledger settlement
+
+- **R1 stays absolute.** No reconciliation definer posts, and `telvyn_recon_fn` keeps no ledger privilege.
+- **Settlement** is a ledger operation: a `telvyn_ledger_fn` definer on a governed maker-checker decision.
+- **Reconciliation's role** is to record evidence and links only.
+- **The FA006 per-owner split stays.** The refund audit family is added to the ledger owner (ADR-0029), and
+  `bank_recon.*` stays with the reconciliation owner.
+
+### E6 — Duplicate outgoing payment prevention
+
+Proposed constraints, enforced in the database and not only in the application:
+
+- one settlement per refund;
+- one refund settlement per DEBIT row (partial unique indexes on the settlement table);
+- at most one live (approved, unsettled) refund per billing account;
+- idempotency keys on every request and posting (ADR-0022 D4).
+
+Operational rules:
+
+- A payout is executed only for an approved, unsettled refund.
+- A refund whose payout outcome is unknown is never paid again until that outcome is evidenced.
+- The treatment of a failed or returned payout is an ADR-0029 / D11 question (accountant question A4).
+- **Who executes the bank transfer, and from which account, is not specified in the repository.**
+
+### E7 — Evidence immutability
+
+- **R4 extends to every new column and record:**
+  - counterparty evidence;
+  - DEBIT-row citations;
+  - links from exceptions or matches to correction cases;
+  - supersession records, if D9 chooses supersession.
+- These records are insert-only, enforced by a guard trigger and covered by the drift check.
+- A correction is a new record, never an update or delete. Reopening keeps the confirmation fields (R7).
+
+### E8 — Restricted financial data access
+
+- Reconciliation stays PLATFORM-only (R9).
+- API reads expose the counterparty **hint** only. The fingerprint stays in the database and the audit store,
+  as for account fingerprints (A8).
+- The full account identifier is never stored. Its handling at payout time is outside the platform and not
+  specified in the repository.
+- Tenants see refunds and reversals only through their own statements and notifications (ADR-0029 D10;
+  stages and dedicated categories accepted 2026-12-19, recipient concept open), with the last-4 hint.
+
+### Non-posting prerequisites
+
+These items post nothing. Each is marked either **implementable now**, meaning no open accounting policy is
+assumed (slice authorization is still required), or **blocked**, with the decision it waits for. Every
+posting slice (FUND-REV-001, FUND-REFUND-001) is blocked on D11 and on ADR-0029 Accepted.
+
+| # | Prerequisite | Status |
+|---|---|---|
+| N1 | **Refund payable account** `refund_payable:<CUR>` (PROPOSED; not in the schema): LIABILITY / CREDIT, platform-owned, one per currency; reserved-prefix CHECK, unique index and drift pin; zero legs | **Implementable now** (inert; D4 decided). Type and normal balance are immutable once created, so a later D11 reclassification would mean retiring the account and creating a new code. Its BA-11 entry and any posting are **blocked on D11**. |
+| N2 | **Unique original-funding reversal linkage**: unique partial index on `LedgerTransaction.reversalOfId` (none exists today) | **Implementable now** (D1 decided; constraint only). Validation inside the reversal definer is part of the posting slice. |
+| N3 | **Eligible-funding validation**, structural part: original is `prepaid.funding.manual`; same owner and currency; mirrored legs; not itself a reversal; not already reversed | **Implementable now** as an inert helper with no caller. |
+| N3b | **Eligible-funding validation**, policy part: window, account statuses, reconciled-funding precondition, evidence per code, refund eligibility | **Blocked on D3, D9 and D12** (reversal) and **D6** (refund). |
+| N4 | **Exact permission definitions** for `billing.funding.reverse` and `billing.refund.manual` (named in ADR-0029): GOVERNED, PLATFORM, MFA, wildcard-excluded, no system role, no real-user assignment | **Implementable now** as inert policy rows, with no catalogue operation row. |
+| N4b | Keys ADR-0029 does not name, **PROPOSED NAMES ONLY**: `billing.refund.settle` (settlement maker / checker) and `billing.refund.destination` (D5 exception destination approval). Reads of reversal and refund requests proposed under the operation's own key, as funding does (ADR-0026 F7) | **Blocked on owner approval of the names** (an extension of D7). Not blocked on D3–D12. |
+| N5 | **Maker-checker / SoD helpers**: reversal (the funding requester or approver is excluded); refund (the destination changer is excluded); (s1)–(s3); FA006 extension for the refund audit family | **Implementable now** (D7 decided; inert until called). (s1) needs E4. |
+| N6 | **Transaction-bound MFA**: new step-up purposes registered as needing F9 confirmation; canonical digest bindings | Registering the purposes and the digest of account, amount, currency, original or destination: **implementable now**. The final digest field set (reason code and evidence references) is **blocked on D12**. Any deployed use is blocked on TXSIG-DELIVERY-001. |
+| N7 | **Pending refund obligation protection**: the closure guard must see approved, unsettled refunds; refund amount ≤ funded balance under the account lock | **Blocked on D6** (Q6.2, the CLOSED condition). The lock and amount rule ship with the posting slice. |
+| N8 | **Account-closure restrictions**: BL extension; `CLOSING → ACTIVE` with a pending refund; refund catalogue statuses including CLOSING | **Blocked on D6** (Q6.1, Q6.2, Q6.6). |
+| N9 | E1 counterparty evidence capture | **Implementable now** (evidence only; D5 decided), after owner acceptance of E1. |
+| N10 | E3/E4 DEBIT-row reader and cross-owner read path | **Implementable now** after the owner accepts the E4 boundary change. |
+| N11 | Append-only link from exceptions or matches to correction cases (E7) | **Blocked on D9** (Q9.1, Q9.2). |
+
+**Status update after the owner answers of 2026-12-19** (ADR-0029 §"Recorded 2026-12-19 (Step 13)"). The
+table above keeps the 2026-12-15 text; these notes change no row's authorization:
+
+- **N10:** the E4 boundary change is accepted, so N10 is implementable once its slice is authorized.
+- **N3b:** D3 (Q3.1, Q3.3, Q3.4), Q9.1 and Q12.1 are answered. Still blocked on Q12.2 (evidence mapping for
+  three codes), Q3.5 and, for refunds, Q6.3 and the outstanding-obligation definition.
+- **N6:** Q12.1 and Q12.3 are answered (closed code set; bounded optional note). The final digest field set
+  still waits for the Q12.2 evidence mapping.
+- **N7:** still blocked on Q6.2.
+- **N8:** Q6.1 is answered (closure only for Beta). Still blocked on Q6.2 and Q6.6.
+- **N11:** Q9.1 and the append-only part of Q9.2 are answered. The owning domain of the link (Q9.2) and the
+  R7 resolution code (Q9.3) are still open.
+
 ## Consequences
 
 - **Positive:** independent evidence for every posted funding; governed, audited, immutable
