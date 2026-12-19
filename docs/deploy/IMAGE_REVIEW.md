@@ -369,9 +369,8 @@ packages are not on the filesystem; and the base vendor's own signed SBOM lists 
 Node.js. The one blind spot — the Node.js runtime binary — is **not new**: it was already
 invisible on Debian 12 (`/usr/local/bin/node` from the official tarball is not a dpkg package either). Compensating
 control: the Node.js release is pinned and gated (`NODE_VERSION`), and Node.js security releases are tracked by the
-refresh cadence (§9). Recommended follow-up (not done here): NODE-SBOM-001 — add the Node.js runtime (with its bundled OpenSSL) as an
-explicit SBOM component — the verified distroless SPDX already names it as `pkg:generic/nodejs@22.24.0` — and match it
-against Node.js security advisories in CI.
+refresh cadence (§9). Follow-up NODE-SBOM-001 (the Node.js runtime, with its bundled OpenSSL, as an explicit SBOM
+component matched against Node.js security data in CI) is implemented in §12 (2026-12-19).
 
 ### 5. Verification table (distroless, run 49531729960 unless noted)
 
@@ -428,7 +427,8 @@ sharing the PID/network namespaces — never shipped, never tagged `telvyn-*`, p
 
 There is no `apt-get upgrade` any more: OS and Node.js fixes arrive **only** by bumping digests.
 
-1. **Monthly** (first business day) and **within 72 h** of a Debian security advisory for one of the 14 runtime packages
+1. **Weekly** image-update review (owner direction 2026-12-19, A2; supersedes the monthly proposal) and an
+   **expedited** update — target within 72 h — after a Debian security advisory for one of the 14 runtime packages
    or a Node.js 22 security release: resolve the current `nonroot` digest (the workflow already reports
    `NEWER_BASE_AVAILABLE`), read its Node.js version, bump `RUNTIME_IMAGE` **and** `NODE_IMAGE`/`NODE_VERSION` to the
    matching release in both Dockerfiles (the parity gate fails the build otherwise), refresh the `debug-nonroot` digest
@@ -457,7 +457,7 @@ There is no `apt-get upgrade` any more: OS and Node.js fixes arrive **only** by 
 
 ### 11. Acceptance conditions (owner) and residual risks
 
-Acceptance conditions — all must hold before production use:
+Acceptance conditions — all must hold before production use (text as proposed 2026-12-15):
 - **A1** Owner accepts distroless Debian 13 as the runtime base (ADR-0031 amendment / new ADR records it).
 - **A2** Owner confirms uid 1000:1000 (§6) and the refresh cadence (§9), with a named owner for digest bumps.
 - **A3** Owner accepts the Node.js 22.23.5 → 22.24.0 move (or a matching digest is chosen).
@@ -469,8 +469,73 @@ Acceptance conditions — all must hold before production use:
 - **A6** NODE-SBOM-001 (Node.js runtime visibility) scheduled; EXC-OS-001..006 dispositioned by the owner (they become
   moot if A1 is accepted; no exception is approved by this change).
 
+**Owner decisions recorded 2026-12-19** (source: owner instruction "Step 13 final decision acceptance and integration",
+transcribed in `portal.telvyn-launch\checkpoints\STEP13-OWNER-DECISIONS-2026-12-19.md`). These are **conditional**
+acceptances. None of them is final operational acceptance, no ADR is Accepted by them (ADR-0031 stays **Proposed**; the
+base-image decision is recorded in an ADR only at final acceptance), and PR #68 stays **draft** until every mandatory
+condition passes.
+
+| # | Owner decision 2026-12-19 | Status | What is still required |
+|---|---|---|---|
+| A1 | Distroless Debian 13 accepted as the **target** runtime architecture, **conditional on operational acceptance** | CONDITIONAL | Operational acceptance = A2 human owner named + A4 on the final head + A5 staging rehearsal passed; then the ADR record |
+| A2 | uid 1000:1000 accepted **subject to verification**; **weekly** image-update review plus **expedited** security updates (§9); AGENT-11 (images/DevOps agent) prepares and tracks the refreshes | CONDITIONAL — **OPEN** | A **named human owner** must be confirmed before final operational acceptance (an agent cannot be the accountable owner). uid 1000 verification: EXECUTED in CI (§5) and to be re-verified in the A5 staging rehearsal with real secret mounts |
+| A3 | Node.js 22.24.0 **conditionally** accepted after confirming upstream provenance, lifecycle, compatibility and security status | CONDITIONAL — provenance evidence in §13 | Owner review of §13; compatibility gaps listed there (the test lanes run 22.23.5; mTLS engine path and DB TLS on 22.24.0 NOT RUN) |
+| A4 | Re-run on the **final head** before merge | PENDING (re-run per head) | The image workflow must be green on the head the owner merges; any later push re-opens A4 |
+| A5 | Stays **BLOCKED**, **not waived** | BLOCKED | Needs a staging environment (managed PostgreSQL with TLS, real registry, load balancer). No environment exists; procurement is a separate owner authorization |
+| A6 | Schedule and complete the SBOM work; EXC-OS-001..006 **NOT** approved automatically | NODE-SBOM-001 IMPLEMENTED (§12, info step); EXC-OS **NOT APPROVED** | EXC-OS-001..006 need an explicit owner disposition (they become moot only if A1 reaches operational acceptance) |
+
 Residual risks: Node.js runtime CVEs are not covered by the image scan on any base (NODE-SBOM-001); no shell means
 slower incident diagnosis (mitigated by §8); OS patches depend on the digest-refresh discipline (§9); distroless has no
 version tag, so a missed refresh silently ages the base (the workflow's freshness line is the signal); 9 MEDIUM / 9 LOW /
 2 UNKNOWN findings without a fix remain under the normal policy; TLS `verify-full`, E2E against images and arm64 are
 NOT RUN.
+
+### 12. NODE-SBOM-001 — Node.js runtime SBOM and advisory match (2026-12-19, owner condition A6)
+
+**Gap (§4):** the image scan sees the Debian packages and the npm tree but not the Node.js runtime binary
+(`/nodejs/bin/node`, from the official nodejs.org tarball) nor the OpenSSL statically linked into it.
+
+**Implementation (this branch):** `.github/workflows/image-build-scan.yml` step *Node.js runtime SBOM + advisory match
+(info, NODE-SBOM-001)* and `scripts/deploy/node-runtime-sbom.cjs` (no dependencies, no network of its own).
+1. From each built image (`--network none --read-only --user 1000:1000`, no application code) it records
+   `process.versions`, `process.release`, `execPath` and the sha256 of the node binary → `node-runtime-<svc>.json`.
+2. It fetches the Node.js project's own data: `https://nodejs.org/dist/index.json` (release date, LTS, `security`
+   flag, bundled OpenSSL), `https://raw.githubusercontent.com/nodejs/Release/main/schedule.json` (lifecycle),
+   `https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json` (advisory ranges) and the release's
+   `SHASUMS256.txt`. A failed fetch records `UNAVAILABLE`; nothing is guessed.
+3. It writes `node-runtime.cdx.json` (CycloneDX 1.5: `pkg:generic/nodejs@<version>` with the binary sha256 and the
+   official tarball digest, and its bundled components — `openssl`, `v8`, `uv`, `zlib`, `brotli`, `nghttp2`, `llhttp`,
+   `undici`, `ares`, `icu`, … as reported by the binary) and `NODE-RUNTIME.md` with four verdicts:
+   `runtime_parity` (all images one release), `security_release` (`CURRENT` / `NEWER_SECURITY_RELEASE` on the same
+   major), `known_advisories` (security-wg entries whose `vulnerable` range matches and `patched` range does not) and
+   `lifecycle` (phase and end date). A refresh-needed result raises a workflow **warning**.
+4. **Not required and not gating** (`continue-on-error`, outside the final gate): it reports; the weekly review and
+   expedited-update cadence (§9) acts on it. Making it a gate is a separate owner decision.
+
+**Validation (EXECUTED locally 2026-12-19, script only, with data fetched the same day):** 22.24.0 → `CURRENT`,
+advisories `NONE`, Maintenance LTS until 2027-04-30; 22.23.5 → `NEWER_SECURITY_RELEASE (v22.24.0)`; 22.23.3 →
+7 advisories; 20.10.0 → `EOL`, 37 advisories. **Limitation (OBSERVED 2026-12-19):** the security-wg database does not
+yet contain the December 2026 security release (its newest entries are the October 2026 release), so the dist-index
+`security` flag is the primary signal and both are reported. The CI result of this step is recorded in PR #68.
+
+### 13. A3 — Node.js 22.24.0 upstream provenance (retrieved 2026-12-19)
+
+| Fact | Result | Label | Source |
+|---|---|---|---|
+| Release exists | `v22.24.0`, codename **Jod** (LTS), `security: true`, OpenSSL **3.5.10**, npm 10.9.9, V8 12.4.254.21; dist-index date **2026-12-07** (build date); blog/announcement date **2026-12-09** | OBSERVED | https://nodejs.org/dist/index.json; https://nodejs.org/en/blog/release/v22.24.0 |
+| Latest v22 release | 22.24.0 is the newest v22.x at retrieval; previous 22.23.5 (2026-11-11, security) | OBSERVED | https://nodejs.org/dist/index.json |
+| Release signature | `SHASUMS256.txt.asc` **Good signature**, EdDSA key `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356` (Antoine du Hamel), signed 2026-12-09 08:22 UTC; key imported from the nodejs/release-keys repository and listed as a releaser in the nodejs/node README; signed content byte-identical to `SHASUMS256.txt` (key trust not web-of-trust certified: `[unknown]`) | EXECUTED (gpg, isolated keyring) | https://nodejs.org/dist/v22.24.0/SHASUMS256.txt.asc; https://github.com/nodejs/release-keys; https://github.com/nodejs/node#release-keys |
+| Tarball digest | `node-v22.24.0-linux-x64.tar.gz` sha256 `041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463` | OBSERVED | https://nodejs.org/dist/v22.24.0/SHASUMS256.txt |
+| Distroless builds from that tarball | distroless `private/extensions/node.bzl` (commit `6e0856fa`) pins `nodejs22_amd64` = `https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.gz` with sha256 **`041b90ba…a463` = the official digest** (arm64 `c4316171…ee85` also matches) | OBSERVED | https://github.com/GoogleContainerTools/distroless/blob/6e0856fa61503fea861c0dbd87278c1ccca3a51e/private/extensions/node.bzl |
+| Pinned runtime digest holds 22.24.0 | run **49619650892** (head `b19dde8`): runtime-stage gate `NODE_VERSION_OK v22.24.0 /nodejs/bin/node`; smoke `node=v22.24.0` in api/authn/finance/web; `openssl=3.5.10`; `nonroot` tag still `CURRENT` at the pinned `sha256:985b7a19…8533`; vendor SPDX lists `nodejs 22.24.0` (§4) | EXECUTED | run 49619650892 log |
+| Build stage holds 22.24.0 | `node:22.24.0-bookworm-slim@sha256:bb1bfa8e…7070`; build-side gate passed in the same run (a mismatch fails the build) | EXECUTED | run 49619650892 |
+| Lifecycle | v22 "Jod": LTS from 2024-10-29, **Maintenance LTS** since 2025-10-21, **end of life 2027-04-30** (132 days after retrieval) | OBSERVED | https://raw.githubusercontent.com/nodejs/Release/main/schedule.json |
+| Security content | Security release: 15 CVEs in the notable changes — 4 High (CVE-2026-143941, -143942, -143943, -143948), 10 Medium, 1 Low; OpenSSL 3.5.10; undici 6.29.2, llhttp 9.5.0 | OBSERVED | https://nodejs.org/en/blog/release/v22.24.0 |
+| Known advisories against 22.24.0 | none in nodejs/security-wg (which does not yet list the December release) | OBSERVED | security-wg vuln/core index.json |
+| Compatibility | Same major/ABI as 22.23.5. One semver-minor change (CVE-2026-143947 "tls: harden external sessions with SNI binding"); TLS behaviour hardening: an explicit **empty** `ca` list is its own trust store (CVE-2026-143938), client sessions resumed only under verification (-144277), no resumption for PSK servers without a session-id context (-143937). The only Node.js TLS client in the services is the telecom engine mTLS transport (`engine-http-transport.ts`: explicit non-empty `ca`, `rejectUnauthorized: true`): the changes are stricter, not looser, for it. PostgreSQL TLS goes through the Prisma engine and the system `libssl3t64`, not Node's TLS | SOURCE-INSPECTED / INFERRED | blog; repository |
+| Compatibility gaps | Unit, E2E and web lanes in `ci.yml` (`node-version: 22`) ran on **22.23.5** (runner tool cache, run 49619650725), not 22.24.0; only the image smoke ran on 22.24.0. The engine mTLS path and DB `verify-full` on 22.24.0 are **NOT RUN** (A5) | OBSERVED / NOT RUN | run 49619650725 |
+
+**Verdict (for the owner's A3 review):** the release is genuine (signed by a listed releaser, digests match, the
+distroless build fetched the official tarball with the official digest), it is the newest v22 security release and in
+Maintenance LTS until 2027-04-30. Not verified: the full test suite on 22.24.0 and TLS behaviour against a real managed
+PostgreSQL / engine endpoint. Lifecycle consequence: the Node.js 24 migration (§9 item 3) must land before 2027-04-30.

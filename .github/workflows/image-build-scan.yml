@@ -5,7 +5,8 @@
 # UID, secret isolation, smoke test (incl. the TRUSTED_PROXY_CIDRS refusals), a fresh image-level
 # Trivy vulnerability + secret scan with a per-advisory diff against the 2026-12-04 preliminary
 # scan, and a fresh CycloneDX SBOM per image. Since IMG-DL-001 (distroless runtime): runtime base
-# provenance (pin parity, cosign signature, digest freshness) and a scanner-coverage report.
+# provenance (pin parity, cosign signature, digest freshness), a scanner-coverage report and (NODE-SBOM-001)
+# a Node.js runtime SBOM with an advisory match against the Node.js project's own release and security data.
 #
 # Boundaries: pull_request / workflow_dispatch only; no registry push, no deployment, no
 # repository secrets or credentials (smoke uses throwaway keys and an internal Docker network);
@@ -238,6 +239,37 @@ jobs:
             rm -rf "$root"
           done
           node scripts/deploy/scan-coverage.cjs ci-evidence "${TAG}" | tee ci-evidence/SCAN-COVERAGE.md
+
+      # NODE-SBOM-001 (info; owner condition A6). The image scan does not see the Node.js runtime binary or the
+      # OpenSSL statically linked into it (IMAGE_REVIEW.md §4). Capture the runtime from each built image
+      # (process.versions + sha256 of the binary; no app code, no network, read-only, uid 1000), fetch the
+      # Node.js project's own release list, lifecycle schedule, security-wg advisory DB and SHASUMS256.txt,
+      # and write node-runtime.cdx.json plus NODE-RUNTIME.md. A fetch failure records UNAVAILABLE.
+      # Not part of the gate below: it reports; the digest-refresh cadence (§9) acts on it.
+      - name: Node.js runtime SBOM + advisory match (info, NODE-SBOM-001)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for s in api authn finance web; do
+            docker run --rm --network none --read-only --user 1000:1000 "telvyn-${s}:${TAG}" \
+              node -e 'const c=require("node:crypto"),f=require("node:fs");process.stdout.write(JSON.stringify({versions:process.versions,release:process.release,execPath:process.execPath,binarySha256:c.createHash("sha256").update(f.readFileSync(process.execPath)).digest("hex")}))' \
+              > "ci-evidence/node-runtime-${s}.json" || echo "::warning::node runtime capture failed for telvyn-${s}"
+          done
+          ver="$(sed -n 's/^ARG NODE_VERSION=//p' apps/api/Dockerfile | tr -d '\r')"
+          fetch() { curl -fsSL --max-time 30 -o "ci-evidence/$1" "$2" || { rm -f "ci-evidence/$1"; echo "fetch $2 UNAVAILABLE"; }; }
+          fetch nodejs-dist-index.json https://nodejs.org/dist/index.json
+          fetch nodejs-schedule.json https://raw.githubusercontent.com/nodejs/Release/main/schedule.json
+          fetch nodejs-core-vulns.json https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json
+          fetch nodejs-SHASUMS256.txt "https://nodejs.org/dist/${ver}/SHASUMS256.txt"
+          node scripts/deploy/node-runtime-sbom.cjs ci-evidence "${TAG}" | tee ci-evidence/NODE-RUNTIME.md
+          if grep -E '^(security_release|known_advisories|lifecycle)=' ci-evidence/NODE-RUNTIME.md \
+              | grep -Eq 'NEWER_SECURITY_RELEASE|known_advisories=[1-9]|EOL'; then
+            echo "::warning::Node.js runtime needs a refresh (see NODE-RUNTIME.md)"
+          fi
 
       - name: Upload evidence (scans, SBOMs, smoke log)
         if: always()
