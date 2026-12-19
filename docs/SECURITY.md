@@ -359,7 +359,7 @@ throwaway PostgreSQL 18.7 clusters on the GitHub runner only:
   it runs on long-lived / staging / production databases before a release, so a guard needs an
   owner-approved per-environment identity declaration together with the deploy runbook
   (ADR-0030 §11.9).
-  *Update 2026-12-20 (S13 bootstrap-identity slice, PR #PRNUM, draft):* both role bootstraps now refuse,
+  *Update 2026-12-20 (S13 bootstrap-identity slice, PR #80, draft):* both role bootstraps now refuse,
   before any role change, unless the caller is the bootstrap administrator and declares
   `env_identity` (= the database-level marker `telvyn.env_identity`), `server_port`, the other
   databases of the cluster and, for class `env` (staging / production), the recorded

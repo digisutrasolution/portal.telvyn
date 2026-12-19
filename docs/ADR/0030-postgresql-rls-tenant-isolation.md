@@ -358,7 +358,7 @@ and changes no production path.
   databases. Proposal: an explicit per-environment server-identity declaration (e.g. the
   operator passes the expected `system_identifier` recorded for that environment, CI/dev callers
   a `ci_ephemeral`-style class flag), adopted with the deploy runbook and `ws-env.ps1` in one
-  owner-approved change. *Evidence note 2026-12-20 (S13 bootstrap-identity slice, PR #PRNUM, draft;
+  owner-approved change. *Evidence note 2026-12-20 (S13 bootstrap-identity slice, PR #80, draft;
   this ADR stays Proposed):* implemented in that shape for **both** role bootstraps - a byte-identical
   guard refuses before any role change unless the caller is SUPERUSER / CREATEROLE and declares
   `env_identity` (equal to the database-level marker `telvyn.env_identity`), `server_port`, the

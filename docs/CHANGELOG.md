@@ -22,7 +22,7 @@ Format: Keep a Changelog; SemVer once releases begin.
   - ADR-0029 stays Proposed; D11 is open. Details: `docs/DATABASE.md`.
 
 ### Security
-- 2026-12-20 — **fix(db): server-identity guards for the role bootstrap scripts (S13 bootstrap identity; PR #PRNUM,
+- 2026-12-20 — **fix(db): server-identity guards for the role bootstrap scripts (S13 bootstrap identity; PR #80,
   draft; no migration; nothing deployed).**
   - `ci-bootstrap-roles.sql` and `trust-roles-bootstrap.sql` share one guard that refuses before any
     `CREATE` / `ALTER ROLE` or `GRANT` unless the caller is SUPERUSER / CREATEROLE and declares
