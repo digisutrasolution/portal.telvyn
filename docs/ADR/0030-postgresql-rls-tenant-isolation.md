@@ -351,7 +351,7 @@ and changes no production path.
   refused, with identical state, on a fresh database and on a re-run once a non-Telvyn database
   existed (3 cases); the required `ci.yml` job (run 50511649566) and `web-acceptance.yml` (run
   50511649570) ran it unchanged on their services, both success. It is a name rule that refuses another project's cluster, not proof that a Telvyn
-  cluster is disposable. `trust-roles-bootstrap.sql` is **not changed** (open, proposal): it is a
+  cluster is disposable. `trust-roles-bootstrap.sql` is **not changed** here (open, proposal; *superseded 2026-12-20 by PR #80*, which guards both scripts): it is a
   deploy prerequisite on long-lived, staging and production databases
   (`docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` 4.1), so a disposable/dev-only guard would break the
   documented release procedure, and a name rule could refuse managed-provider maintenance

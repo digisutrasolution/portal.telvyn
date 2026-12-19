@@ -264,6 +264,7 @@ the roles it creates are cluster-wide. Every documented caller (CI, `ws-env.ps1`
 verify-clean and its `telvyn_*` scratch databases) already targets a Telvyn-only cluster, so no
 command changes. It is a name rule that refuses another project's cluster, not proof of isolation.
 `trust-roles-bootstrap.sql` is unchanged (it also runs on long-lived databases before a release).
+*Superseded 2026-12-20 by PR #80:* both scripts now carry the server-identity guard below.
 
 ### Bootstrap server identity (S13 bootstrap-identity slice, 2026-12-20)
 
@@ -300,9 +301,22 @@ Existing long-lived databases (verify-clean, local-verify, `ws-a`, `ws-e`) need 
 before `trust-roles-bootstrap.sql` is run on them again. Executable tests: `guard-negative` job, case I
 (`scripts/db/rls-verification/guard-negative.sh case-bootstrap-identity`).
 
+Limits (independent review, 2026-12-20):
+- **Self-set markers.** For callers that set the marker immediately before declaring it (CI, web
+  acceptance, `ws-env.ps1`, the verify runbooks), the marker check proves nothing by itself. There the
+  protection is the port, the exact database set and the existing empty-database checks. The port is
+  5432 inside every Docker cluster, so ws-a and ws-e are told apart by `Assert-Identity` and the
+  container name, not by this guard. The marker matters only where it is set once beforehand
+  (long-lived and `env/*` environments).
+- **Partial `ws-env.ps1 -Action bootstrap`.** The marker is written before the role bootstraps, so if
+  a bootstrap fails, a re-run is refused (settings count 1, not 0). This fails closed. Recovery is the
+  owner-authorized guarded rebuild of that workstream database (see the ws-a rebuild evidence pattern),
+  never a manual marker removal.
+
 CI sequence (`build-test` job):
-1. `scripts/db/ci-bootstrap-roles.sql` (as `telvyn` admin, `-v ci_ephemeral=1 -v
-   db_name=telvyn`) creates `telvyn_migrator` (LOGIN, owns schema objects),
+1. After `ALTER DATABASE telvyn SET telvyn.env_identity = 'ci/ephemeral'`,
+   `scripts/db/ci-bootstrap-roles.sql` (as `telvyn` admin, `-v ci_ephemeral=1 -v db_name=telvyn
+   -v env_identity=ci/ephemeral -v server_port=5432`) creates `telvyn_migrator` (LOGIN, owns schema objects),
    `telvyn_ledger_fn` (NOLOGIN, future SECURITY DEFINER function owner — no
    privileges yet), `telvyn_app` (restricted runtime); fail-closed on unexpected
    role state; PUBLIC hardened; no blanket/default future-table grants.
