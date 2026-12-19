@@ -347,20 +347,31 @@ throwaway PostgreSQL 18.7 clusters on the GitHub runner only:
   dedicated cluster: all 7 scripts succeed. `ci-rls-apply.sql` (migrator login, cannot read
   `data_directory`) refused with the window closed, as `telvyn_app` and as the superuser; the
   migrator login cannot CREATE / ALTER / DROP a role, GRANT a role, CREATE DATABASE or set the
-  marker (11 cases). *Residual (NOT RUN):* a dedicated-path cluster on another port with a hand-set marker was not tested (only the mark script checks the port). *Residual:* with the window forced open by hand on a non-dedicated cluster
+  marker (11 cases). *Follow-up slice (EXECUTED, run 50511649737 at `634668b`, 163 passed / 0 failed / 1 observation):* every lane
+  script now also checks the server port; on a dedicated-path cluster on port 5439 with a
+  hand-set marker all 6 later scripts refused on that check, state unchanged (6 cases); snapshots
+  also cover the probe's own database (review L2). *Residual:* with the window forced open by hand on a non-dedicated cluster
   the apply runs, changing only objects in that database; cluster-wide state is unchanged.
-  *Open (tracked):* the shared bootstraps `ci-bootstrap-roles.sql` / `trust-roles-bootstrap.sql`
-  (also used by `ci.yml`) create cluster-wide roles without a `data_directory` guard.
+  *Shared bootstraps:* `ci-bootstrap-roles.sql` now refuses a cluster holding any non-`telvyn*`
+  database before creating cluster-wide roles (EXECUTED: accepted on a telvyn-only cluster,
+  refused on a fresh database and on a re-run once a foreign database existed, 3 cases; no
+  caller changed). *Open (proposal):* `trust-roles-bootstrap.sql` has no server-identity guard;
+  it runs on long-lived / staging / production databases before a release, so a guard needs an
+  owner-approved per-environment identity declaration together with the deploy runbook
+  (ADR-0030 §11.9).
 - *L-1:* on a cluster with scram-sha-256 for local and host (0 `trust` rules, asserted before any
   login), login without a password is refused for all 6 LOGIN roles over TCP, the local socket
   and the container loopback, and a wrong password over TCP; the four runtime logins cannot
   `SET ROLE` / `SET SESSION AUTHORIZATION` to the migrator, the owner roles or the superuser,
   cannot grant themselves those roles and cannot `ALTER ROLE` themselves to SUPERUSER / BYPASSRLS;
   the app password does not authenticate the migrator or the superuser (89 cases).
-  *OBSERVED:* the image-default `pg_hba` (the lane service's shape) has 6 `trust` rules for the
-  container's local socket / loopback; the lane never uses them, and on that shape TCP through the
-  port mapping still requires a password for every LOGIN role (EXECUTED). Local login on that
-  shape is not attempted (GOV-AUTH-001); probing the lane service itself is NOT RUN.
+  *Lane service (follow-up slice, EXECUTED, run 50511649737 at `634668b`):* initialised with scram-sha-256 for
+  local and host; asserted before any role login: 0 `trust` rules, 0 hba errors, non-loopback
+  client; gates 39/39. *OBSERVED:* the stock image-default `pg_hba` has 6 `trust` rules for the
+  container's local socket / loopback; on that shape TCP through the port mapping still requires a
+  password for every LOGIN role (EXECUTED). Local login on that shape is not attempted
+  (GOV-AUTH-001); no-/wrong-password login probes against the lane service itself are NOT RUN
+  (its `pg_hba` is asserted).
 
 The lane proves the
 DB-level gates (missing and invalid context, cross-tenant reads/writes, rollback, connection reuse,
