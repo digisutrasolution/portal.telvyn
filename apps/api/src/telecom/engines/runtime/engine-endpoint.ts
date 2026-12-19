@@ -43,7 +43,7 @@ const hasControlOrSpace = (v: string): boolean => {
 const canonicalHost = (h: string): string => h.replace(/\.$/, "").toLowerCase();
 
 /** Hostnames that must never be treated as public, independent of DNS. */
-function isForbiddenHostname(host: string): boolean {
+export function isForbiddenHostname(host: string): boolean {
   const h = canonicalHost(host);
   if (h === "localhost") return true;
   if (h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan")) return true;
@@ -146,7 +146,7 @@ function ipv4Mask(prefix: number): number {
 }
 
 /** Expand an IPv6 literal to its canonical 8-group lowercase form, or null. */
-function normalizeIpv6Exact(ip: string): string | null {
+export function normalizeIpv6Exact(ip: string): string | null {
   const s = ip.replace(/^\[|\]$/g, "").toLowerCase();
   if (isIP(s) !== 6) return null;
   if (s.includes(".")) return null; // embedded IPv4 (mapped/compat) — unsupported + blocked elsewhere
@@ -264,7 +264,7 @@ export function isAllowlistedEndpoint(
  * forms (e.g. 2130706433, 0x7f.0.0.1, 0177.0.0.1) are rejected outright to
  * prevent SSRF via alternate representations.
  */
-function looksNumericButNotCanonicalIp(host: string): boolean {
+export function looksNumericButNotCanonicalIp(host: string): boolean {
   // Pure digits (decimal integer form) or 0x/0-prefixed octets → suspicious.
   if (/^[0-9]+$/.test(host)) return true; // decimal integer IP
   if (/^0x/i.test(host)) return true; // hex

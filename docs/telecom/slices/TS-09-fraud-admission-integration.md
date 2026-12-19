@@ -48,6 +48,15 @@ then the billing gate, then computes `maxDurationSeconds`, and returns ALLOW/DEN
 7 persist session (ADMITTED), outbox call.admitted; return ALLOW{callSessionId, targets, cap, media}
 ```
 
+- **Effective routed destination (F-S13-TEL-08):** step 4 must evaluate the number Telvyn actually
+  pays to reach, not only the dialled number. For every target that egresses to a carrier (outbound
+  calls, and inbound DIDs routed to a `PHONE_NUMBER` rule or `PHONE_NUMBER` failover), the target's
+  normalized E.164 (`egressNumber`, required on every `carrier:` target) is authorized by `CallAuthorizationService`
+  (destination rules, geo, per-call/period spend, velocity) before ALLOW; any carrier-bound target
+  that was not evaluated, or that DENYs, is removed — and if none remains the call is DENY
+  `NO_ROUTE`/`DESTINATION_DENIED`. Delivery to the tenant's own trunk (`trunk:<id>`) is not a
+  Telvyn-paid PSTN leg. How holds are sized across several authorized targets (one hold for the most
+  expensive target vs. one per attempt) is a monetary policy question for the owner (OD-C05).
 - DENY `reasonClass` (`FORBIDDEN | NOT_FOUND | TEMPORARILY_UNAVAILABLE | POLICY`) maps to SIP
   403 / 404 / 503 / 480 — never revealing which control fired. Internal reason codes are logged.
 - Finalization: TS-04 intents call `completeCall` / `abandonCall` in-process with the same system
