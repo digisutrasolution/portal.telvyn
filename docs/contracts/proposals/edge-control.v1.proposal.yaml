@@ -256,6 +256,7 @@ components:
             codecs: { type: array, maxItems: 16, items: { type: string, maxLength: 32 } }
     AdmissionDecision:
       type: object
+      additionalProperties: false
       required: [decision, callSessionId]
       properties:
         decision: { type: string, enum: [ALLOW, DENY] }
@@ -293,25 +294,29 @@ components:
             type: object
             additionalProperties: false
             required: [attemptIndex, targetRef]
+            if: { properties: { targetRef: { pattern: "^carrier:" } } }
+            then: { required: [egressNumber] }
             properties:
               attemptIndex: { type: integer, minimum: 1, maximum: 20 }
-              targetRef: { type: string, maxLength: 128, pattern: "^(carrier:[0-9a-f-]{36}:[0-9]{1,3}|trunk:[0-9a-f-]{36})$", description: "htable key of a verified carrier egress endpoint (carrier:<carrierId>:<n>) or tenant trunk (trunk:<sipTrunkId>). Never a URI, host or address." }
-              egressNumber: { type: string, pattern: "^\\+[1-9][0-9]{1,14}$", description: "E.164 the edge places in the user part of the egress Request-URI (e.g. a PHONE_NUMBER forward or failover). Absent = the ingress calledNumber unchanged. Always the exact destination the fraud plane authorized for this target (F-S13-TEL-08); never free text." }
+              targetRef: { type: string, maxLength: 128, pattern: "^(carrier:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]{1,3}|trunk:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$", description: "htable key of a verified carrier egress endpoint (carrier:<carrierId>:<n>) or tenant trunk (trunk:<sipTrunkId>). Never a URI, host or address." }
+              egressNumber: { type: string, pattern: "^\\+[1-9][0-9]{1,14}$", description: "E.164 the edge places in the user part of the egress Request-URI (e.g. a PHONE_NUMBER forward or failover). REQUIRED for every carrier: target (the edge never reuses the raw ingress user part toward a carrier); absent only for trunk: targets (delivery to the tenant's own trunk). Always the normalized E.164 the fraud plane authorized for this target (F-S13-TEL-08); never free text." }
               timeoutSeconds: { type: integer, minimum: 1, maximum: 600 }
               failoverOn:
                 type: array
                 items: { type: string, enum: [NO_ANSWER, BUSY, FAILED, UNREACHABLE, TIMEOUT] }
         media:
           type: object
+          additionalProperties: false
           properties:
             anchor: { type: boolean, const: true }
             ingressSrtp: { type: boolean }
             egressSrtp: { type: boolean }
         holds:
           type: object
+          additionalProperties: false
           description: References only; never amounts the edge could act on.
           properties:
-            fraudCallKey: { type: string, maxLength: 128 }
+            fraudCallKey: { type: string, maxLength: 128, pattern: "^cs:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
             usageReservationId: { type: string, format: uuid }
     CallLegRecord:
       type: object
@@ -330,7 +335,7 @@ components:
         attemptIndex: { type: integer, minimum: 0, maximum: 20 }
         edgeNodeId: { type: string, format: uuid }
         mediaNodeId: { type: string, format: uuid }
-        targetRef: { type: string, maxLength: 128 }
+        targetRef: { type: string, maxLength: 128, pattern: "^(carrier:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]{1,3}|trunk:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$" }
         invitedAt: { type: string, format: date-time }
         progressAt: { type: string, format: date-time }
         answeredAt: { type: string, format: date-time }

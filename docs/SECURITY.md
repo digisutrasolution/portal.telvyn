@@ -362,11 +362,15 @@ and remains the source of truth — UI gating is convenience only).
   DNS-rebinding protection (documented boundary in TELECOM.md).
 - **Egress-target hygiene (F-S13-TEL-06, 2026-12-19):** a trunk endpoint is a future SIP-edge egress
   target, so `host` and the `sipUri` host also reject loopback, unspecified, link-local (incl.
-  169.254.169.254), multicast / reserved / broadcast, IPv4-embedded IPv6 and `localhost` names;
-  `sipUri` rejects URI headers (`?Route=…` header injection), a userinfo password, a malformed
-  IPv6 reference and an out-of-range port. Private RFC 1918 / CGNAT / ULA are still accepted
-  pending an owner decision (F-S13-TEL-09). The edge-control proposal's admission targets are
-  htable references only (no free `uri`).
+  169.254.169.254), multicast and 240/4, IPv4-mapped / -compatible / NAT64 IPv6 in any spelling,
+  fec0::/10, internal names (`localhost`, `*.local`, `*.internal`, `*.lan`) and non-canonical numeric
+  IPv4 (decimal / octal / hex / short — reusing the `engine-endpoint.ts` SSRF helpers). `sipUri`
+  also rejects URI headers (`?Route=…`), `maddr` (destination override), more than one `@`,
+  malformed / duplicate parameters, a userinfo password, a malformed IPv6 reference and an
+  out-of-range port. Private RFC 1918 / CGNAT / ULA and TEST-NET ranges are still accepted pending
+  an owner decision (F-S13-TEL-09); hostnames are not resolved at config time, so DNS rebinding must
+  be blocked by the edge egress firewall. The edge-control proposal's admission targets are htable
+  references only (no free `uri`; E.164 `egressNumber` required for carrier targets).
 
 ## DID security (Phase 12G, 2026-08-29)
 

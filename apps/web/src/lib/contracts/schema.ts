@@ -3960,9 +3960,9 @@ export interface components {
             carrierId: string;
             /** @enum {string} */
             direction?: "INBOUND" | "OUTBOUND" | "BIDIRECTIONAL";
-            /** @description A sip: or sips: URI (no control characters / whitespace, no URI headers, no userinfo password; host must be an external endpoint — not loopback / link-local / multicast / localhost). */
+            /** @description A sip: or sips: URI (no control characters / whitespace, no URI headers, no maddr, one '@' at most, no userinfo password; host must be an external endpoint — not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / internal names / non-canonical IP forms). */
             sipUri?: string;
-            /** @description Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — not loopback / link-local / multicast / localhost). */
+            /** @description Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / internal names / non-canonical IP forms). */
             host?: string;
             port?: number;
             /** @enum {string} */

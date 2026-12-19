@@ -1617,4 +1617,5 @@ migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
   reject never-routable hosts, URI headers and userinfo passwords. No migration (still 54); no API shape change.
 - **Open:** F-S13-TEL-08 (per-target fraud evaluation of the effective routed destination; TS-09 design
   requirement, implemented with the edge-gateway slice), F-S13-TEL-09 (private-range trunk endpoints —
-  owner decision). No SIP edge exists; nothing is dialled; Commercial Beta NOT READY.
+  owner decision; also re-validate stored trunk hosts where engine/htable config is compiled). No SIP
+  edge exists; nothing is dialled; Commercial Beta NOT READY.

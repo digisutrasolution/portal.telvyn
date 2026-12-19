@@ -41,8 +41,9 @@ per-tenant fact arrives as a verified htable entry (C1) or in the per-call admis
   resolves the endpoint only from htable, never from free text in the response; **F-S13-TEL-06**
   remediated in edge-control v0.0.2-proposal: `targets[].uri` / `transport` dropped, `targetRef`
   pattern-bounded to `carrier:<uuid>:<n>` / `trunk:<uuid>`; a `targetRef` absent from the verified
-  htable ⇒ that attempt sends no INVITE, none resolvable ⇒ reject; optional E.164-only
-  `egressNumber` is the R-URI user part for a forward/failover, authorized per TS-09), `maxAttempts`,
+  htable ⇒ that attempt sends no INVITE, none resolvable ⇒ reject; E.164-only `egressNumber`,
+  required on every `carrier:` target, is the R-URI user part — the raw ingress user part is never
+  sent to a carrier; authorized per TS-09), `maxAttempts`,
   failover classes, `maxDurationSeconds` (→ dialog timeout, EP3), `media` (anchor always true;
   SRTP flags) — consumed by TS-02.
 - **Management RPC surface** (ADR-0011 typed ops): today the connector uses `core.version`,

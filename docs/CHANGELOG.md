@@ -10,11 +10,15 @@ Format: Keep a Changelog; SemVer once releases begin.
   - *Proposal contract:* `docs/contracts/proposals/edge-control.v1.proposal.yaml` → `0.0.2-proposal`.
     `AdmissionDecision.targets[]` no longer carries a free `uri` (nor `transport`); `targetRef` is
     pattern-bounded to `carrier:<uuid>:<n>` / `trunk:<uuid>` and resolved by the edge only from the verified
-    htable (unknown ⇒ no INVITE, none ⇒ reject); optional E.164-only `egressNumber` for forward/failover.
+    htable (unknown ⇒ no INVITE, none ⇒ reject); E.164-only `egressNumber` required on every carrier target;
+    `AdmissionDecision` / `media` / `holds` closed; `fraudCallKey` and `CallLegRecord.targetRef` pattern-bounded.
     Source guard test `apps/api/src/telecom/edge-control-proposal.guard.test.ts`.
   - *SIP trunk input (`POST`/`PATCH /v1/telecom/sip-trunks`):* `host` and the `sipUri` host reject loopback,
-    unspecified, link-local (cloud metadata), multicast / reserved / broadcast, IPv4-embedded IPv6 and
-    `localhost`; `sipUri` rejects URI headers, a userinfo password, a malformed IPv6 reference or port (400).
+    unspecified, link-local (cloud metadata), multicast and 240/4, IPv4-mapped / -compatible / NAT64 IPv6 in
+    any spelling, fec0::/10, internal names and non-canonical numeric IPv4 forms (helpers reused from
+    `engine-endpoint.ts`, now exported); `sipUri` also rejects URI headers, `maddr`, more than one `@`,
+    malformed / duplicate parameters, a userinfo password, a malformed IPv6 reference or port (400).
+    Bypasses M-1..M-5 / L-1..L-3 / L-5 from the independent review are fixed in the same PR.
     Contract field descriptions updated in `telvyn.v1.yaml` and the generated web types; no shape change.
     Existing rows are not rewritten (nothing executes them).
   - *Design findings recorded:* F-S13-TEL-08 (admission must authorize each Telvyn-paid target's effective

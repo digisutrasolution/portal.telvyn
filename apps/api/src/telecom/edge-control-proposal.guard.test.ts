@@ -45,7 +45,7 @@ describe("edge-control proposal — admission targets are references only (F-S13
     expect(block).toMatch(/additionalProperties:\s*false/);
     expect(block).toMatch(/required:\s*\[[^\]]*\btargetRef\b/);
     // targetRef is bounded to the verified htable namespaces (carrier/trunk), not free text.
-    const ref = /targetRef:\s*\{[^}]*pattern:\s*"([^"]+)"/.exec(block);
+    const ref = /^\s+targetRef:\s*\{\s*type:[^}]*pattern:\s*"([^"]+)"/m.exec(block);
     expect(ref, "targetRef has a pattern").not.toBeNull();
     const re = new RegExp(ref![1]);
     expect(re.test("carrier:0190c1a2-0000-7000-8000-000000000001:1")).toBe(true);
@@ -53,14 +53,26 @@ describe("edge-control proposal — admission targets are references only (F-S13
     expect(re.test("sip:+447000000000@premium.example")).toBe(false);
     expect(re.test("acl:203.0.113.10")).toBe(false);
     expect(re.test("ks:global")).toBe(false);
+    expect(re.test("trunk:------------------------------------")).toBe(false);
+    expect(re.test("trunk:0190C1A2-0000-7000-8000-000000000001")).toBe(false);
   });
 
   it("bounds any egress number to E.164 (a number, never a URI)", () => {
-    const num = /egressNumber:\s*\{[^}]*pattern:\s*"([^"]+)"/.exec(block);
+    const num = /^\s+egressNumber:\s*\{\s*type:[^}]*pattern:\s*"([^"]+)"/m.exec(block);
     expect(num, "egressNumber has an E.164 pattern").not.toBeNull();
     const re = new RegExp(num![1].replace(/\\\\/g, "\\"));
     expect(re.test("+447000000000")).toBe(true);
     expect(re.test("sip:+447000000000@premium.example")).toBe(false);
     expect(re.test("+44700;user=phone")).toBe(false);
+  });
+
+  it("requires egressNumber for every carrier target (never the raw ingress user part)", () => {
+    expect(block).toMatch(/if:\s*\{\s*properties:\s*\{\s*targetRef:\s*\{\s*pattern:\s*"\^carrier:"\s*\}\s*\}\s*\}/);
+    expect(block).toMatch(/then:\s*\{\s*required:\s*\[\s*egressNumber\s*\]\s*\}/);
+  });
+
+  it("closes the AdmissionDecision object so no decision-level endpoint field can be added", () => {
+    const text = readFileSync(PROPOSAL, "utf8");
+    expect(text).toMatch(/^ {4}AdmissionDecision:\r?\n {6}type: object\r?\n {6}additionalProperties: false\r?\n/m);
   });
 });

@@ -8,9 +8,10 @@ import { CreateSipTrunkDto, UpdateSipTrunkDto } from "./sip-trunks.dto";
  * tenant trunk; C1 htable `trunk:<id>`). They are attacker-controlled input and
  * must never be able to name a target that is not a real external SIP endpoint:
  *  - never loopback / unspecified / link-local (incl. the cloud metadata address
- *    169.254.169.254) / multicast / reserved / IPv4-embedded IPv6 / `localhost`;
- *  - never carry SIP URI headers (`?Route=...`) that would be injected into the
- *    egress INVITE, and never embed a password in the URI userinfo.
+ *    169.254.169.254) / multicast / 240/4 / IPv4-embedded IPv6 / internal names,
+ *    in any numeric spelling;
+ *  - never carry SIP URI headers (`?Route=...`) or `maddr`, never more than one
+ *    `@`, and never embed a password in the URI userinfo.
  * Private RFC 1918 / CGNAT / ULA ranges are an OWNER decision (private
  * interconnect) and are deliberately NOT asserted here.
  */
@@ -30,6 +31,12 @@ describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
       "sip:trunk-a@203.0.113.10:5060;transport=tcp",
       "sips:pbx@[2001:db8::10]:5061",
       "SIP:pbx@sip.example.com",
+      "sip:alice;day=tue@host.example", // RFC 3261 allows ';' and '?' in the user part
+      "sip:a?b@host.example",
+      "sip:a%40b@host.example",
+      "sip:+1;phone-context=+1@h.example;user=phone",
+      "sip:x@h.example;transport=tcp;lr",
+      "sip:x@h.example;tgrp=tg1;trunk-context=example.com", // RFC 4904 trunk-group params
     ]) {
       expect(ok({ sipUri }), sipUri).toBe(true);
     }
@@ -51,6 +58,27 @@ describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
       "localhost",
       "LOCALHOST",
       "edge.localhost",
+      "localhost.localdomain",
+      "metadata.google.internal",
+      "printer.local",
+      // non-canonical numeric IPv4 forms (inet_aton would resolve these internally)
+      "2130706433",
+      "127.1",
+      "0177.0.0.1",
+      "0x7f.0.0.1",
+      "0x7f000001",
+      "0",
+      "0251.0376.0251.0376",
+      "169.254.43518",
+      "010.0.0.1",
+      // IPv4-embedded / internal IPv6, any spelling
+      "::ffff:7f00:1",
+      "0:0:0:0:0:ffff:7f00:1",
+      "::0:ffff:7f00:1",
+      "0064:ff9b::a9fe:a9fe",
+      "::7f00:1",
+      "fec0::1",
+      "dead:beef", // not an IPv6 address
     ]) {
       expect(ok({ host }), host).toBe(false);
     }
@@ -63,6 +91,9 @@ describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
       "sips:x@[::1]:5061",
       "sip:localhost",
       "sip:+447000000000@0.0.0.0;user=phone",
+      "sip:x@2130706433",
+      "sip:0:5060",
+      "sip:x@[0:0:0:0:0:ffff:7f00:1]",
     ]) {
       expect(ok({ sipUri }), sipUri).toBe(false);
     }
@@ -71,6 +102,24 @@ describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
   it("rejects SIP URI headers (header injection into the egress INVITE)", () => {
     expect(ok({ sipUri: "sip:x@sip.example.com?Route=%3Csip:premium.example%3E" })).toBe(false);
     expect(ok({ sipUri: "sip:sip.example.com?X-Telvyn-Tenant=other" })).toBe(false);
+  });
+
+  it("rejects maddr (destination override) and malformed / duplicate parameters", () => {
+    for (const sipUri of [
+      "sip:x@sip.example.com;maddr=127.0.0.1",
+      "sip:x@sip.example.com;MADDR=203.0.113.10",
+      "sip:x@h.example;;lr",
+      "sip:x@h.example;lr;lr",
+      "sip:x@h.example;a=<b>",
+    ]) {
+      expect(ok({ sipUri }), sipUri).toBe(false);
+    }
+  });
+
+  it("rejects more than one '@' (parser-differential host confusion)", () => {
+    for (const sipUri of ["sip:x@127.0.0.1?h=a@sip.example.com", "sip:x@127.0.0.1;a@sip.example.com", "sip:x@127.0.0.1>@sip.example.com"]) {
+      expect(ok({ sipUri }), sipUri).toBe(false);
+    }
   });
 
   it("rejects a password in the SIP URI userinfo (secrets belong in the vault)", () => {

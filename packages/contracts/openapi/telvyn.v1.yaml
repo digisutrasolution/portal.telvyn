@@ -5012,8 +5012,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         carrierId: { type: string, format: uuid, description: "A carrier accessible in the caller's scope (own or system)." }
         direction: { type: string, enum: [INBOUND, OUTBOUND, BIDIRECTIONAL] }
-        sipUri: { type: string, maxLength: 512, description: "A sip: or sips: URI (no control characters / whitespace, no URI headers, no userinfo password; host must be an external endpoint — not loopback / link-local / multicast / localhost)." }
-        host: { type: string, maxLength: 253, description: "Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — not loopback / link-local / multicast / localhost)." }
+        sipUri: { type: string, maxLength: 512, description: "A sip: or sips: URI (no control characters / whitespace, no URI headers, no maddr, one '@' at most, no userinfo password; host must be an external endpoint — not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / internal names / non-canonical IP forms)." }
+        host: { type: string, maxLength: 253, description: "Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / internal names / non-canonical IP forms)." }
         port: { type: integer, minimum: 1, maximum: 65535 }
         transport: { type: string, enum: [UDP, TCP, TLS] }
         tls: { type: boolean }
