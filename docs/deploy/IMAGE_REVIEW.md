@@ -516,7 +516,13 @@ NOT RUN.
 advisories `NONE`, Maintenance LTS until 2027-04-30; 22.23.5 → `NEWER_SECURITY_RELEASE (v22.24.0)`; 22.23.3 →
 7 advisories; 20.10.0 → `EOL`, 37 advisories. **Limitation (OBSERVED 2026-12-19):** the security-wg database does not
 yet contain the December 2026 security release (its newest entries are the October 2026 release), so the dist-index
-`security` flag is the primary signal and both are reported. The CI result of this step is recorded in PR #68.
+`security` flag is the primary signal and both are reported.
+
+**CI (EXECUTED, image run 50511310760, head `b14f618`, job 155856038490 green):** all four images run node
+`22.24.0` with OpenSSL `3.5.10` and one identical binary (sha256 `72e21d49…a117e`); `runtime_parity=SAME`;
+`security_release=CURRENT`; `known_advisories=NONE`; `lifecycle=Maintenance LTS (Jod) until 2027-04-30`; official
+tarball digest recorded; `node-runtime.cdx.json` = nodejs 22.24.0 + 11 bundled components. The binary digest is of the
+extracted binary and is not comparable with the tarball digest; the tarball link is proven in §13.
 
 ### 13. A3 — Node.js 22.24.0 upstream provenance (retrieved 2026-12-19)
 
