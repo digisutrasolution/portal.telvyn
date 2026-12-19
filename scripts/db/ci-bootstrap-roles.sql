@@ -17,7 +17,9 @@
 --   -v ci_ephemeral=1        (explicit ephemeral-CI execution context)
 --   -v db_name=<database>    (asserted against the live connection)
 -- An env/flag alone is not treated as isolation proof: role creation is
--- fail-closed on any pre-existing managed role with unexpected attributes.
+-- fail-closed on any pre-existing managed role with unexpected attributes,
+-- on an already-migrated database, and on a cluster that holds any database
+-- not named telvyn* (server-identity guard (d); no caller change needed).
 -- =============================================================================
 
 \set ON_ERROR_STOP on
@@ -58,6 +60,25 @@ BEGIN
   --     refused here, not only by the db-name/flag checks.
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = '_prisma_migrations') THEN
     RAISE EXCEPTION 'ABORT: _prisma_migrations present - not a fresh pre-migration database. Refusing CI bootstrap.';
+  END IF;
+  -- (d) Server identity (INC-DB-001; PR #74 follow-up). The roles below are
+  --     CLUSTER-wide, so a fresh database alone does not make the cluster safe:
+  --     a new database created on a shared cluster of another project would pass
+  --     (a)-(c). Every caller runs this on a Telvyn-only cluster: the ephemeral
+  --     GitHub Actions services (database telvyn / telvyn_rls_verify), the Launch
+  --     Control workstation clusters (telvyn_ws_*), the local verification
+  --     clusters (telvyn_safety_verify, telvyn_clean_verify and their
+  --     telvyn_* scratch databases). Refuse any cluster that holds a database
+  --     whose name does not start with "telvyn" (other than postgres /
+  --     template0 / template1). A name rule, not proof of isolation: it refuses
+  --     another project's cluster, and does not by itself make a Telvyn
+  --     long-lived cluster disposable (that is (c) plus the callers' own guards).
+  IF EXISTS (SELECT 1 FROM pg_database
+              WHERE datname NOT IN ('postgres', 'template0', 'template1')
+                AND left(datname, 6) <> 'telvyn') THEN
+    RAISE EXCEPTION 'ABORT: the cluster holds a non-Telvyn database (%); refusing CI bootstrap on a shared cluster.',
+      (SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database
+        WHERE datname NOT IN ('postgres', 'template0', 'template1') AND left(datname, 6) <> 'telvyn');
   END IF;
 END
 $$;

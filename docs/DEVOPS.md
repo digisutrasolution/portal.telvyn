@@ -255,6 +255,12 @@ bootstrapping, and the bootstrap script additionally fails closed on a missing
 (`_prisma_migrations` present), or a pre-existing role with unexpected
 attributes/memberships. (A SQL script cannot itself establish Docker/GitHub
 service identity — that is the workflow's responsibility.)
+*Update 2026-12-19 (PR #74 follow-up):* `ci-bootstrap-roles.sql` also refuses any cluster that
+holds a database not named `telvyn*` (other than `postgres` / `template0` / `template1`), because
+the roles it creates are cluster-wide. Every documented caller (CI, `ws-env.ps1`, local-verify,
+verify-clean and its `telvyn_*` scratch databases) already targets a Telvyn-only cluster, so no
+command changes. It is a name rule that refuses another project's cluster, not proof of isolation.
+`trust-roles-bootstrap.sql` is unchanged (it also runs on long-lived databases before a release).
 
 CI sequence (`build-test` job):
 1. `scripts/db/ci-bootstrap-roles.sql` (as `telvyn` admin, `-v ci_ephemeral=1 -v
