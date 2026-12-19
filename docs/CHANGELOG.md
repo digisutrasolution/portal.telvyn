@@ -5,6 +5,22 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Security
+- 2026-12-19 — **fix(telecom): F-S13-TEL-06 routing target validation (PR #77; no migration; nothing deployed).**
+  - *Proposal contract:* `docs/contracts/proposals/edge-control.v1.proposal.yaml` → `0.0.2-proposal`.
+    `AdmissionDecision.targets[]` no longer carries a free `uri` (nor `transport`); `targetRef` is
+    pattern-bounded to `carrier:<uuid>:<n>` / `trunk:<uuid>` and resolved by the edge only from the verified
+    htable (unknown ⇒ no INVITE, none ⇒ reject); optional E.164-only `egressNumber` for forward/failover.
+    Source guard test `apps/api/src/telecom/edge-control-proposal.guard.test.ts`.
+  - *SIP trunk input (`POST`/`PATCH /v1/telecom/sip-trunks`):* `host` and the `sipUri` host reject loopback,
+    unspecified, link-local (cloud metadata), multicast / reserved / broadcast, IPv4-embedded IPv6 and
+    `localhost`; `sipUri` rejects URI headers, a userinfo password, a malformed IPv6 reference or port (400).
+    Contract field descriptions updated in `telvyn.v1.yaml` and the generated web types; no shape change.
+    Existing rows are not rewritten (nothing executes them).
+  - *Design findings recorded:* F-S13-TEL-08 (admission must authorize each Telvyn-paid target's effective
+    E.164, incl. `PHONE_NUMBER` forward/failover — TS-09) and F-S13-TEL-09 (private-range trunk endpoints:
+    owner decision) in `docs/telecom/slices/README.md` §5.
+
 ### Fixed
 - 2026-12-15 — **docs: Step 13 documentation accuracy and ADR numbering map (docs only).** No code,
   migration, API, database or environment change. No ADR file was renamed and no decision changed status.

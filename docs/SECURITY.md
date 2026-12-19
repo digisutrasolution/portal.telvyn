@@ -360,6 +360,13 @@ and remains the source of truth — UI gating is convenience only).
   injection, whitespace, and non-`sip(s):` schemes. **12F makes no outbound
   connections**; future probing requires egress allowlisting + private-network/
   DNS-rebinding protection (documented boundary in TELECOM.md).
+- **Egress-target hygiene (F-S13-TEL-06, 2026-12-19):** a trunk endpoint is a future SIP-edge egress
+  target, so `host` and the `sipUri` host also reject loopback, unspecified, link-local (incl.
+  169.254.169.254), multicast / reserved / broadcast, IPv4-embedded IPv6 and `localhost` names;
+  `sipUri` rejects URI headers (`?Route=…` header injection), a userinfo password, a malformed
+  IPv6 reference and an out-of-range port. Private RFC 1918 / CGNAT / ULA are still accepted
+  pending an owner decision (F-S13-TEL-09). The edge-control proposal's admission targets are
+  htable references only (no free `uri`).
 
 ## DID security (Phase 12G, 2026-08-29)
 

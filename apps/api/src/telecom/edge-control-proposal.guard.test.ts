@@ -54,4 +54,13 @@ describe("edge-control proposal — admission targets are references only (F-S13
     expect(re.test("acl:203.0.113.10")).toBe(false);
     expect(re.test("ks:global")).toBe(false);
   });
+
+  it("bounds any egress number to E.164 (a number, never a URI)", () => {
+    const num = /egressNumber:\s*\{[^}]*pattern:\s*"([^"]+)"/.exec(block);
+    expect(num, "egressNumber has an E.164 pattern").not.toBeNull();
+    const re = new RegExp(num![1].replace(/\\\\/g, "\\"));
+    expect(re.test("+447000000000")).toBe(true);
+    expect(re.test("sip:+447000000000@premium.example")).toBe(false);
+    expect(re.test("+44700;user=phone")).toBe(false);
+  });
 });

@@ -38,9 +38,11 @@ per-tenant fact arrives as a verified htable entry (C1) or in the per-call admis
   management network (mTLS), transaction suspended, bounded timeout (OD-B05), resumed on response;
   any non-200 or timeout ⇒ SIP 503 + async abandon (TS-07).
 - **Instructions applied from ALLOW only:** ordered `targets[]` (`targetRef` = htable key — the script
-  resolves the endpoint only from htable, never from free text in the response; the v1 proposal also
-  returns `targets[].uri`, so v1.1 must either drop it or require the edge to reject a target whose
-  `uri` differs from the htable entry for `targetRef` — **F-S13-TEL-06**), `maxAttempts`,
+  resolves the endpoint only from htable, never from free text in the response; **F-S13-TEL-06**
+  remediated in edge-control v0.0.2-proposal: `targets[].uri` / `transport` dropped, `targetRef`
+  pattern-bounded to `carrier:<uuid>:<n>` / `trunk:<uuid>`; a `targetRef` absent from the verified
+  htable ⇒ that attempt sends no INVITE, none resolvable ⇒ reject; optional E.164-only
+  `egressNumber` is the R-URI user part for a forward/failover, authorized per TS-09), `maxAttempts`,
   failover classes, `maxDurationSeconds` (→ dialog timeout, EP3), `media` (anchor always true;
   SRTP flags) — consumed by TS-02.
 - **Management RPC surface** (ADR-0011 typed ops): today the connector uses `core.version`,
@@ -66,6 +68,9 @@ per-tenant fact arrives as a verified htable entry (C1) or in the per-call admis
   answered locally, inbound `X-Telvyn-*` stripped, topology hidden in every outbound header).
 - Fail-closed tests: empty htable, wrong fingerprint, admission timeout, admission 5xx, TLS failure to
   gateway → expected SIP codes and zero egress INVITEs.
+- TEL-06 tests: an ALLOW whose `targetRef` is not in the verified htable, or whose target carries any
+  extra field, produces zero egress INVITEs; egress to loopback / link-local / RFC 1918 management
+  ranges is dropped by the edge egress firewall even when DNS resolves a trunk host there (F-S13-TEL-09).
 - Flood/CPS: `pike` / `pipelimit` thresholds under SIPp load; kill-switch mirror entry blocks before
   admission.
 - Golden check that no number/prefix/tenant literal exists in the script (static grep gate).
