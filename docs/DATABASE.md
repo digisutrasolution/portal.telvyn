@@ -146,9 +146,13 @@ Two enforced layers, tenant id always server-derived:
    every op on a tenant-owned model (`Membership`/`Role`/`AuditLog`) through
    `applyTenantScope`, injecting the context tenantId and **throwing on an
    unscoped access** (deny-by-default). Services use `prisma.scoped.*`.
-2. **Database layer (defense-in-depth)**: `prisma/rls/enable-rls.sql`
-   enables RLS `FORCE` with a `current_setting('app.tenant_id')` policy; the API
-   runs as a NOBYPASSRLS role in prod (enabled at deploy — Phase 20).
+2. **Database layer (defense-in-depth)**: historically planned as
+   `prisma/rls/enable-rls.sql` (RLS `FORCE` with a `current_setting('app.tenant_id')`
+   policy, enabled at deploy in Phase 20). **Current state (2026-12-15):** that staged
+   file must **not** be applied (see `docs/SECURITY.md`, the `enable-rls.sql` note);
+   database RLS is governed by ADR-0030 (**Proposed**) and is not active on `main`,
+   in CI or in any deployed environment. Tenant isolation today is the application
+   layer above.
 
 ### Findings movement
 - **DB-002 CRITICAL → CLOSED** (mechanism decided + implemented + tested).

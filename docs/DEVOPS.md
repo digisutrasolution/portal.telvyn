@@ -214,10 +214,12 @@ workstream, never shared, provisioned and checked only through `scripts/launch/w
 | Volume / network | `telvyn_ws_a_pgdata` / `telvyn-ws-a_net` | `telvyn_ws_e_pgdata` / `telvyn-ws-e_net` |
 | Secrets | gitignored `.env.ws-a` (`init-secrets`; 7 random values, never printed) | gitignored `.env.ws-e` |
 | Markers | `telvyn-launch/ws-a` (database level + Redis key) | `telvyn-launch/ws-e` |
+| Client auth (WS-ENV-HBA-001) | `scripts/launch/ws-pg-hba.conf`: socket `trust` for `telvyn` only; `scram-sha-256` for every other socket and all TCP | same |
 
 ```powershell
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action init-secrets
-powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action up
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action up          # also runs harden-auth
+powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action auth-check  # negative + positive login probes
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action bootstrap
 powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action checks
 & .\scripts\test\e2e-local.ps1 -Profile ws-e -Files test/auth.e2e.test.ts

@@ -35,6 +35,17 @@ describe("RegionsView", () => {
     expect(screen.getByText("ACTIVE")).toBeInTheDocument();
   });
 
+  // STEP13-WEB-NAV-A11Y-AUDIT F-04: wide tables sit in the shared keyboard-scrollable
+  // ScrollRegion (WCAG 2.1.1, axe scrollable-region-focusable) — a regions row has no
+  // focusable cell, so without it a keyboard user could not scroll the table at 375 px.
+  it("puts the table in a named, focusable scroll region", async () => {
+    vi.mocked(listRegions).mockResolvedValue([region()]);
+    render(<RegionsView />);
+    const scroller = await screen.findByRole("region", { name: "Regions table" });
+    expect(scroller).toHaveAttribute("tabindex", "0");
+    expect(scroller.querySelector("table")).not.toBeNull();
+  });
+
   it("shows an empty state", async () => {
     vi.mocked(listRegions).mockResolvedValue([]);
     render(<RegionsView />);

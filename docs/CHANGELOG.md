@@ -21,7 +21,64 @@ Format: Keep a Changelog; SemVer once releases begin.
     live audit guard).
   - ADR-0029 stays Proposed; D11 is open. Details: `docs/DATABASE.md`.
 
+### Fixed
+- 2026-12-15 — **docs: Step 13 documentation accuracy and ADR numbering map (docs only).** No code,
+  migration, API, database or environment change. No ADR file was renamed and no decision changed status.
+  - *ADR numbering:* new `docs/ADR/NUMBERING.md`. The planned WS-A billing-gate / `UsageReservation` ADR,
+    cited as "ADR-0034" in the WS-B/C drafts, is reserved as **ADR-0035** (0034 stays the Accepted Next.js
+    16 ADR). Also reserved: **0036** (optional separate rating / tariff-policy ADR) and **0037** (RLS
+    transaction model and trusted tenant context, a draft outside the repository). All three are planned
+    or draft only. References re-pointed in ADR-0032 (4) and `docs/telecom/CDR_SCHEMA_PROPOSAL.md`;
+    ADR-0033 and `WS-BC-OWNER-DECISIONS.md` are left to rating PR #69; historical CHANGELOG text is kept.
+  - *ADR index:* `docs/ADR/README.md` gains the missing rows for ADR-0029 (Proposed) and ADR-0031
+    (Proposed), a pointer to the numbering map, the ADR-0002 version-clause supersession by 0034, and the
+    ADR-0004 title as written in the file.
+  - *PROJECT_STATE:* new "Step 13 (in progress)" status (baseline `81a0ec6`, 54 migrations; open PRs
+    #65, #67, #68, #69; GOV-AUTH-001 and WS-ENV-HBA-001; F-S13-RR-01 / F-S13-RR-02; scratch-DB cleanup;
+    Commercial Beta NOT READY). Stale RLS text corrected: the WS-E section's "RLS prototype (ADR-0030
+    §9.1)" gains a status note (no §9.1 exists; the prototype is unmerged; ADR-0030 stays Proposed; RLS is
+    not active on `main`, in CI or in any deployed environment).
+
 ### Changed
+- 2026-12-15 — **docs(finance): ADR-0029 Step 13 policy directions, accountant review package and ADR-0028
+  evidence amendment (all Proposed; docs only).** No code, migration, API or database change.
+  - *ADR-0029:* new §"Owner policy directions — Step 13 amendment (Proposed)". It maps the owner's proposed
+    directions for D9, D12, D3, D6, D8 and D10 to the ADR's own decision text, quoting the text where the ADR
+    has no option ids. It lists only the material remaining differences and the exact acceptance questions
+    (Q9.x, Q12.x, Q3.x, Q6.x, Q8.x, Q10.x). No eligibility window value is chosen. None of these decisions is
+    accepted. **D11 stays open and mandatory, and the ADR stays Proposed.**
+  - *New `docs/finance/ACCOUNTANT-REVIEW-PACKAGE.md`:* for the external accountant (D11). It covers:
+    - the chart of accounts as it exists in the schema, plus `refund_payable:<CUR>` marked PROPOSED;
+    - the posting matrix P1–P5;
+    - funding, full reversal, refund approval and settlement journals;
+    - a balanced synthetic sequence with a trial balance, in integer minor units and micros, currency-tagged,
+      every example verified to Σ = 0;
+    - reconciliation, closure, fee and currency treatment, with undecided values marked UNDECIDED;
+    - exceptional and failed cases;
+    - accountant questions A1–A11;
+    - a blank sign-off block.
+  - *ADR-0028:* new §"Amendment — refund, reversal and settlement evidence (Proposed)". Items E1–E8 cover:
+    payer-account evidence; historical fundings without payer evidence; DEBIT rows as settlement evidence;
+    the cross-owner settlement-evidence reader (a change to the A12 boundary that needs owner acceptance);
+    reconciliation vs ledger settlement; duplicate-payout prevention; evidence immutability; and restricted
+    data access. Non-posting prerequisites N1–N11 are each marked "implementable now" or "blocked on
+    Dx/D11". The proposed permission names `billing.refund.settle` and `billing.refund.destination` are
+    marked PROPOSED.
+  - *BILLING.md:* cross-reference section "Funding reversal and refund — PROPOSED".
+  - *2026-12-19 update (same PR) — owner answers recorded, docs only.* ADR-0029 §"Owner decisions recorded"
+    gains §"Recorded 2026-12-19 (Step 13)": D3 (no fixed time limit; ACTIVE/SUSPENDED/CLOSING; bank-recall
+    evidence for `BANK_RECALL`), D6 **Form 2** (closure-only refunds during initial Commercial Beta; ADR-0026
+    F6 unchanged), D8 (no platform refund fee in Beta; full payment, no unauthorized deduction), D9 (reopen the
+    CONFIRMED match first; append-only linkage), D10 (stages and dedicated statement categories accepted;
+    recipient = verified, authorized billing contact, which has **no data concept** in the schema yet), D12
+    (closed set `POSTED_IN_ERROR`, `BANK_RECALL`, `DUPLICATE_RECEIPT`, `CLOSURE_REFUND`; `CUSTOMER_REQUEST`
+    excluded). Each owner sentence is mapped to its Q-numbered sub-question; unanswered sub-questions are
+    listed as **OPEN** (Q3.5, Q6.2, Q6.3, Q6.4, Q6.6, Q8.1 second part, Q8.3, Q9.2 owning domain, Q9.3,
+    Q10.3 data concept, Q10.4 go-live condition, Q12.2 mapping for three codes). ADR-0028 **E4 accepted** by
+    the owner (restricted read function only); the rest of the ADR-0028 amendment stays Proposed. The
+    accountant package gains §12A listing these policies for review; the §14 sign-off block stays blank.
+    **D11 not obtained; ADR-0029 stays Proposed.** ADR-0027 D6 (Accepted) is not edited: the dedicated
+    categories need a separate additive amendment.
 - 2026-12-14 — **Revert PR #60 (Debian 13 slim image base) on owner decision (Step 12 closure; not deployed).**
   - PR #60 merged as `d8f2a21`, although the owner had asked to hold it. This revert restores the Debian 12
     `node:22.23.5-bookworm-slim` pin in `apps/api/Dockerfile` and `apps/web/Dockerfile`, plus `docs/deploy/IMAGES.md`

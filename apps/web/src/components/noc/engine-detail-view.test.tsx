@@ -10,21 +10,25 @@ import { getEngine, getEngineStatus, listEngineHealthEvents, listEngineConfigVer
 import { SessionProvider, type SessionLoader } from "@/lib/session/session-context";
 import { EngineDetailView } from "./engine-detail-view";
 
-// No telecom.* permissions → the mutating EngineActions renders nothing, keeping
-// these tests focused on the read-only detail. Action behavior lives in
-// engine-actions.test.tsx.
-const noPermsLoader: SessionLoader = async () => ({
-  userId: "u",
-  tenantId: "t",
-  tenantName: "Test tenant",
-  tenantType: "PLATFORM",
-  roles: [],
-  permissions: [],
-});
+// telecom.read + telecom.health.read (no telecom.manage): the status cards and
+// history sections load; EngineActions shows only "Check health", which is never
+// clicked here. Action behavior lives in engine-actions.test.tsx.
+function loaderWith(permissions: string[]): SessionLoader {
+  return async () => ({
+    userId: "u",
+    tenantId: "t",
+    tenantName: "Test tenant",
+    tenantType: "PLATFORM",
+    roles: [],
+    permissions,
+  });
+}
+const healthLoader = loaderWith(["telecom.read", "telecom.health.read"]);
+const readOnlyLoader = loaderWith(["telecom.read"]);
 
-function renderDetail() {
+function renderDetail(loader: SessionLoader = healthLoader) {
   return render(
-    <SessionProvider loader={noPermsLoader}>
+    <SessionProvider loader={loader}>
       <EngineDetailView engineId="eng-1" />
     </SessionProvider>,
   );
@@ -83,9 +87,9 @@ describe("EngineDetailView", () => {
     renderDetail();
 
     expect(await screen.findByRole("heading", { name: "kamailio-vps" })).toBeInTheDocument();
-    // health + connection states render
+    // health + connection states render (the status section loads independently)
+    expect(await screen.findByText("UNCONFIGURED")).toBeInTheDocument();
     expect(screen.getAllByText("UNKNOWN").length).toBeGreaterThan(0);
-    expect(screen.getByText("UNCONFIGURED")).toBeInTheDocument();
     // desired summary counts (trunks=2, dids=5)
     expect(screen.getByText("Trunks")).toBeInTheDocument();
     expect(screen.getByText("abc1234")).toBeInTheDocument();
@@ -96,5 +100,30 @@ describe("EngineDetailView", () => {
     vi.mocked(getEngineStatus).mockRejectedValue(new ApiError({ title: "Engine not found", status: 404 }));
     renderDetail();
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Engine not found"));
+  });
+
+  it("surfaces an engine read error with a retry", async () => {
+    vi.mocked(getEngine).mockRejectedValue(new ApiError({ title: "Engine not found", status: 404 }));
+    vi.mocked(getEngineStatus).mockResolvedValue(status());
+    renderDetail();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Engine not found"));
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  // STEP13-WEB-NAV-A11Y-AUDIT F-01: the route gate is telecom.read, but the API
+  // requires telecom.health.read for status / health-events / config-versions.
+  it("without telecom.health.read shows identity and an honest note, and never calls the health reads", async () => {
+    vi.mocked(getEngine).mockResolvedValue(engine());
+    vi.mocked(getEngineStatus).mockResolvedValue(status());
+    renderDetail(readOnlyLoader);
+
+    expect(await screen.findByRole("heading", { name: "kamailio-vps" })).toBeInTheDocument();
+    expect(screen.getByText(/need the/)).toHaveTextContent("telecom.health.read");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("UNCONFIGURED")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check health" })).not.toBeInTheDocument();
+    expect(getEngineStatus).not.toHaveBeenCalled();
+    expect(listEngineHealthEvents).not.toHaveBeenCalled();
+    expect(listEngineConfigVersions).not.toHaveBeenCalled();
   });
 });

@@ -24,6 +24,48 @@
 
 ## Current phase
 
+> **Step 13 (in progress, 2026-12-15) — Launch Control; nothing deployed; Commercial Beta NOT READY.**
+> Not authorized: production deployment, live carrier traffic, real charging or transfers, production RLS.
+> - **Baseline:** `main` `81a0ec6` (PR #64 merged 2026-12-15; ADR-0034 Next.js 16 Accepted), **54
+>   migrations**, Debian 12 `bookworm-slim` images (PR #60 reverted by PR #66, `de58067`). Post-merge CI
+>   run 49521268885: success.
+> - **Open pull requests (none merged; the owner merges):**
+>   - **#67** docs(finance): ADR-0029 Step 13 policy directions, accountant review package, ADR-0028
+>     evidence amendment — **Proposed**. D11 (accountant sign-off) not obtained; ADR-0029 stays Proposed.
+>   - **#69** docs(rating): sell-tariff foundation and reservation renewal design — **Proposed**.
+>     ADR-0032 / ADR-0033 stay Proposed; no OD-B / OD-C decision is accepted by it.
+>   - **#68** (draft) distroless runtime images — implementation that needs **owner acceptance** of the
+>     base image. EXC-OS-001..006 undecided; no vulnerability exception is approved.
+>   - **#65** (draft) base-image evaluation — **do not merge**.
+> - **GOV-AUTH-001 (finding, 2026-12-15):** the 2026-12-14 RECON-LOCK-001 part 2 evaluation logged in as
+>   a LOGIN role through container-loopback `trust` after its credential path was denied. That workaround
+>   is **barred** for Step 13: if a credential is unavailable or denied, the operation stops and is
+>   reported. Evidence reclassified: privilege / authorization evidence **INVALIDATED**; lock-ordering
+>   evidence **RETAINED**; timings **INCOMPLETE** (re-run on a quiet host with real restricted LOGIN
+>   sessions). No protected environment was accessed and no secret was exposed. Latent
+>   **WS-ENV-HBA-001** (medium, dev/test only): workstream PostgreSQL containers trust loopback for every
+>   role; a `scram-sha-256` fix is proposed and needs an infra authorization. Source:
+>   `portal.telvyn-launch\checkpoints\STEP13-AUTH-GOVERNANCE-FINDING-2026-12-15.md`.
+> - **Open fraud-plane findings (from the PR #69 design work; not fixed):** **F-S13-RR-01 (Medium)** — the
+>   spend gauge key carries no date, so a hold released after a day or month rollover under-counts the
+>   new period; **F-S13-RR-02 (Low)** — a stale kill-switch comment. A fix slice needs owner authorization.
+> - **Scratch databases dropped 2026-12-15 (owner-authorized):** `telvyn_ws_e_reval54` (ws-e, 5438) and
+>   `telvyn_reconlock_eval` (ws-a, 5437), each after a sha256-recorded dump. Evidence:
+>   `portal.telvyn-launch\evidence\s13-scratch-cleanup\`. The ws-a cluster again holds only `telvyn_ws_a`
+>   (53 migrations); ws-e holds `telvyn_ws_e` (49 migrations, RLS-experimental). Neither is at 54.
+> - **RLS:** ADR-0030 is **Proposed, not accepted**; the ADR-0005 deferral stays in force. RLS is **not
+>   active** on `main`, in CI or in any deployed environment. The only RLS policies that exist are the
+>   unmerged prototype's (`feat/ws-e-rls-prototype` `88967e2`) inside the experimental test DB
+>   `telvyn_ws_e`, which is not a regression baseline. The 54-migration revalidation (gates 7.1–7.3 in
+>   the now-dropped scratch DB) left gates 7.4 / 7.5 **NOT RUN**. The corrected A1 amendment and the
+>   transaction / tenant-context draft (reserved **ADR-0037**) are owner decisions, not accepted.
+> - **ADR numbering:** the planned billing-gate ADR is reserved as **ADR-0035** (it was cited as
+>   "ADR-0034"); 0036 (optional rating policy) and 0037 (RLS draft) are also reserved — see
+>   `docs/ADR/NUMBERING.md`. No ADR file was renamed.
+> - **Still open (not accepted):** ADR-0029 D3, D6, D8–D12 (D11 gates acceptance); rating OD-C01 / C05 /
+>   C06 / C17 and the remaining OD-B / OD-C rows; ADR-0030 A1; ADR-0031 hosting; ADR-0032 / ADR-0033;
+>   the base image; RECON-LOCK-001 part 2.
+>
 > **Launch C0 (2026-12-04) — parallel-workstream foundation; not a product phase.** Branch
 > `chore/launch-c0-test-environments` (worktree `D:\Claude Dev\portal.telvyn-launch-control`) from `main`
 > `f32a378` (PR #50). No migration (47), no application code, nothing deployed; Commercial Beta NOT READY.
@@ -47,8 +89,9 @@
 >     concurrent-call cap. F-BC-05..08 need a separately authorized fraud-plane fix before any live
 >     traffic or billing↔fraud integration. **Fixed 2026-12-14 by PR #59 (`17487db`)** — see
 >     "Wave 2 — fraud remediation F-BC-05..F-BC-08".
-> - Phase 14 build is gated on OD-C01, DB-005 and the planned WS-A usage-reservation ADR (cited as
->   "ADR-0034" in the WS-B/C docs; that number is now the Next.js 16 ADR, so it needs a new number).
+> - Phase 14 build is gated on OD-C01, DB-005 and the planned WS-A usage-reservation ADR, reserved as
+>   **ADR-0035** (it was cited as "ADR-0034" in the WS-B/C docs; 0034 is the Accepted Next.js 16 ADR).
+>   See `docs/ADR/NUMBERING.md`.
 
 **Phase 13-1B+C MERGED (`main`, PR #21) — atomic financial ledger foundation
 IMPLEMENTED + VERIFIED; NOT deployed to production.** Implements
@@ -1477,6 +1520,11 @@ deployed; no migration (still 47).
 - Tests: API unit 1,072 passed / 0 failed (after merging C0 6e6a12e); web unit 284 passed; typecheck + lint clean.
   E2E on profile `ws-e` (EXECUTED 2026-12-04): focused 89/89; full regression 646 passed / 3 skipped (649).
 - NEXT (owner/controller-gated): controller integration (WS-E first); RLS prototype (ADR-0030 §9.1).
+- *Status update 2026-12-15 (Step 13 docs accuracy):* this branch merged as PR #53 (`3261644`,
+  2026-12-08). ADR-0030 has no §9.1; the rollout steps are §9 "Rollout". The RLS prototype was built on
+  the separate, unmerged branch `feat/ws-e-rls-prototype` (`88967e2`), and its policies exist only in the
+  experimental test DB `telvyn_ws_e`. ADR-0030 stays **Proposed**; RLS is not active on `main`, in CI or
+  in any deployed environment. Current RLS state: "Step 13" under "Current phase".
 - OPEN: SEC-RLS-001, SEC-DEP-001 (zod 4 / vitest 4 / minimatch 11 majors), F-06 (13 E2E files share the
   ECONNRESET pattern), F-09 (carrier health-check under a read permission), per-environment
   `TRUSTED_PROXY_CIDRS` (WS-F).
