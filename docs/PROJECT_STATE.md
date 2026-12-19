@@ -26,17 +26,33 @@
 
 > **Step 13 (in progress, 2026-12-15) — Launch Control; nothing deployed; Commercial Beta NOT READY.**
 > Not authorized: production deployment, live carrier traffic, real charging or transfers, production RLS.
-> - **Baseline:** `main` `81a0ec6` (PR #64 merged 2026-12-15; ADR-0034 Next.js 16 Accepted), **54
->   migrations**, Debian 12 `bookworm-slim` images (PR #60 reverted by PR #66, `de58067`). Post-merge CI
->   run 49521268885: success.
-> - **Open pull requests (none merged; the owner merges):**
->   - **#67** docs(finance): ADR-0029 Step 13 policy directions, accountant review package, ADR-0028
->     evidence amendment — **Proposed**. D11 (accountant sign-off) not obtained; ADR-0029 stays Proposed.
->   - **#69** docs(rating): sell-tariff foundation and reservation renewal design — **Proposed**.
->     ADR-0032 / ADR-0033 stay Proposed; no OD-B / OD-C decision is accepted by it.
->   - **#68** (draft) distroless runtime images — implementation that needs **owner acceptance** of the
->     base image. EXC-OS-001..006 undecided; no vulnerability exception is approved.
->   - **#65** (draft) base-image evaluation — **do not merge**.
+> - **Current `main` (2026-12-20 docs sync):** `c71e2c6` (PR #78 merged 2026-12-19T21:06Z), **55
+>   migrations** (migration 55 `20261216000000_funding_correction_nonposting_prereqs`, inert). Runtime
+>   images stay Debian 12 `bookworm-slim`; distroless is **not** accepted (#68 unmerged).
+> - **Merged in Step 13 (owner merges; automatic post-merge CI = `CI` on push, all success):**
+>   - #70 `3d74230` docs accuracy + ADR numbering map — CI 49563290888.
+>   - #71 `8656ee9` telecom slice plan TS-01..TS-12 (Proposed, design only) — CI 49581442297.
+>   - #73 `4b8cd58` web nav / permission audit fixes F-01..F-04 — CI 49608927203.
+>   - #75 `1f421b8` F-S13-RR-01 window-stamped spend gauges (deploy needs a full admission drain,
+>     `docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` §5A / §7A) — CI 49616884573.
+>   - #76 `789c4a0` WS-ENV-HBA-001 SCRAM for ws-a / ws-e PostgreSQL logins (launch tooling) — CI 49619206002.
+>   - #74 `b5996b0` RLS verification lane (verification only) — CI 50535199672.
+>   - #67 `85394d6` ADR-0029 directions + accountant package + ADR-0028 amendment (Proposed; E4 accepted) —
+>     CI 50535957492.
+>   - #69 `1eaf656` rating / renewal design (Proposed; Q9 equality NOT accepted; values pending) — CI 50536690232.
+>   - #77 `58b9b93` TEL-06 routing target validation — CI 50537286840.
+>   - #72 `720cc11` non-posting funding-correction prerequisites, migration 55 (inert) — CI 50539050196.
+>   - #78 `c71e2c6` RLS lane test-env auth + `ci-bootstrap-roles.sql` guard — CI 50539757920.
+> - **Manual RLS verification (`workflow_dispatch`; the workflow has no push trigger; not a required
+>   check):** run 50535232794 on `b5996b0` (54 checksums; guard-negative reported 154 / 0 / 1 observation)
+>   and run 50539799909 on `c71e2c6` (55 checksums; `RLS_LANE_AUTH_OK trust_rules=0`; guard-negative reported
+>   163 / 0 / 1 observation) — both success. These verify an ephemeral CI database only.
+> - **Still open:** **#68** (draft) distroless runtime images — needs owner acceptance of the base image, a
+>   named image owner, staging, encrypted managed-database connectivity, staging E2E, a rollback rehearsal
+>   and the final image / SBOM; EXC-OS-001..006 undecided; no vulnerability exception approved. **#65**
+>   (draft) base-image evaluation — evaluation only, **never merges**.
+> - *Historical baseline (2026-12-15):* `main` `81a0ec6` (PR #64; ADR-0034 Accepted), 54 migrations;
+>   post-merge CI run 49521268885: success. At that time #67 and #69 were open (both since merged, above).
 > - **GOV-AUTH-001 (finding, 2026-12-15):** the 2026-12-14 RECON-LOCK-001 part 2 evaluation logged in as
 >   a LOGIN role through container-loopback `trust` after its credential path was denied. That workaround
 >   is **barred** for Step 13: if a credential is unavailable or denied, the operation stops and is
@@ -46,9 +62,12 @@
 >   **WS-ENV-HBA-001** (medium, dev/test only): workstream PostgreSQL containers trust loopback for every
 >   role; a `scram-sha-256` fix is proposed and needs an infra authorization. Source:
 >   `portal.telvyn-launch\checkpoints\STEP13-AUTH-GOVERNANCE-FINDING-2026-12-15.md`.
-> - **Open fraud-plane findings (from the PR #69 design work; not fixed):** **F-S13-RR-01 (Medium)** — the
->   spend gauge key carries no date, so a hold released after a day or month rollover under-counts the
->   new period; **F-S13-RR-02 (Low)** — a stale kill-switch comment. A fix slice needs owner authorization.
+>   *Update:* WS-ENV-HBA-001 remediated for ws-a / ws-e by PR #76 (`789c4a0`); `verify-clean` /
+>   `local-verify` are not covered (follow-up).
+> - **Fraud-plane findings (from the PR #69 design work):** **F-S13-RR-01 (Medium)** — the
+>   spend gauge key carried no date, so a hold released after a day or month rollover under-counted the
+>   new period — **fixed by PR #75 (`1f421b8`)**; FRAUD-GAUGE-RECONCILE-001 and R6 sweeper liveness remain
+>   open. **F-S13-RR-02 (Low)** — a stale kill-switch comment — open.
 > - **Scratch databases dropped 2026-12-15 (owner-authorized):** `telvyn_ws_e_reval54` (ws-e, 5438) and
 >   `telvyn_reconlock_eval` (ws-a, 5437), each after a sha256-recorded dump. Evidence:
 >   `portal.telvyn-launch\evidence\s13-scratch-cleanup\`. The ws-a cluster again holds only `telvyn_ws_a`
@@ -59,12 +78,21 @@
 >   `telvyn_ws_e`, which is not a regression baseline. The 54-migration revalidation (gates 7.1–7.3 in
 >   the now-dropped scratch DB) left gates 7.4 / 7.5 **NOT RUN**. The corrected A1 amendment and the
 >   transaction / tenant-context draft (reserved **ADR-0037**) are owner decisions, not accepted.
+>   *Update 2026-12-19:* PRs #74 / #78 added a **verification-only** CI lane that applies an A1-shaped
+>   policy set to an ephemeral CI database; it does not activate RLS on `main`'s runtime, in the CI
+>   application lanes or in any deployed environment. Gates 7.4 / 7.5 (HTTP) remain BLOCKED, 7.6 NOT RUN;
+>   `trust-roles-bootstrap.sql` server-identity guard is a proposal only (ADR-0030 §11.9).
+> - **Migration 55 environments:** ws-a is at 53 migrations and never applied migration 55; ws-e is at 49.
 > - **ADR numbering:** the planned billing-gate ADR is reserved as **ADR-0035** (it was cited as
 >   "ADR-0034"); 0036 (optional rating policy) and 0037 (RLS draft) are also reserved — see
 >   `docs/ADR/NUMBERING.md`. No ADR file was renamed.
 > - **Still open (not accepted):** ADR-0029 D3, D6, D8–D12 (D11 gates acceptance); rating OD-C01 / C05 /
 >   C06 / C17 and the remaining OD-B / OD-C rows; ADR-0030 A1; ADR-0031 hosting; ADR-0032 / ADR-0033;
 >   the base image; RECON-LOCK-001 part 2.
+>   *Update 2026-12-20:* owner answers of 2026-12-19 are recorded (ADR-0029 D3 / D6 Form 2 / D8 / D9 /
+>   D10 / D12 with OPEN sub-questions; ADR-0028 E4 accepted; rating Q1–Q14 statuses), but ADR-0029,
+>   ADR-0030 and ADR-0033 stay **Proposed** and **D11 accountant sign-off is not obtained**. No reversal or
+>   refund capability exists. Commercial Beta **NOT READY**.
 >
 > **Launch C0 (2026-12-04) — parallel-workstream foundation; not a product phase.** Branch
 > `chore/launch-c0-test-environments` (worktree `D:\Claude Dev\portal.telvyn-launch-control`) from `main`
@@ -1608,7 +1636,7 @@ migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
 - **Evidence and gates:** see `portal.telvyn-launch/checkpoints/WS-D-NEXT16-UPGRADE-2026-12-14.md`. Merge needs
   the 4 required checks and owner acceptance of ADR-0034.
 
-## Step 13 P1 — funding reversal / refund non-posting prerequisites (WS-A, 2026-12-15; PR #72 draft; not deployed)
+## Step 13 P1 — funding reversal / refund non-posting prerequisites (WS-A, 2026-12-15; PR #72 merged 2026-12-19 as `720cc11`; not deployed)
 
 - **Scope (owner authorization):** only non-posting prerequisites that assume no open accounting policy.
   Branch `feat/s13-fin-nonposting-prereqs` (worktree `portal.telvyn-s13-fin-impl`, synced with `main` after
@@ -1633,16 +1661,18 @@ migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
   - Every posting slice (D11 and ADR-0029 Accepted).
   - The purpose names await owner confirmation of the ADR-0029 V1 naming.
 - **State:** no reversal or refund capability exists. When PR #72 merges, `main` has 55 migrations.
+  *Update 2026-12-20:* merged as `720cc11` (post-merge CI 50539050196: success); `main` has 55 migrations.
 - **Pending:** the SECURITY.md purpose-list update. `docs/SECURITY.md` is leased to ws-e; the text is in the
-  PR #72 body.
+  PR #72 body. *Update 2026-12-20:* added by the Step 13 docs-sync PR (SECURITY.md, prepaid manual funding
+  section, RR-TXSIG-001).
 
-## TEL-06 — routing target validation (Step 13, 2026-12-19; draft PR #77; not deployed)
+## TEL-06 — routing target validation (Step 13, 2026-12-19; PR #77 merged 2026-12-19 as `58b9b93`; not deployed)
 
 - Owner authorization: investigation + minimal remediation consistent with accepted routing policy
   (`STEP13-OWNER-DECISIONS-2026-12-19.md` § TEL-06).
 - **Remediated (PROPOSED contract + EXISTING input validation):** edge-control proposal targets are htable
   references only (`uri` dropped, `targetRef` bounded, E.164 `egressNumber`); SIP trunk `host`/`sipUri`
-  reject never-routable hosts, URI headers and userinfo passwords. No migration (still 54); no API shape change.
+  reject never-routable hosts, URI headers and userinfo passwords. No migration (still 54 at the time; migration 55 later came from PR #72); no API shape change.
 - **Open:** F-S13-TEL-08 (per-target fraud evaluation of the effective routed destination; TS-09 design
   requirement, implemented with the edge-gateway slice), F-S13-TEL-09 (private-range trunk endpoints —
   owner decision; also re-validate stored trunk hosts where engine/htable config is compiled). No SIP

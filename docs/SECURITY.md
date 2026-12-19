@@ -372,6 +372,11 @@ throwaway PostgreSQL 18.7 clusters on the GitHub runner only:
   password for every LOGIN role (EXECUTED). Local login on that shape is not attempted
   (GOV-AUTH-001); no-/wrong-password login probes against the lane service itself are NOT RUN
   (its `pg_hba` is asserted).
+- *Merged state (PRs #74 `b5996b0` and #78 `c71e2c6`, 2026-12-19):* the workflow has no push trigger, so
+  `main` is verified by **manual** `workflow_dispatch` runs, separate from automatic post-merge CI:
+  run 50535232794 on `b5996b0` (54 migrations / 54 checksums) and run 50539799909 on `c71e2c6` (55 / 55,
+  `RLS_LANE_AUTH_OK trust_rules=0`), both success. This verifies the ephemeral CI database only; RLS is
+  not active on `main`'s runtime, in the CI application lanes or in any deployed environment.
 
 The lane proves the
 DB-level gates (missing and invalid context, cross-tenant reads/writes, rollback, connection reuse,
@@ -1368,6 +1373,19 @@ privileged or malicious operator.
   Enforced in the database (SG005: the grant insert needs a same-binding confirmation confirmed in the same
   transaction; unique per grant). `telvyn_app` / `telvyn_finance` have no privilege on confirmations or the
   outbox (42501 probes). Changing a user's email revokes every financial assignment (`EMAIL_CHANGED`).
+- **Confirmation-required step-up purposes (ADR-0026 F9; Step 13, migration 55
+  `20261216000000_funding_correction_nonposting_prereqs`, PR #72 `720cc11`; inert).**
+  `billing.step_up_requires_confirmation` is the single database source. It now lists six purposes:
+  `prepaid.funding.request` and `prepaid.funding.approve` (public; the existing funding flow), plus four **PROVISIONAL, not
+  public** purposes reserved for the future reversal and refund operations: `prepaid.funding.reverse.request`,
+  `prepaid.funding.reverse.approve`, `prepaid.refund.request` and `prepaid.refund.approve` (names pending owner
+  confirmation of the ADR-0029 V1 naming). A `StepUpGrant` for any of them needs an out-of-band confirmation
+  of the same user, session, tenant, purpose and digest, confirmed in the same transaction (SG005). The four
+  are not in `STEP_UP_PURPOSES` (`apps/api/src/common/step-up.ts`), so the authentication service refuses to
+  start a confirmation or issue a grant for them (`invalid_purpose`). Their core digest schemas
+  (`apps/api/src/billing/funding-correction.contract.ts`, imported only by its unit test) exclude the
+  D12 reason / evidence fields. No `FinancialOperation` or `Permission` row exists for them, and **no
+  reversal or refund capability exists**. Any use is blocked on ADR-0029 acceptance (D11) and TXSIG-DELIVERY-001.
 - **Maker-checker** for every amount: two people, two TOTPs, two confirmations; no self-approval (FN020);
   requester re-checked at approval (FN021); concurrent approvals post exactly once (E2E [17]).
 - **Remaining (owner-visible):** TXSIG-DELIVERY-001 (no authn-domain sender — fail-closed); a user who
