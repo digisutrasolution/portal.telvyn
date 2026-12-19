@@ -1635,3 +1635,15 @@ migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
 - **State:** no reversal or refund capability exists. When PR #72 merges, `main` has 55 migrations.
 - **Pending:** the SECURITY.md purpose-list update. `docs/SECURITY.md` is leased to ws-e; the text is in the
   PR #72 body.
+
+## TEL-06 — routing target validation (Step 13, 2026-12-19; draft PR #77; not deployed)
+
+- Owner authorization: investigation + minimal remediation consistent with accepted routing policy
+  (`STEP13-OWNER-DECISIONS-2026-12-19.md` § TEL-06).
+- **Remediated (PROPOSED contract + EXISTING input validation):** edge-control proposal targets are htable
+  references only (`uri` dropped, `targetRef` bounded, E.164 `egressNumber`); SIP trunk `host`/`sipUri`
+  reject never-routable hosts, URI headers and userinfo passwords. No migration (still 54); no API shape change.
+- **Open:** F-S13-TEL-08 (per-target fraud evaluation of the effective routed destination; TS-09 design
+  requirement, implemented with the edge-gateway slice), F-S13-TEL-09 (private-range trunk endpoints —
+  owner decision; also re-validate stored trunk hosts where engine/htable config is compiled). No SIP
+  edge exists; nothing is dialled; Commercial Beta NOT READY.

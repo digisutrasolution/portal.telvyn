@@ -3960,9 +3960,9 @@ export interface components {
             carrierId: string;
             /** @enum {string} */
             direction?: "INBOUND" | "OUTBOUND" | "BIDIRECTIONAL";
-            /** @description A sip: or sips: URI (no control characters / whitespace). */
+            /** @description A sip: or sips: URI (no control characters / whitespace, no URI headers, no maddr, no percent-encoded parameter names or control characters, one '@' at most, no ';' / '?' / password in the user part; host must be an external endpoint — a dotted FQDN or IP literal, not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / single-label or cluster-internal names / non-canonical IP forms). */
             sipUri?: string;
-            /** @description Hostname or IPv4/IPv6 (no control characters / whitespace). */
+            /** @description Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — a dotted FQDN or IP literal, not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / single-label or cluster-internal names / non-canonical IP forms). */
             host?: string;
             port?: number;
             /** @enum {string} */
@@ -3996,7 +3996,9 @@ export interface components {
             carrierId?: string;
             /** @enum {string} */
             direction?: "INBOUND" | "OUTBOUND" | "BIDIRECTIONAL";
+            /** @description A sip: or sips: URI (no control characters / whitespace, no URI headers, no maddr, no percent-encoded parameter names or control characters, one '@' at most, no ';' / '?' / password in the user part; host must be an external endpoint — a dotted FQDN or IP literal, not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / single-label or cluster-internal names / non-canonical IP forms). */
             sipUri?: string;
+            /** @description Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — a dotted FQDN or IP literal, not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / single-label or cluster-internal names / non-canonical IP forms). */
             host?: string;
             port?: number;
             /** @enum {string} */

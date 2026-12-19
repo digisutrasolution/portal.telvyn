@@ -21,6 +21,30 @@ Format: Keep a Changelog; SemVer once releases begin.
     live audit guard).
   - ADR-0029 stays Proposed; D11 is open. Details: `docs/DATABASE.md`.
 
+### Security
+- 2026-12-19 — **fix(telecom): F-S13-TEL-06 routing target validation (PR #77; no migration; nothing deployed).**
+  - *Proposal contract:* `docs/contracts/proposals/edge-control.v1.proposal.yaml` → `0.0.2-proposal`.
+    `AdmissionDecision.targets[]` no longer carries a free `uri` (nor `transport`); `targetRef` is
+    pattern-bounded to `carrier:<uuid>:<n>` / `trunk:<uuid>` and resolved by the edge only from the verified
+    htable (unknown ⇒ no INVITE, none ⇒ reject); E.164-only `egressNumber` required on every carrier target;
+    `AdmissionDecision` / `media` / `holds` closed; `fraudCallKey` and `CallLegRecord.targetRef` pattern-bounded.
+    Source guard test `apps/api/src/telecom/edge-control-proposal.guard.test.ts`.
+  - *SIP trunk input (`POST`/`PATCH /v1/telecom/sip-trunks`):* `host` and the `sipUri` host reject loopback,
+    unspecified, link-local (cloud metadata), multicast and 240/4, IPv4-mapped / -compatible / NAT64 IPv6 in
+    any spelling, fec0::/10, internal names and non-canonical numeric IPv4 forms (helpers reused from
+    `engine-endpoint.ts`, now exported); `sipUri` also rejects URI headers, `maddr`, more than one `@`,
+    malformed / duplicate parameters, a userinfo password, a malformed IPv6 reference or port (400).
+    Bypasses M-1..M-5 / L-1..L-3 / L-5 from the independent review are fixed in the same PR, plus review
+    conditions L-A (single-label, `.svc`, `.home.arpa`, `.localdomain`, numeric-TLD names — trunk-only, the
+    engine-endpoint policy is unchanged), L-B (no `;` / `?` in the user part) and L-C (no `%` in parameter
+    names, no percent-encoded control characters). `UpdateSipTrunk` field descriptions added; web types
+    regenerated with `openapi-typescript` 7.13.0.
+    Contract field descriptions updated in `telvyn.v1.yaml` and the generated web types; no shape change.
+    Existing rows are not rewritten (nothing executes them).
+  - *Design findings recorded:* F-S13-TEL-08 (admission must authorize each Telvyn-paid target's effective
+    E.164, incl. `PHONE_NUMBER` forward/failover — TS-09) and F-S13-TEL-09 (private-range trunk endpoints:
+    owner decision) in `docs/telecom/slices/README.md` §5.
+
 ### Fixed
 - 2026-12-15 — **docs: Step 13 documentation accuracy and ADR numbering map (docs only).** No code,
   migration, API, database or environment change. No ADR file was renamed and no decision changed status.
