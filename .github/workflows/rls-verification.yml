@@ -204,7 +204,7 @@ jobs:
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v db_name=telvyn_rls_verify -v allow_ci=1 \
             -f scripts/db/ledger-migration-pre.sql
 
-      - name: Apply the 54 repository migrations + seed (as telvyn_migrator)
+      - name: Apply all repository migrations + seed (as telvyn_migrator)
         env:
           DATABASE_URL: ${{ env.MIGRATOR_DATABASE_URL }}
         run: |
@@ -390,7 +390,7 @@ jobs:
       - name: "Setup: start 4 throwaway clusters (good / pgdata / extradb / port)"
         run: bash "$GN" start
 
-      - name: "Setup: prime clusters (bootstrap roles, 54 migrations as telvyn_migrator)"
+      - name: "Setup: prime clusters (bootstrap roles, all migrations as telvyn_migrator)"
         run: |
           set -euo pipefail
           bash "$GN" prime good seed
