@@ -201,8 +201,12 @@ Tenancy + RBAC per ADR-0004. **SEC-001 (CRITICAL) → CLOSED.**
   asserts a body `tenantId` cannot redirect a write.
 - Data-layer choke point: scoped Prisma extension injects the context tenantId
   and **throws on unscoped access** to tenant-owned models (deny-by-default).
-- Defense-in-depth: PostgreSQL RLS FORCE migration (`prisma/migrations/rls/`)
-  for prod under a NOBYPASSRLS role.
+- Defense-in-depth (historical plan, superseded — corrected Step 13, 2026-12-15): this line
+  originally cited an RLS FORCE migration under `prisma/migrations/rls/`; that directory never
+  existed. Current state: **RLS is not active and no RLS migration exists on `main`.** The design is
+  ADR-0030 (**Proposed**; amendment A1, NOLOGIN table owner, is owner-approved design direction
+  only). The staged `apps/api/prisma/rls/enable-rls.sql` must not be applied (see "RLS" below).
+  Production activation is a separate owner decision (ADR-0030 §9 step 4).
 
 ### Attack coverage (the five requested), tested
 | Attack | Control | Test |
@@ -237,7 +241,9 @@ RUNBOOK.md.
 
 ### Open
 SEC-002 (toll-fraud spec) unchanged — due with Phase 12. SEC-005 (payment
-rails) unchanged. RLS is coded but enablement is a deploy step (Phase 20).
+rails) unchanged. RLS: originally recorded as "coded but enablement is a deploy step
+(Phase 20)"; corrected Step 13 (2026-12-15): RLS is **not coded on `main`** (no policy, no data
+path). Its design is ADR-0030 (Proposed); activation is a separate owner decision, not a deploy step.
 
 ---
 
@@ -297,7 +303,7 @@ conflict:**
 - Web: `next.config.ts` emits the same header only when `NODE_ENV=production`.
 - **Responsibility & deployment requirement:** the **edge (Cloudflare / reverse proxy) is the canonical HSTS authority** for `portal.telvyn.co`. The app-level HSTS is a defensive fallback for direct-origin traffic; keep `max-age` and `includeSubDomains` consistent across edge and app. `preload` is intentionally OFF until the domain is committed to HTTPS-only (enabling preload is a one-way door). Local HTTP dev is never pinned (prod-gated).
 
-## PostgreSQL RLS — DEFERRED (see ADR-0005)
+## PostgreSQL RLS — DEFERRED (ADR-0005; redesign ADR-0030 Proposed)
 
 RLS is **not operative**, by explicit decision (**ADR-0005**). The app-layer
 scoped Prisma client is the sufficient, tested isolation control at this stage.
@@ -307,6 +313,61 @@ refactor under Prisma pooling; (3) system/admin/worker cross-tenant paths are
 undesigned (none exist yet). `enable-rls.sql` is the staged artifact; a 5-step
 activation plan is in ADR-0005, to revisit before multi-worker / prod launch.
 **RLS is defense-in-depth and never replaces application authorization.**
+
+**Current state (Step 13, 2026-12-15).** The paragraph above is the ADR-0005 record and is kept as
+history. The redesign is **ADR-0030 (Proposed)**; its blocker status (§1): (1) **resolved for the
+runtime** (`telvyn_app` owns nothing and is `NOBYPASSRLS`), while tables are still owned by the LOGIN
+deploy role `telvyn_migrator` — amendment A1 (§11, owner-approved design direction, Proposed) moves
+them to the NOLOGIN owner `telvyn_schema_owner`; (2) open — the transaction model and trusted
+tenant context are ADR-0037 (reserved, draft, `docs/ADR/drafts/RLS-TXN-TENANT-CONTEXT.md`);
+(3) designed in ADR-0030 §5 (definer readers, per-tenant workers), not implemented.
+`enable-rls.sql` is not applied anywhere and must not be applied (F-04); ADR-0030 §8 retires it when
+ADR-0030 is accepted. Scope when implemented: application
+query bugs only (ADR-0030 A1.1). Production RLS is not activated anywhere.
+
+### RLS verification lane (Step 13, verification only)
+
+`.github/workflows/rls-verification.yml` (not a required check) applies an A1-shaped policy set for
+the 8 telecom/fraud tables to a fresh **ephemeral** GitHub Actions PostgreSQL 18 database only
+(`scripts/db/rls-verification/`), behind the additive E2E guard profile `ci-rls` (fixed host, port
+55433, database `telvyn_rls_verify`, marker `telvyn-e2e/ci-rls`, server port, all migration checksums,
+restricted non-owner `telvyn_fixture`, NOLOGIN owner without members, FORCE on exactly the protected
+set, exclusive run lease and worker fence). Every gate session is a real LOGIN over TCP with a per-run
+masked password (no superuser `SET ROLE`). The lane scripts refuse any cluster but the
+dedicated ephemeral service (its `data_directory`, and no other database present), so a manual
+run on a Launch Control or local cluster is refused before any cluster-wide role is created.
+**Review M-1 / L-1, EXECUTED** (job `guard-negative`, `scripts/db/rls-verification/guard-negative.sh`,
+run 49654907901 / job 152937478180 at `5a4545f`, 154 cases passed, 0 failed, 1 observation), on
+throwaway PostgreSQL 18.7 clusters on the GitHub runner only:
+- *M-1:* every lane script refused a wrong database (also with a forged marker), a missing or
+  foreign marker, a missing lane flag, a non-dedicated `data_directory`, an extra database and a
+  non-designated server port (port checked by `ci-rls-mark-instance.sql` only; the other scripts
+  refused that case on the missing marker), with roles, memberships, databases, database settings and target
+  objects / ACLs / policies / rows identical before and after (43 cases); positive control on the
+  dedicated cluster: all 7 scripts succeed. `ci-rls-apply.sql` (migrator login, cannot read
+  `data_directory`) refused with the window closed, as `telvyn_app` and as the superuser; the
+  migrator login cannot CREATE / ALTER / DROP a role, GRANT a role, CREATE DATABASE or set the
+  marker (11 cases). *Residual (NOT RUN):* a dedicated-path cluster on another port with a hand-set marker was not tested (only the mark script checks the port). *Residual:* with the window forced open by hand on a non-dedicated cluster
+  the apply runs, changing only objects in that database; cluster-wide state is unchanged.
+  *Open (tracked):* the shared bootstraps `ci-bootstrap-roles.sql` / `trust-roles-bootstrap.sql`
+  (also used by `ci.yml`) create cluster-wide roles without a `data_directory` guard.
+- *L-1:* on a cluster with scram-sha-256 for local and host (0 `trust` rules, asserted before any
+  login), login without a password is refused for all 6 LOGIN roles over TCP, the local socket
+  and the container loopback, and a wrong password over TCP; the four runtime logins cannot
+  `SET ROLE` / `SET SESSION AUTHORIZATION` to the migrator, the owner roles or the superuser,
+  cannot grant themselves those roles and cannot `ALTER ROLE` themselves to SUPERUSER / BYPASSRLS;
+  the app password does not authenticate the migrator or the superuser (89 cases).
+  *OBSERVED:* the image-default `pg_hba` (the lane service's shape) has 6 `trust` rules for the
+  container's local socket / loopback; the lane never uses them, and on that shape TCP through the
+  port mapping still requires a password for every LOGIN role (EXECUTED). Local login on that
+  shape is not attempted (GOV-AUTH-001); probing the lane service itself is NOT RUN.
+
+The lane proves the
+DB-level gates (missing and invalid context, cross-tenant reads/writes, rollback, connection reuse,
+worker isolation, platform authorization at membership level only, financial trust-boundary
+compatibility). ADR-0030 §5's per-permission platform check is not in the lane; it is required in
+the A1 implementation slice. Gate 7.4 (full app E2E with RLS on) and the
+HTTP part of 7.5 are **BLOCKED** (no RLS data path on `main`); 7.6 latency is NOT RUN.
 
 ## Authentication frontend — INCOMPLETE (next phase)
 
@@ -1477,7 +1538,9 @@ review, findings F-01..F-10), [`security/WS-E-STEP5-REMEDIATION.md`](security/WS
   those majors.
 - **RLS.** ADR-0030 (Proposed) designs data-layer tenant isolation without any unrestricted bypass role. The
   staged `apps/api/prisma/rls/enable-rls.sql` must **not** be applied: its `current_setting(...)::uuid` cast
-  errors after a pooled session resets the GUC (F-04). SEC-RLS-001 stays open.
+  errors after a pooled session resets the GUC (F-04). SEC-RLS-001 stays open. Amendment A1 (Step 13,
+  owner-approved design direction, Proposed): NOLOGIN table owner, FORCE, non-owner fixtures; scope
+  "application query bugs only".
 - Verified end-to-end on profile `ws-e` (2026-12-04): CSRF, explicit access policy, trusted-proxy rate-limit
   bucket + audit IP, and S6-D1 (`ws-e-security-baseline.e2e.test.ts`; full regression 646 passed / 3 skipped).
   F-07 still needs WS-F's staging check (spoofed XFF from outside does not change the recorded IP).
