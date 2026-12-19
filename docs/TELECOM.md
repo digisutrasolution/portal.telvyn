@@ -398,3 +398,19 @@ FailoverCandidates → Future Engine Adapter (Kamailio/FreeSWITCH/Asterisk)`. Th
 control plane stays authoritative for pricing, carrier preference, customer
 routing policy, tenant config, billing, and authorization — the SIP/media
 engines never own these.
+
+## Customer sell tariffs, rating and reservation renewal — PROPOSED (Step 13, 2026-12-15)
+
+Design only; nothing built, migrated or accepted. ADR-0032 and ADR-0033 stay **Proposed**.
+
+- `docs/telecom/CUSTOMER-SELL-TARIFF-FOUNDATION.md` — keeps seven quantities separate (carrier buy
+  rate, customer sell tariff, estimated call cost, reserved exposure, available balance, final rated
+  usage, ledger settlement); platform-authored, versioned, effective-dated sell tariffs; integer amounts
+  with a currency; every commercial value listed as OWNER-UNDECIDED. `LcrRoute.costMicros` stays a
+  route-selection input and never prices a customer.
+- `docs/telecom/RESERVATION-RENEWAL-DESIGN.md` — why the built fraud `SpendReservation` cannot be
+  extended for long calls (fixed 6 h TTL, no extend operation, estimate-bound replay fingerprint),
+  a parent-plus-segment renewal protocol for both the fraud hold and the future financial
+  `UsageReservation`, and the synthetic load harness whose pass criteria must be met before any
+  reservation window is accepted. No window is chosen; 60 s is not accepted.
+- Owner questions: ADR-0033 "Step 13 proposed directions" (Q1–Q14).
