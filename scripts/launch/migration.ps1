@@ -10,6 +10,10 @@
     ws-e  20261211000000 .. 20261211095900
     ws-c  20261220000000 .. 20261220095900
     ws-b  20261221000000 .. 20261221095900
+  Step 13 (2026-12-15): ws-a's C0 block is now behind main's latest migration
+  (20261214090000), so ws-a allocates from a new block that supersedes it for allocation
+  (existing allocations and the C0 blocks above are unchanged):
+    ws-a  20261216000000 .. 20261216095900
   Workstreams without a block (ws-d, ws-f) need a controller decision before any migration.
   If main has advanced past an allocation by the time it integrates, the controller renames
   it at queue time (a new allocation) - never an applied migration.
@@ -33,6 +37,8 @@ $ErrorActionPreference = 'Stop'
 $home_ = Get-LaunchHome
 $mDir = Join-Path $home_ 'MIGRATIONS'
 $blocks = @{ 'ws-a' = '20261210'; 'ws-e' = '20261211'; 'ws-c' = '20261220'; 'ws-b' = '20261221' }
+# Step 13: a later block that supersedes a workstream's C0 block for NEW allocations only.
+$step13Blocks = @{ 'ws-a' = '20261216' }
 $migRel = 'apps/api/prisma/migrations'
 
 function Get-Allocations {
@@ -47,7 +53,9 @@ switch ($Action) {
     Assert-Workstream $Workstream
     if (-not $blocks.ContainsKey($Workstream)) { "REFUSED: $Workstream has no migration block; queue a decision-request for the controller"; exit 3 }
     if ($Name -notmatch '^[a-z][a-z0-9_]{2,80}$') { throw 'ABORT: -Name must be snake_case (a-z, 0-9, _)' }
-    $day = [datetime]::ParseExact($blocks[$Workstream], 'yyyyMMdd', $null)
+    $blockDay = $blocks[$Workstream]
+    if ($step13Blocks.ContainsKey($Workstream)) { $blockDay = $step13Blocks[$Workstream] }
+    $day = [datetime]::ParseExact($blockDay, 'yyyyMMdd', $null)
     $limit = $day.AddHours(10)
     $t = $day
     while ($t -lt $limit) {
