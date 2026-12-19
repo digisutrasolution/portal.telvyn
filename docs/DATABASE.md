@@ -1033,8 +1033,8 @@ window is open (`telvyn_fin_gov` and `telvyn_ledger_fn` SET), the 13-3C / 13-3D 
 
 ## Funding correction non-posting prerequisites — migration 55 (Step 13 WS-A, 2026-12-15; INERT; not deployed)
 
-`20261216000000_funding_correction_nonposting_prereqs` (PR #72; depends on the PR #67 design text). Basis:
-ADR-0029 (Proposed; owner decisions D1 and D7 of 2026-12-14) and, per PR #67 (Proposed), the ADR-0028
+`20261216000000_funding_correction_nonposting_prereqs` (PR #72). Basis:
+ADR-0029 (Proposed; owner decisions D1 and D7 of 2026-12-14; D3, D6, D8–D10, D12 recorded 2026-12-19; D11 open) and, per PR #67 (merged; Proposed except E4), the ADR-0028
 amendment "Non-posting prerequisites" N2, N3, N5 and N6. **Nothing here can post, reverse, refund or move
 money**; no table, row, catalogue operation, permission or runtime grant is added.
 
@@ -1054,7 +1054,7 @@ money**; no table, row, catalogue operation, permission or runtime grant is adde
 
   | Function | Volatility | Checks | Codes |
   |---|---|---|---|
-  | `funding_reversal_original_check(original uuid, tenant uuid, billing_account uuid, currency "Currency")` | STABLE | Structural eligibility only. The original must be owned by the tenant (checked first; absent and another tenant's both give FV002, so there is no cross-tenant oracle), not a reversal, a `prepaid.funding.manual` posting, not already reversed, in the currency, posted by an APPROVED funding request of that billing account, with exactly the two mirrorable legs (`cash_clearing:<CUR>` +A, `customer_funds:<account>` −A). No window, status, reconciliation or reason-code policy (D3 / D9 / D12 open). Not a lock: the N2 index is the concurrency guarantee. | FV001 FV002 FV003 FV004 FV005 FV006 FV008 FV009 FV010 |
+  | `funding_reversal_original_check(original uuid, tenant uuid, billing_account uuid, currency "Currency")` | STABLE | Structural eligibility only. The original must be owned by the tenant (checked first; absent and another tenant's both give FV002, so there is no cross-tenant oracle), not a reversal, a `prepaid.funding.manual` posting, not already reversed, in the currency, posted by an APPROVED funding request of that billing account, with exactly the two mirrorable legs (`cash_clearing:<CUR>` +A, `customer_funds:<account>` −A). No window, status, reconciliation or evidence policy (N3b; blocked on Q12.2, Q3.5, Q6.3). Not a lock: the N2 index is the concurrency guarantee. | FV001 FV002 FV003 FV004 FV005 FV006 FV008 FV009 FV010 |
   | `funding_reversal_sod_check(original uuid, maker uuid, checker uuid)` | STABLE | No self-approval; the funding's requester or approver may not approve its reversal (D7). The maker is not restricted. | FV001 FV008 FV020 FV021 |
   | `refund_sod_check(maker uuid, checker uuid, destination_changers uuid[])` | IMMUTABLE | No self-approval; a user who changed the payout destination may not approve. | RF001 RF020 RF021 |
   | `refund_settlement_sod_check(importer uuid, maker uuid, checker uuid, refund_checker uuid)` | IMMUTABLE | No self-approval. (s1) The DEBIT-statement importer neither proposes nor decides. (s2) The refund approver is not the settlement checker. | RF001 RF020 RF022 RF023 |
@@ -1069,7 +1069,7 @@ money**; no table, row, catalogue operation, permission or runtime grant is adde
   `prepaid.refund.request`, `prepaid.refund.approve` (names pending owner confirmation of the ADR-0029 V1
   naming). A `StepUpGrant` for them therefore needs a same-transaction confirmation (SG005). They are not public
   step-up purposes (the API refuses them); the core digest schemas are in
-  `apps/api/src/billing/funding-correction.contract.ts`, without the D12 reason / evidence fields.
+  `apps/api/src/billing/funding-correction.contract.ts`, without the reason / evidence fields (Q12.2 mapping open).
 - **Not implemented:** N1 `refund_payable:<CUR>` (D11), N3b, N4 (permission names only in Proposed ADR text),
   N4b, N7–N11, the FA006 extension, any posting.
 - **Drift / privilege:** `FUNDING_CORRECTION_PREREQ_DRIFT_OK` (22 blocks in all) and

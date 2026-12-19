@@ -1,7 +1,8 @@
 -- =============================================================================
 -- Step 13 / WS-A — funding reversal and refund: NON-POSTING prerequisites (INERT).
--- ADR-0029 (Proposed; owner decisions D1, D2, D4, D5, D7 recorded 2026-12-14) and, per
--- PR #67 (Proposed), the ADR-0028 amendment "Non-posting prerequisites" N2, N3, N5 and N6.
+-- ADR-0029 (Proposed; owner decisions D1, D2, D4, D5, D7 recorded 2026-12-14 and D3, D6, D8, D9,
+-- D10, D12 recorded 2026-12-19; D11 open) and the ADR-0028 amendment "Non-posting prerequisites"
+-- (merged in PR #67; Proposed except E4) N2, N3, N5 and N6.
 --
 -- Nothing here can post, reverse, refund or move money. No table, row, catalogue
 -- operation, permission, grant to a runtime identity or posting path is added or changed.
@@ -13,7 +14,7 @@
 --       transaction for a future reversal (an APPROVED manual funding of this tenant, billing
 --       account and currency, not itself a reversal, not already reversed, exactly the two
 --       mirrorable legs). No policy rule: window, account statuses, reconciliation
---       precondition, reason codes and evidence are owner decisions D3 / D9 / D12 (open).
+--       precondition and evidence are the N3b policy part (still blocked on Q12.2, Q3.5 and Q6.3).
 --   N5  Separation-of-duty checks per D7: reversal (the funding's requester and approver may
 --       not approve its reversal; no self-approval), refund (the checker may not have
 --       changed the payout destination), (s1) the DEBIT-statement importer may not propose
@@ -24,7 +25,7 @@
 --       in billing.step_up_requires_confirmation, so a grant for one of them can only ever
 --       be inserted with a same-transaction out-of-band confirmation (SG005). The core
 --       digest binding lives in apps/api/src/billing/funding-correction.contract.ts; the
---       final digest fields (reason code, evidence) wait for D12. The four purpose names are
+--       final digest fields (reason code, evidence) wait for the Q12.2 evidence mapping. The four purpose names are
 --       PROVISIONAL, pending owner confirmation of the ADR-0029 V1 naming.
 --
 -- Inertness: the N3 / N5 helpers are SECURITY INVOKER functions owned by telvyn_ledger_fn

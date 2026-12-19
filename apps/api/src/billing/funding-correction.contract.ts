@@ -19,8 +19,8 @@ import { AmountMinorSchema, FUNDING_IDEMPOTENCY_KEY_PATTERN } from "./prepaid-fu
  *     transaction (reversal) or the payout destination (refund), plus the idempotency key.
  *
  * What is deliberately NOT here:
- *   - the reason code and the evidence references: their closed set and mapping are owner
- *     decision D12 (open). The posting slice must extend the request schemas with them
+ *   - the reason code and the evidence references: the closed code set is recorded (D12,
+ *     2026-12-19) but the per-code evidence mapping is open (ADR-0029 Q12.2). The posting slice must extend the request schemas with them
  *     before any use; the digest then changes, which is safe because no grant for these
  *     purposes can exist before then;
  *   - registration as a public step-up purpose: these purposes are NOT in
