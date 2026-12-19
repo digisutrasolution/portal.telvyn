@@ -43,7 +43,9 @@ per-tenant fact arrives as a verified htable entry (C1) or in the per-call admis
   pattern-bounded to `carrier:<uuid>:<n>` / `trunk:<uuid>`; a `targetRef` absent from the verified
   htable ⇒ that attempt sends no INVITE, none resolvable ⇒ reject; E.164-only `egressNumber`,
   required on every `carrier:` target, is the R-URI user part — the raw ingress user part is never
-  sent to a carrier; authorized per TS-09), `maxAttempts`,
+  sent to a carrier; authorized per TS-09). **Invariant:** the edge resolves endpoints only from the
+  verified htable and never re-parses a stored trunk `sipUri` (the control plane compiles the htable
+  entry from validated fields), `maxAttempts`,
   failover classes, `maxDurationSeconds` (→ dialog timeout, EP3), `media` (anchor always true;
   SRTP flags) — consumed by TS-02.
 - **Management RPC surface** (ADR-0011 typed ops): today the connector uses `core.version`,

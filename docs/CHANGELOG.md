@@ -18,7 +18,11 @@ Format: Keep a Changelog; SemVer once releases begin.
     any spelling, fec0::/10, internal names and non-canonical numeric IPv4 forms (helpers reused from
     `engine-endpoint.ts`, now exported); `sipUri` also rejects URI headers, `maddr`, more than one `@`,
     malformed / duplicate parameters, a userinfo password, a malformed IPv6 reference or port (400).
-    Bypasses M-1..M-5 / L-1..L-3 / L-5 from the independent review are fixed in the same PR.
+    Bypasses M-1..M-5 / L-1..L-3 / L-5 from the independent review are fixed in the same PR, plus review
+    conditions L-A (single-label, `.svc`, `.home.arpa`, `.localdomain`, numeric-TLD names — trunk-only, the
+    engine-endpoint policy is unchanged), L-B (no `;` / `?` in the user part) and L-C (no `%` in parameter
+    names, no percent-encoded control characters). `UpdateSipTrunk` field descriptions added; web types
+    regenerated with `openapi-typescript` 7.13.0.
     Contract field descriptions updated in `telvyn.v1.yaml` and the generated web types; no shape change.
     Existing rows are not rewritten (nothing executes them).
   - *Design findings recorded:* F-S13-TEL-08 (admission must authorize each Telvyn-paid target's effective

@@ -5012,8 +5012,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         carrierId: { type: string, format: uuid, description: "A carrier accessible in the caller's scope (own or system)." }
         direction: { type: string, enum: [INBOUND, OUTBOUND, BIDIRECTIONAL] }
-        sipUri: { type: string, maxLength: 512, description: "A sip: or sips: URI (no control characters / whitespace, no URI headers, no maddr, one '@' at most, no userinfo password; host must be an external endpoint — not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / internal names / non-canonical IP forms)." }
-        host: { type: string, maxLength: 253, description: "Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / internal names / non-canonical IP forms)." }
+        sipUri: { type: string, maxLength: 512, description: "A sip: or sips: URI (no control characters / whitespace, no URI headers, no maddr, no percent-encoded parameter names or control characters, one '@' at most, no ';' / '?' / password in the user part; host must be an external endpoint — a dotted FQDN or IP literal, not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / single-label or cluster-internal names / non-canonical IP forms)." }
+        host: { type: string, maxLength: 253, description: "Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — a dotted FQDN or IP literal, not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / single-label or cluster-internal names / non-canonical IP forms)." }
         port: { type: integer, minimum: 1, maximum: 65535 }
         transport: { type: string, enum: [UDP, TCP, TLS] }
         tls: { type: boolean }
@@ -5043,8 +5043,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         carrierId: { type: string, format: uuid, description: "A carrier accessible in the caller's scope (own or system)." }
         direction: { type: string, enum: [INBOUND, OUTBOUND, BIDIRECTIONAL] }
-        sipUri: { type: string, maxLength: 512 }
-        host: { type: string, maxLength: 253 }
+        sipUri: { type: string, maxLength: 512, description: "A sip: or sips: URI (no control characters / whitespace, no URI headers, no maddr, no percent-encoded parameter names or control characters, one '@' at most, no ';' / '?' / password in the user part; host must be an external endpoint — a dotted FQDN or IP literal, not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / single-label or cluster-internal names / non-canonical IP forms)." }
+        host: { type: string, maxLength: 253, description: "Hostname or IPv4/IPv6 (no control characters / whitespace; external endpoint only — a dotted FQDN or IP literal, not loopback / unspecified / link-local / multicast / IPv4-embedded IPv6 / single-label or cluster-internal names / non-canonical IP forms)." }
         port: { type: integer, minimum: 1, maximum: 65535 }
         transport: { type: string, enum: [UDP, TCP, TLS] }
         tls: { type: boolean }

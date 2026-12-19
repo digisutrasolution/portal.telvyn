@@ -21,7 +21,7 @@ const ok = (extra: Record<string, unknown>) => CreateSipTrunkDto.safeParse(trunk
 
 describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
   it("accepts real external SIP endpoints (approved commercial behaviour unchanged)", () => {
-    for (const host of ["sip.example.com", "sbc.acme.example", "203.0.113.10", "8.8.8.8", "2001:db8::10", "10.20.30.40", "192.168.1.10"]) {
+    for (const host of ["sip.example.com", "sbc.acme.example", "xn--bcher-kva.example", "carrier1.example.co.uk", "203.0.113.10", "8.8.8.8", "2001:db8::10", "10.20.30.40", "192.168.1.10"]) {
       expect(ok({ host }), host).toBe(true);
     }
     for (const sipUri of [
@@ -31,10 +31,9 @@ describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
       "sip:trunk-a@203.0.113.10:5060;transport=tcp",
       "sips:pbx@[2001:db8::10]:5061",
       "SIP:pbx@sip.example.com",
-      "sip:alice;day=tue@host.example", // RFC 3261 allows ';' and '?' in the user part
-      "sip:a?b@host.example",
       "sip:a%40b@host.example",
-      "sip:+1;phone-context=+1@h.example;user=phone",
+      "sip:xn--bcher-kva.example", // punycode IDN
+      "sip:+15551234567@xn--bcher-kva.example;user=phone",
       "sip:x@h.example;transport=tcp;lr",
       "sip:x@h.example;tgrp=tg1;trunk-context=example.com", // RFC 4904 trunk-group params
     ]) {
@@ -84,6 +83,27 @@ describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
     }
   });
 
+  it("rejects single-label, cluster-internal and numeric-TLD names (review L-A)", () => {
+    for (const host of [
+      "redis",
+      "postgres",
+      "api",
+      "metadata",
+      "instance-data",
+      "kamailio.svc",
+      "sip.telvyn.svc",
+      "edge.default.svc.cluster.local",
+      "router.home.arpa",
+      "box.localdomain",
+      "localhost.localdomain",
+      "256.1.1.1",
+      "1.2.3.4.5",
+      "999.999.999.999",
+    ]) {
+      expect(ok({ host }), host).toBe(false);
+    }
+  });
+
   it("rejects a sipUri whose host is never-routable / internal-only", () => {
     for (const sipUri of [
       "sip:x@127.0.0.1",
@@ -94,6 +114,9 @@ describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
       "sip:x@2130706433",
       "sip:0:5060",
       "sip:x@[0:0:0:0:0:ffff:7f00:1]",
+      "sip:x@redis:5060",
+      "sip:x@kamailio.svc",
+      "sip:x@256.1.1.1",
     ]) {
       expect(ok({ sipUri }), sipUri).toBe(false);
     }
@@ -111,6 +134,31 @@ describe("SIP trunk endpoint validation — F-S13-TEL-06", () => {
       "sip:x@h.example;;lr",
       "sip:x@h.example;lr;lr",
       "sip:x@h.example;a=<b>",
+    ]) {
+      expect(ok({ sipUri }), sipUri).toBe(false);
+    }
+  });
+
+  it("rejects ';' and '?' in the user part (review L-B parser differential)", () => {
+    for (const sipUri of [
+      "sip:127.0.0.1?x@good.example",
+      "sip:127.0.0.1;maddr=x@good.example",
+      "sip:alice;day=tue@host.example",
+      "sip:a?b@host.example",
+      "sip:+1;phone-context=+1@h.example;user=phone",
+    ]) {
+      expect(ok({ sipUri }), sipUri).toBe(false);
+    }
+  });
+
+  it("rejects percent-encoded parameter names and encoded control characters (review L-C)", () => {
+    for (const sipUri of [
+      "sip:x@sip.example.com;m%61ddr=127.0.0.1",
+      "sip:x@sip.example.com;ma%64dr=127.0.0.1",
+      "sip:x@sip.example.com;transport=tcp%0d%0aRoute:evil",
+      "sip:x@sip.example.com;x=a%0Ab",
+      "sip:x@sip.example.com;x=a%00",
+      "sip:a%0db@sip.example.com",
     ]) {
       expect(ok({ sipUri }), sipUri).toBe(false);
     }

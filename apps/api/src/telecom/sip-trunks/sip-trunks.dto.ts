@@ -39,8 +39,13 @@ const NON_ROUTABLE_MSG = "must be an external SIP endpoint (no loopback / unspec
  * rejected. Reuses the canonical SSRF helpers of `engine-endpoint.ts`:
  *  - non-canonical numeric IPv4 forms (decimal / octal / hex / short / leading
  *    zero: `2130706433`, `0x7f.0.0.1`, `0177.0.0.1`, `127.1`, `010.0.0.1`);
- *  - internal names: `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.lan`,
- *    `localhost.localdomain`, `ip6-localhost`, `ip6-loopback`;
+ *  - internal names: `localhost`, `*.localhost`, `*.local` (incl. `*.svc.cluster.local`),
+ *    `*.internal`, `*.lan`, `*.localdomain`, `*.svc`, `*.home.arpa`, `ip6-localhost`,
+ *    `ip6-loopback`, and ANY single-label name (`redis`, `postgres`, `metadata`) —
+ *    an external SIP endpoint is always a dotted FQDN or an IP literal (trunk-only
+ *    rule; the engine-endpoint policy is unchanged);
+ *  - all-numeric dotted names that are not a canonical IPv4 (`256.1.1.1`): a TLD
+ *    is never numeric;
  *  - IPv4 0/8, 127/8, 169.254/16 (incl. cloud metadata), 224/4 and 240/4;
  *  - IPv6 (canonicalized first) ::, ::1, IPv4-compatible ::/96, IPv4-mapped
  *    ::ffff:0:0/96, NAT64 64:ff9b::/96, fe80::/10, fec0::/10, ff00::/8, and any
@@ -48,10 +53,19 @@ const NON_ROUTABLE_MSG = "must be an external SIP endpoint (no loopback / unspec
  * Private RFC 1918 / CGNAT / ULA ranges are NOT rejected here — private
  * interconnect is an owner decision (docs/telecom/slices/README.md §5, F-S13-TEL-09).
  */
+const INTERNAL_SUFFIXES = [".localdomain", ".svc", ".cluster.local", ".home.arpa"] as const;
+
 export function isNonRoutableHost(host: string): boolean {
   const h = host.replace(/\.$/, "").toLowerCase();
   if (looksNumericButNotCanonicalIp(h)) return true;
-  if (isForbiddenHostname(h) || h === "localhost.localdomain" || h === "ip6-localhost" || h === "ip6-loopback") return true;
+  if (isForbiddenHostname(h) || h === "ip6-localhost" || h === "ip6-loopback") return true;
+  if (!isIPv4(h) && isIP(h) === 0) {
+    // Trunk-specific name rules (F-S13-TEL-06 review L-A).
+    if (!h.includes(".")) return true; // single-label: resolves via search domains / internal DNS
+    if (INTERNAL_SUFFIXES.some((sfx) => h === sfx.slice(1) || h.endsWith(sfx))) return true;
+    const labels = h.split(".");
+    if (/^[0-9]+$/.test(labels[labels.length - 1])) return true; // numeric TLD ⇒ not a hostname, not a canonical IPv4
+  }
   if (isIPv4(h)) {
     const [a, b] = h.split(".").map(Number);
     if (a === 0 || a === 127) return true; // this-network, loopback
@@ -83,8 +97,19 @@ const hostSchema = z
   .refine(isValidHost, "must be a valid hostname or IP address")
   .refine((v) => !isNonRoutableHost(v), `host ${NON_ROUTABLE_MSG}`);
 
-/** RFC 3261 §25.1 `user` characters (unreserved / user-unreserved / escaped) — no `@`, no `:`. */
-const SIP_USER_RE = /^(?:[A-Za-z0-9\-_.!~*'()&=+$,;?/]|%[0-9A-Fa-f]{2})+$/;
+/**
+ * SIP user part: RFC 3261 unreserved / user-unreserved / escaped characters,
+ * deliberately WITHOUT `;` and `?` (review L-B). RFC 3261 allows them in the user
+ * part, but a lenient or first-delimiter parser would then read `sip:127.0.0.1?x@good`
+ * or `sip:127.0.0.1;maddr=x@good` as targeting 127.0.0.1. Never `@` or `:`.
+ * Invariant (TS-01): the edge resolves endpoints only from the verified htable and
+ * never re-parses a stored sipUri.
+ */
+const SIP_USER_RE = /^(?:[A-Za-z0-9\-_.!~*'()&=+$,/]|%[0-9A-Fa-f]{2})+$/;
+/** Parameter NAMES are plain tokens — no `%` escapes (review L-C: `;m%61ddr=` evaded the maddr ban). */
+const SIP_PARAM_NAME_RE = /^[A-Za-z0-9\-_.!~*'+]+$/;
+/** Percent-encoded C0 controls / DEL (`%00`, `%0d`, `%0a`, …) are never allowed anywhere. */
+const ENCODED_CONTROL_RE = /%(?:[01][0-9a-f]|7f)/i;
 /** RFC 3261 `paramchar` (param-unreserved / unreserved / escaped). */
 const SIP_PARAM_RE = /^(?:[A-Za-z0-9\-_.!~*'()[\]/:&+$]|%[0-9A-Fa-f]{2})+$/;
 
@@ -101,6 +126,7 @@ const SIP_PARAM_RE = /^(?:[A-Za-z0-9\-_.!~*'()[\]/:&+$]|%[0-9A-Fa-f]{2})+$/;
 export function sipUriProblem(v: string): string | null {
   const m = /^sips?:/i.exec(v);
   if (!m) return "must be a sip: or sips: URI";
+  if (ENCODED_CONTROL_RE.test(v)) return "percent-encoded control characters are not allowed";
   const rest = v.slice(m[0].length);
   const at = rest.indexOf("@");
   if (at !== rest.lastIndexOf("@")) return "a SIP URI may contain only one '@'";
@@ -117,7 +143,7 @@ export function sipUriProblem(v: string): string | null {
     const eq = p.indexOf("=");
     const name = (eq >= 0 ? p.slice(0, eq) : p).toLowerCase();
     const value = eq >= 0 ? p.slice(eq + 1) : null;
-    if (!name || !SIP_PARAM_RE.test(name) || (value !== null && !SIP_PARAM_RE.test(value))) return "SIP URI parameter is invalid";
+    if (!name || !SIP_PARAM_NAME_RE.test(name) || (value !== null && !SIP_PARAM_RE.test(value))) return "SIP URI parameter is invalid";
     if (seen.has(name)) return "duplicate SIP URI parameter";
     seen.add(name);
     if (name === "maddr") return "the SIP URI maddr parameter is not allowed (it overrides the destination)";
