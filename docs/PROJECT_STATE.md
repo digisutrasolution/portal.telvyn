@@ -1608,6 +1608,34 @@ migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
 - **Evidence and gates:** see `portal.telvyn-launch/checkpoints/WS-D-NEXT16-UPGRADE-2026-12-14.md`. Merge needs
   the 4 required checks and owner acceptance of ADR-0034.
 
+## Step 13 P1 — funding reversal / refund non-posting prerequisites (WS-A, 2026-12-15; PR #72 draft; not deployed)
+
+- **Scope (owner authorization):** only non-posting prerequisites that assume no open accounting policy.
+  Branch `feat/s13-fin-nonposting-prereqs` (worktree `portal.telvyn-s13-fin-impl`, synced with `main` after
+  PR #67 merged 2026-12-19).
+- **Implemented (inert), migration 55 `20261216000000`:**
+  - N2: one reversal per original (unique partial index).
+  - N3, structural part: `funding_reversal_original_check`.
+  - N5: the D7 separation-of-duty helpers (reversal, refund, (s1)–(s3)).
+  - N6: the four provisional reversal / refund purposes need an out-of-band confirmation in the database;
+    core digest without the reason / evidence fields (Q12.2 open); not public purposes.
+  - The helpers have no caller and no runtime EXECUTE.
+- **Skipped:**
+  - N4: `billing.funding.reverse` / `billing.refund.manual` are named only in Proposed ADR text.
+  - FA006 extension: it touches the live audit guard on the funding path.
+- **Still blocked:**
+  - N1 (D11).
+  - N3b (blocked on Q12.2, Q3.5 and, for refunds, Q6.3).
+  - N4b (owner approval of names).
+  - N7 / N8 (D6).
+  - N9 / N10 (acceptance of E1 / E4).
+  - N11 (D9).
+  - Every posting slice (D11 and ADR-0029 Accepted).
+  - The purpose names await owner confirmation of the ADR-0029 V1 naming.
+- **State:** no reversal or refund capability exists. When PR #72 merges, `main` has 55 migrations.
+- **Pending:** the SECURITY.md purpose-list update. `docs/SECURITY.md` is leased to ws-e; the text is in the
+  PR #72 body.
+
 ## TEL-06 — routing target validation (Step 13, 2026-12-19; draft PR #77; not deployed)
 
 - Owner authorization: investigation + minimal remediation consistent with accepted routing policy

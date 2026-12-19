@@ -5,6 +5,22 @@ Format: Keep a Changelog; SemVer once releases begin.
 
 ## [Unreleased]
 
+### Added
+- 2026-12-15 — **Funding reversal / refund non-posting prerequisites (Step 13 WS-A; PR #72, draft; migration 55
+  `20261216000000_funding_correction_nonposting_prereqs`; inert, not deployed).** Builds on PR #67 (merged;
+  the ADR-0028 amendment stays Proposed except E4).
+  - Unique partial index: at most one reversal per original ledger transaction (ADR-0029 D1).
+  - Structural reversal-eligibility helper `billing.funding_reversal_original_check`. Another tenant's original
+    is indistinguishable from an absent one.
+  - The D7 separation-of-duty helpers: reversal, refund, settlement (s1)/(s2), destination (s3).
+  - The helpers are owner-only, have no caller, and no runtime identity can execute them.
+  - The four provisional reversal / refund step-up purposes now require an out-of-band confirmation in the
+    database. The core digest schemas exclude the reason / evidence fields (Q12.2 mapping open).
+  - No operation, permission, posting, API, OpenAPI or UI change.
+  - Not implemented: N4 (permission names only in Proposed ADR text) and the FA006 extension (it touches the
+    live audit guard).
+  - ADR-0029 stays Proposed; D11 is open. Details: `docs/DATABASE.md`.
+
 ### Security
 - 2026-12-19 — **fix(telecom): F-S13-TEL-06 routing target validation (PR #77; no migration; nothing deployed).**
   - *Proposal contract:* `docs/contracts/proposals/edge-control.v1.proposal.yaml` → `0.0.2-proposal`.
