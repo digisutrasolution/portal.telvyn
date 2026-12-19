@@ -8,8 +8,10 @@
 # NOT a required check (the ruleset is unchanged) and independent of ci.yml.
 #
 # Identity model (GOV-AUTH-001): every database session is a REAL LOGIN of its role over TCP
-# with a per-run, masked password (no-password / wrong-password refusal over the port mapping is
-# EXECUTED by the guard-negative job below on a cluster of this service's shape) — telvyn_migrator applies migrations and the policy set
+# with a per-run, masked password (no-password / wrong-password refusal is EXECUTED by the
+# guard-negative job below on a cluster of this service's shape). The service is initialised with
+# scram-sha-256 for local and host (no `trust` rule at all), asserted in this job before any role
+# login together with a non-loopback client address. telvyn_migrator applies migrations and the policy set
 # (through SET ROLE inside a deployment window that is closed again), telvyn_app /
 # telvyn_authn / telvyn_finance / telvyn_fixture run the gates. The bootstrap administrator
 # only creates roles, grants, markers and the parent rows; it never produces privilege
@@ -59,6 +61,12 @@ jobs:
           # path. Launch Control / local clusters run the image default
           # /var/lib/postgresql/18/docker, so a manual run there is refused.
           PGDATA: /var/lib/postgresql/telvyn-ci-rls-ephemeral
+          # Test-environment authentication (PR #74 follow-up): initdb writes scram-sha-256 for
+          # local AND host instead of the image-default local/loopback `trust` rules, so the
+          # service has no password-free path at all. The bootstrap administrator authenticates
+          # with POSTGRES_PASSWORD (the entrypoint's own init also uses it). Asserted below
+          # ("Assert test-environment authentication") before any per-role login.
+          POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
         # Published on 55433 (container port 5432): never a protected port, and distinct
         # from the ci-ephemeral profile's 55432 so the two profiles can never name each other.
         ports:
@@ -129,6 +137,32 @@ jobs:
           END $$;
           SQL
 
+      - name: Assert test-environment authentication (0 trust rules, non-loopback client)
+        # Review L4 / PR #74 follow-up: proven on THIS service, before any per-role login (the
+        # first is the migrator's `migrate deploy`). Read with the administrator only.
+        run: |
+          set -euo pipefail
+          psql "$CI_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 \
+            -c "SELECT line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules ORDER BY line_number" \
+            | tee rls-hba.txt
+          psql "$CI_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE n_trust int; n_err int; n_local_scram int; client inet := inet_client_addr();
+          BEGIN
+            SELECT count(*) FILTER (WHERE auth_method = 'trust'),
+                   count(*) FILTER (WHERE error IS NOT NULL),
+                   count(*) FILTER (WHERE type = 'local' AND auth_method = 'scram-sha-256')
+              INTO n_trust, n_err, n_local_scram FROM pg_hba_file_rules;
+            IF n_trust <> 0 OR n_err <> 0 OR n_local_scram < 1 THEN
+              RAISE EXCEPTION 'auth: pg_hba has % trust rule(s), % error(s), % local scram rule(s); refusing any role login', n_trust, n_err, n_local_scram;
+            END IF;
+            IF client IS NULL OR host(client) IN ('127.0.0.1', '::1') THEN
+              RAISE EXCEPTION 'auth: runner connections must arrive from a non-loopback address (got %)', coalesce(host(client), 'local socket');
+            END IF;
+            RAISE NOTICE 'RLS_LANE_AUTH_OK trust_rules=0 hba_errors=0 local_scram=% client=%', n_local_scram, host(client);
+          END $$;
+          SQL
+
       - name: Bootstrap restricted roles, mark the instance, create the A1 verification roles
         run: |
           set -euo pipefail
@@ -170,7 +204,7 @@ jobs:
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v db_name=telvyn_rls_verify -v allow_ci=1 \
             -f scripts/db/ledger-migration-pre.sql
 
-      - name: Apply the 54 repository migrations + seed (as telvyn_migrator)
+      - name: Apply all repository migrations + seed (as telvyn_migrator)
         env:
           DATABASE_URL: ${{ env.MIGRATOR_DATABASE_URL }}
         run: |
@@ -307,6 +341,7 @@ jobs:
         with:
           name: rls-verification-evidence
           path: |
+            rls-hba.txt
             rls-checks.txt
             drift-unchanged.txt
             drift-lane.diff
@@ -355,7 +390,7 @@ jobs:
       - name: "Setup: start 4 throwaway clusters (good / pgdata / extradb / port)"
         run: bash "$GN" start
 
-      - name: "Setup: prime clusters (bootstrap roles, 54 migrations as telvyn_migrator)"
+      - name: "Setup: prime clusters (bootstrap roles, all migrations as telvyn_migrator)"
         run: |
           set -euo pipefail
           bash "$GN" prime good seed
@@ -384,6 +419,12 @@ jobs:
       - name: "M-1 N: not the designated instance (server port 5439) - mark refuses, downstream refuse"
         run: bash "$GN" case-not-designated
 
+      - name: "M-1 W: server port 5439 with the marker set by hand - every later script refuses on its port check"
+        run: bash "$GN" case-wrong-port
+
+      - name: "Bootstrap B: ci-bootstrap-roles.sql accepts a telvyn-only cluster, refuses one holding a non-Telvyn database"
+        run: bash "$GN" case-bootstrap-server
+
       - name: "M-1 positive control: dedicated cluster - all 7 scripts succeed in lane order"
         run: bash "$GN" positive
 
@@ -411,7 +452,7 @@ jobs:
       - name: "L-1 impersonation: the app password cannot log in as the migrator or the superuser"
         run: bash "$GN" impersonation
 
-      - name: "L-1 image-default pg_hba (lane service shape): recorded; TCP without password refused"
+      - name: "L-1 image-default pg_hba (stock image shape): recorded; TCP without password refused"
         run: bash "$GN" hba-default
 
       - name: Results summary

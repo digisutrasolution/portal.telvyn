@@ -15,12 +15,15 @@
 #   pgdata   image-default PGDATA (/var/lib/postgresql/18/docker) and image-default pg_hba —
 #            the shape of a Launch Control / local cluster. Case P (+ residual R, L-1 TCP).
 #   extradb  dedicated PGDATA but a second database exists. Case X.
-#   port     dedicated PGDATA, server port 5439 (not the designated instance). Case N.
+#   port     dedicated PGDATA, server port 5439 (not the designated instance). Case N, then
+#            case W (marker set by hand: every later script refuses on its own port check),
+#            then case B (server-identity guard of the shared scripts/db/ci-bootstrap-roles.sql).
 #
 # Every refusal case: snapshot (roles + attributes, memberships, databases, database-level
-# settings incl. the marker, and the target database's schemas / relations / ACLs / policies /
-# functions / row counts) before and after, assert non-zero psql exit, the expected ABORT text,
-# and identical snapshots. Any unexpected success fails the job.
+# settings incl. the marker, and the schemas / relations / ACLs / policies / functions / row
+# counts of telvyn_rls_verify AND of the database the probe connects to, when that is another
+# one - review L2) before and after, assert non-zero psql exit, the expected ABORT text, and
+# identical snapshots. Any unexpected success fails the job.
 #
 # Usage: bash scripts/db/rls-verification/guard-negative.sh <command> [args]
 set -euo pipefail
@@ -125,7 +128,16 @@ SQL
 write_snapshot_sql
 
 snap_cluster() { psql "$(admin_url "$1")" -X -At -v ON_ERROR_STOP=1 -f "$STATE/snap-cluster.sql"; }
-snap() { { snap_cluster "$1"; psql "$(admin_url "$1")" -X -At -v ON_ERROR_STOP=1 -f "$STATE/snap-db.sql"; } > "$2"; }
+snap_db() { psql "$(admin_url "$1" "$2")" -X -At -v ON_ERROR_STOP=1 -f "$STATE/snap-db.sql"; }
+# snap CLUSTER FILE [CONNECTED_DB]: cluster-wide state, telvyn_rls_verify, and (review L2) the
+# database the probe connected to when it is another one (e.g. postgres in G1).
+snap() {
+  {
+    snap_cluster "$1"
+    snap_db "$1" "$DB"
+    if [ -n "${3:-}" ] && [ "$3" != "$DB" ]; then echo "== database $3"; snap_db "$1" "$3"; fi
+  } > "$2"
+}
 
 # refuse GROUP ID CLUSTER LOGIN DBNAME EXPECTED_SUBSTRING -- psql args (-f script | -c sql ...)
 # Asserts: non-zero exit, the expected refusal text, identical before/after state.
@@ -133,12 +145,12 @@ refuse() {
   local group=$1 id=$2 c=$3 login=$4 db=$5 expect=$6; shift 7
   local url rc probe="$*"
   url=$(login_url "$c" "$login" "$db")
-  snap "$c" "$EV/$id.before"
+  snap "$c" "$EV/$id.before" "$db"
   set +e
   psql "$url" -X -v ON_ERROR_STOP=1 "$@" > "$EV/$id.out" 2>&1
   rc=$?
   set -e
-  snap "$c" "$EV/$id.after"
+  snap "$c" "$EV/$id.after" "$db"
   if [ "$rc" -eq 0 ]; then
     record "$group" "$id" "$c" "$login" "$probe" "$expect" "$rc" "FAIL(unexpected success)"
     echo "FAIL $id: UNEXPECTED SUCCESS"; cat "$EV/$id.out"; exit 1
@@ -161,12 +173,12 @@ succeed() {
   local group=$1 id=$2 c=$3 login=$4 db=$5 token=$6 mode=$7; shift 8
   local url rc probe="$*"
   url=$(login_url "$c" "$login" "$db")
-  snap "$c" "$EV/$id.before"; snap_cluster "$c" > "$EV/$id.cluster.before"
+  snap "$c" "$EV/$id.before" "$db"; snap_cluster "$c" > "$EV/$id.cluster.before"
   set +e
   psql "$url" -X -v ON_ERROR_STOP=1 "$@" > "$EV/$id.out" 2>&1
   rc=$?
   set -e
-  snap "$c" "$EV/$id.after"; snap_cluster "$c" > "$EV/$id.cluster.after"
+  snap "$c" "$EV/$id.after" "$db"; snap_cluster "$c" > "$EV/$id.cluster.after"
   local why=""
   [ "$rc" -eq 0 ] || why="exit $rc"
   [ -n "$why" ] || grep -qF -- "$token" "$EV/$id.out" || why="token $token missing"
@@ -260,6 +272,12 @@ admin_create_rls_roles() {
              -c "GRANT CONNECT ON DATABASE $DB TO telvyn_fixture" \
              -c "GRANT USAGE ON SCHEMA public TO telvyn_schema_owner, telvyn_rls_definer, telvyn_fixture"
 }
+admin_close_window() {
+  apsql "$1" -c "REVOKE telvyn_schema_owner FROM telvyn_migrator" \
+             -c "REVOKE telvyn_rls_definer FROM telvyn_migrator" \
+             -c "REVOKE CREATE ON DATABASE $DB FROM telvyn_schema_owner" \
+             -c "REVOKE CREATE ON SCHEMA public FROM telvyn_schema_owner"
+}
 admin_open_window() {
   apsql "$1" -c "GRANT CREATE ON DATABASE $DB TO telvyn_schema_owner" \
              -c "GRANT CREATE ON SCHEMA public TO telvyn_schema_owner" \
@@ -276,6 +294,10 @@ ABORT_XDB='ABORT: the cluster holds another database (a dedicated ephemeral clus
 MARK_XDB='ci-rls marker: the cluster holds another database (a dedicated ephemeral cluster is required); refusing'
 CHECK_XDB='CI_RLS_CHECK: the cluster holds another database (a dedicated ephemeral cluster is required)'
 ABORT_WINDOW='ABORT: the deployment window is not open as SET-only'
+ABORT_PORT='ABORT: not the designated ci-rls server port; refusing'
+CHECK_PORT='CI_RLS_CHECK: not the designated ci-rls server port'
+BOOT_FOREIGN='ABORT: the cluster holds a non-Telvyn database (gn_foreign_project); refusing CI bootstrap on a shared cluster.'
+BOOT=scripts/db/ci-bootstrap-roles.sql
 
 # Six scripts that require the marker, each with the refusal text expected when the marker /
 # database identity is wrong. Args: GROUP PREFIX CLUSTER DBNAME
@@ -417,6 +439,39 @@ case "$cmd" in
     marker_scripts_refuse M-1/N N port "$DB"
     ;;
 
+  case-wrong-port)
+    # W (PR #74 follow-up): dedicated data directory, sole database, the ci-rls marker set BY
+    # HAND (mark-instance refused it in case N), but server port 5439. Every later script now
+    # refuses on its own port check - not on a missing marker. The window is opened by hand so
+    # the apply's port check is what refuses; it is closed and the marker reset afterwards.
+    admin_set_marker port 'telvyn-e2e/ci-rls'; echo "SETUP: marker telvyn-e2e/ci-rls set by hand on the port-5439 cluster"
+    refuse M-1/W W-roles port admin "$DB" "$ABORT_PORT" -- -f "$SQL/ci-rls-roles.sql"
+    admin_create_rls_roles port; echo "SETUP: RLS roles created by hand (roles script refused)"
+    refuse M-1/W W-window-pre port admin "$DB" "$ABORT_PORT" -- -f "$SQL/ci-rls-window-pre.sql"
+    admin_open_window port; echo "SETUP: window memberships granted by hand (window-pre refused)"
+    refuse M-1/W W-apply-window-open port telvyn_migrator "$DB" "$ABORT_PORT" -- -1 -f "$SQL/ci-rls-apply.sql"
+    refuse M-1/W W-window-post port admin "$DB" "$ABORT_PORT" -- -f "$SQL/ci-rls-window-post.sql"
+    refuse M-1/W W-fixtures port admin "$DB" "$ABORT_PORT" -- -1 -f "$SQL/ci-rls-fixtures.sql"
+    refuse M-1/W W-checks port admin "$DB" "$CHECK_PORT" -- -f "$SQL/ci-rls-checks.sql"
+    admin_close_window port
+    apsql port -c "ALTER DATABASE $DB RESET telvyn.e2e_instance"
+    echo "SETUP: window closed and marker reset by hand"
+    ;;
+
+  case-bootstrap-server)
+    # B (PR #74 follow-up): server-identity guard (d) of the SHARED scripts/db/ci-bootstrap-roles.sql
+    # (also run by ci.yml, web-acceptance.yml, ws-env.ps1 and the local verification runbooks).
+    # Positive: a cluster holding only telvyn* databases (the shape of verify-clean with its
+    # scratch databases) is accepted. Negative: once a non-Telvyn database exists, the script
+    # refuses - on a fresh database and on a re-run - before any role, grant or ACL change.
+    apsql port -c "CREATE DATABASE telvyn_gn_scratch"; echo "SETUP: database telvyn_gn_scratch"
+    succeed BOOT/B B-telvyn-only-cluster port admin telvyn_gn_scratch GRANT changed -- -v ci_ephemeral=1 -v db_name=telvyn_gn_scratch -f "$BOOT"
+    apsql port -c "CREATE DATABASE gn_foreign_project" -c "CREATE DATABASE telvyn_gn_scratch2"
+    echo "SETUP: non-Telvyn database gn_foreign_project + fresh database telvyn_gn_scratch2"
+    refuse BOOT/B B-foreign-db-fresh port admin telvyn_gn_scratch2 "$BOOT_FOREIGN" -- -v ci_ephemeral=1 -v db_name=telvyn_gn_scratch2 -f "$BOOT"
+    refuse BOOT/B B-foreign-db-rerun port admin telvyn_gn_scratch "$BOOT_FOREIGN" -- -v ci_ephemeral=1 -v db_name=telvyn_gn_scratch -f "$BOOT"
+    ;;
+
   positive)
     # Positive control on the dedicated cluster: the same scripts succeed, in lane order.
     succeed M-1/POS POS-mark good admin "$DB" CI_RLS_INSTANCE_MARKER_OK changed -- -v ci_rls=1 -f "$SQL/ci-rls-mark-instance.sql"
@@ -521,8 +576,9 @@ case "$cmd" in
     ;;
 
   hba-default)
-    # The image-default pg_hba (the shape of the rls-gates service and of Launch Control
-    # clusters): record it. It holds trust rules for the container's local socket and
+    # The image-default pg_hba (the stock postgres image; Launch Control clusters before
+    # WS-ENV-HBA hardening; the rls-gates service no longer uses it - it is initialised with
+    # scram-sha-256 and asserted in that job): record it. It holds trust rules for the container's local socket and
     # loopback, so NO local or in-container loopback login is attempted there. Runner TCP
     # connections arrive through the port mapping from a non-loopback address; prove that
     # path requires a password for every LOGIN role (after asserting no trust rule matches it).
@@ -556,8 +612,9 @@ case "$cmd" in
     } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
     echo "PASS=$pass FAIL=$fail OTHER=$other"
     # Review L3: the expected total is pinned, so a silently skipped group fails the job.
-    if [ "$fail" -ne 0 ] || [ "$pass" -ne "${EXPECTED_PASS:-154}" ]; then
-      echo "FAIL: expected PASS=${EXPECTED_PASS:-154} FAIL=0"; exit 1
+    # 154 (PR #74) + 6 (case W) + 3 (case B) = 163.
+    if [ "$fail" -ne 0 ] || [ "$pass" -ne "${EXPECTED_PASS:-163}" ]; then
+      echo "FAIL: expected PASS=${EXPECTED_PASS:-163} FAIL=0"; exit 1
     fi
     ;;
 

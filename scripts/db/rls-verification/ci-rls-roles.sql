@@ -21,6 +21,13 @@ BEGIN
      OR current_setting('telvyn.e2e_instance', true) IS DISTINCT FROM 'telvyn-e2e/ci-rls' THEN
     RAISE EXCEPTION 'ABORT: not the marked ci-rls verification database; refusing';
   END IF;
+  -- Designated instance (PR #74 follow-up): the server-port rule of ci-rls-mark-instance.sql,
+  -- so a marker set by hand on a cluster with another server port is refused as well.
+  -- `port` is the server's own port inside its container (the lane service: 5432), whatever
+  -- host port publishes it, and is readable by every role (also the migrator login).
+  IF current_setting('port') IS DISTINCT FROM '5432' THEN
+    RAISE EXCEPTION 'ABORT: not the designated ci-rls server port; refusing';
+  END IF;
   IF current_setting('server_version_num')::int < 180000 THEN
     RAISE EXCEPTION 'ABORT: PostgreSQL % (< 18); refusing', current_setting('server_version');
   END IF;
