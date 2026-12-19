@@ -145,7 +145,9 @@ this cluster, run as `telvyn` through `docker exec` into the verify container):
 
 1. `docker compose --env-file .env.inc-db-001b-verify -p telvyn-inc-db-001b-verify -f docker-compose.local-verify.yml up -d`
 2. Confirm `telvyn_safety_verify` is empty (no user objects, no `pg_db_role_setting` rows).
-3. `scripts/db/ci-bootstrap-roles.sql` (`-v ci_ephemeral=1 -v db_name=telvyn_safety_verify`), then
+3. `ALTER DATABASE telvyn_safety_verify SET telvyn.env_identity = 'verify/local-verify'`, then
+   `scripts/db/ci-bootstrap-roles.sql` (`-v ci_ephemeral=1 -v db_name=telvyn_safety_verify
+   -v env_identity=verify/local-verify -v server_port=5432`), then
    `ALTER ROLE … PASSWORD` for `telvyn_migrator` / `telvyn_app` from the env file.
 4. `scripts/db/ledger-migration-pre.sql` (`-v db_name=telvyn_safety_verify -v allow_ci=1`).
 5. `prisma migrate deploy` and `prisma db seed` from `apps/api` with `DATABASE_URL` = the
@@ -225,8 +227,9 @@ powershell -File scripts/launch/ws-env.ps1 -Workstream ws-e -Action checks
 & .\scripts\test\e2e-local.ps1 -Profile ws-e -Files test/auth.e2e.test.ts
 ```
 
-`bootstrap` runs the CI order against a verified-empty database: `ci-bootstrap-roles.sql`
-(`ci_ephemeral=1`), `trust-roles-bootstrap.sql` (`confirm_target=1`), login passwords over stdin,
+`bootstrap` runs the CI order against a verified-empty database: the server-identity marker
+(`launch/ws-a` / `launch/ws-e`), `ci-bootstrap-roles.sql` (`ci_ephemeral=1`), `trust-roles-bootstrap.sql`
+(`confirm_target=1`), both with `env_identity` + `server_port=5432`, login passwords over stdin,
 `ledger-migration-pre.sql` (`allow_ci=1`), `prisma migrate deploy` + `db seed` as `telvyn_migrator`,
 `ledger-migration-post.sql` (always), `ci-bootstrap-grants.sql`, drift and privilege checks, then the
 instance markers. Later migrations: `-Action migrate` (additive; never a reset). A full regression is a
@@ -261,10 +264,59 @@ the roles it creates are cluster-wide. Every documented caller (CI, `ws-env.ps1`
 verify-clean and its `telvyn_*` scratch databases) already targets a Telvyn-only cluster, so no
 command changes. It is a name rule that refuses another project's cluster, not proof of isolation.
 `trust-roles-bootstrap.sql` is unchanged (it also runs on long-lived databases before a release).
+*Superseded 2026-12-20 by PR #80:* both scripts now carry the server-identity guard below.
+
+### Bootstrap server identity (S13 bootstrap-identity slice, 2026-12-20)
+
+Both role bootstraps (`ci-bootstrap-roles.sql`, `trust-roles-bootstrap.sql`) now start with the same
+**server-identity guard** (byte-identical block, pinned by `apps/api/test/rls-lane-static.unit.test.ts`).
+Before any `CREATE ROLE` / `ALTER ROLE` / `GRANT` it refuses (`RAISE EXCEPTION`, `ON_ERROR_STOP`) unless:
+
+| Check | Declared per invocation | Compared with |
+|---|---|---|
+| administrator | — | `current_user` is SUPERUSER or CREATEROLE |
+| environment | `-v env_identity=<class>/<name>`, class `ci` / `launch` / `verify` / `env` | database-level marker `telvyn.env_identity` of the connected database |
+| server port | `-v server_port=<port>` | `current_setting('port')` (the server's own port, not a published one) |
+| databases | `-v other_dbs=a,b` (default: none) | every database besides `postgres` / `template0` / `template1` and the target; an undeclared or a missing one refuses |
+| data directory | `-v system_id=<id>` — **required for class `env`** (staging / production) | `pg_control_system().system_identifier` |
+
+The marker is set once by the environment's administrator, **before** the first bootstrap:
+`ALTER DATABASE <db> SET telvyn.env_identity = '<class>/<name>'`. It is an interlock against a
+misdirected run (wrong server, port, database or cluster), not a security boundary: whoever can set
+the marker can also declare it.
+
+| Caller | Marker / declaration |
+|---|---|
+| `ci.yml`, `web-acceptance.yml` | `ci/ephemeral`, `server_port=5432` |
+| `rls-verification.yml` (rls-gates) | `ci/rls`, `server_port=5432` |
+| `ws-env.ps1 -Action bootstrap` | `launch/ws-a` / `launch/ws-e`, `server_port=5432` (set after the empty-database check) |
+| local-verify / verify-clean (runbooks above) | `verify/local-verify` / `verify/clean`, `server_port=5432`, scratch databases in `other_dbs` |
+| staging / production (`deploy/RUNBOOK_DEPLOY_ROLLBACK.md` 4.1) | `env/staging` / `env/production`, the recorded port, `other_dbs` and `system_id` from the environment record |
+
+For a deployed environment, record at provisioning: the marker value, `SHOW port`, the database list
+and `SELECT system_identifier FROM pg_control_system()`. Re-record after any cluster replacement or
+`pg_upgrade` (a new initdb gets a new identifier). A physical restore or a promoted standby keeps the
+identifier, so a restore-drill instance is told apart only by its port, marker and databases.
+Existing long-lived databases (verify-clean, local-verify, `ws-a`, `ws-e`) need the one-time marker
+before `trust-roles-bootstrap.sql` is run on them again. Executable tests: `guard-negative` job, case I
+(`scripts/db/rls-verification/guard-negative.sh case-bootstrap-identity`).
+
+Limits (independent review, 2026-12-20):
+- **Self-set markers.** For callers that set the marker immediately before declaring it (CI, web
+  acceptance, `ws-env.ps1`, the verify runbooks), the marker check proves nothing by itself. There the
+  protection is the port, the exact database set and the existing empty-database checks. The port is
+  5432 inside every Docker cluster, so ws-a and ws-e are told apart by `Assert-Identity` and the
+  container name, not by this guard. The marker matters only where it is set once beforehand
+  (long-lived and `env/*` environments).
+- **Partial `ws-env.ps1 -Action bootstrap`.** The marker is written before the role bootstraps, so if
+  a bootstrap fails, a re-run is refused (settings count 1, not 0). This fails closed. Recovery is the
+  owner-authorized guarded rebuild of that workstream database (see the ws-a rebuild evidence pattern),
+  never a manual marker removal.
 
 CI sequence (`build-test` job):
-1. `scripts/db/ci-bootstrap-roles.sql` (as `telvyn` admin, `-v ci_ephemeral=1 -v
-   db_name=telvyn`) creates `telvyn_migrator` (LOGIN, owns schema objects),
+1. After `ALTER DATABASE telvyn SET telvyn.env_identity = 'ci/ephemeral'`,
+   `scripts/db/ci-bootstrap-roles.sql` (as `telvyn` admin, `-v ci_ephemeral=1 -v db_name=telvyn
+   -v env_identity=ci/ephemeral -v server_port=5432`) creates `telvyn_migrator` (LOGIN, owns schema objects),
    `telvyn_ledger_fn` (NOLOGIN, future SECURITY DEFINER function owner — no
    privileges yet), `telvyn_app` (restricted runtime); fail-closed on unexpected
    role state; PUBLIC hardened; no blanket/default future-table grants.
@@ -323,7 +375,7 @@ column and function privileges are granted by that migration and drift-checked
 
 - **CI** (`.github/workflows/ci.yml`): after the restricted-role bootstrap, the workflow generates
   masked per-run `AUTHN_PW` / `FINANCE_PW`, runs `trust-roles-bootstrap.sql`
-  (`-v confirm_target=1 -v db_name=telvyn`), sets the passwords and exports
+  (`-v confirm_target=1 -v db_name=telvyn -v env_identity=ci/ephemeral -v server_port=5432`), sets the passwords and exports
   `CI_AUTHN_DATABASE_URL` / `CI_FINANCE_DATABASE_URL`. They are mapped to
   `AUTHN_DATABASE_URL` / `FINANCE_DATABASE_URL` **only** in the E2E-marker and E2E steps; the unit
   lane and the build never see a data-plane credential.

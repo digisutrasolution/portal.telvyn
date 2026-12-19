@@ -44,6 +44,15 @@ Format: Keep a Changelog; SemVer once releases begin.
     text was deferred (file leased) and is added by the Step 13 docs-sync PR.
 
 ### Security
+- 2026-12-20 — **fix(db): server-identity guards for the role bootstrap scripts (S13 bootstrap identity; PR #80;
+  no migration; nothing deployed). Supersedes the #78 "proposal only" note for `trust-roles-bootstrap.sql`.**
+  - `ci-bootstrap-roles.sql` and `trust-roles-bootstrap.sql` share one guard that refuses before any
+    `CREATE` / `ALTER ROLE` or `GRANT` unless the caller is SUPERUSER / CREATEROLE and declares
+    `-v env_identity` (equal to the new database-level marker `telvyn.env_identity`), `-v server_port`,
+    `-v other_dbs` (exact database set) and, for class `env` (staging / production), `-v system_id`.
+  - Callers updated: `ci.yml`, `web-acceptance.yml`, `rls-verification.yml`, `ws-env.ps1`, the
+    local-verify runbook and `deploy/RUNBOOK_DEPLOY_ROLLBACK.md` 4.1 (`docs/DEVOPS.md` "Bootstrap server identity").
+  - `guard-negative` case I: 36 executable cases on throwaway runner clusters (`EXPECTED_PASS` 163 → 199).
 - 2026-12-19 — **fix(rls): RLS lane test-environment authentication and bootstrap server guards (PR #78,
   merged 2026-12-19 as `c71e2c6`; follow-up to #74; verification only; no migration; nothing deployed).**
   - The lane's `rls-gates` service is initialised with `scram-sha-256` for local and host; a step asserts 0

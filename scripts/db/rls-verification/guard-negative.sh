@@ -6,7 +6,7 @@
 # Runs ONLY on a GitHub Actions runner (job `guard-negative` of
 # .github/workflows/rls-verification.yml). It starts its OWN throwaway Docker PostgreSQL 18
 # clusters (same image as the lane's service), published on 127.0.0.1:55441..55444 of the
-# runner, and talks to nothing else: never a protected port, never a developer machine, never
+# runner (boot: 55445), and talks to nothing else: never a protected port, never a developer machine, never
 # the lane's own service. Nothing here is a migration or touches any long-lived database.
 #
 # Clusters (all disposable, removed by `cleanup`):
@@ -17,7 +17,12 @@
 #   extradb  dedicated PGDATA but a second database exists. Case X.
 #   port     dedicated PGDATA, server port 5439 (not the designated instance). Case N, then
 #            case W (marker set by hand: every later script refuses on its own port check),
-#            then case B (server-identity guard of the shared scripts/db/ci-bootstrap-roles.sql).
+#            then case I's forged-marker probes, then case B (server-identity guard (d) of the
+#            shared scripts/db/ci-bootstrap-roles.sql).
+#   boot     dedicated PGDATA, scram, sole database, NEVER bootstrapped by `prime`: case I
+#            (S13 bootstrap identity) - the server-identity declaration of BOTH role bootstraps
+#            (ci-bootstrap-roles.sql, trust-roles-bootstrap.sql) refused before any role exists,
+#            then the positive controls, then non-administrator attempts.
 #
 # Every refusal case: snapshot (roles + attributes, memberships, databases, database-level
 # settings incl. the marker, and the schemas / relations / ACLs / policies / functions / row
@@ -46,7 +51,7 @@ export PGCONNECT_TIMEOUT=10
 
 host_port() {
   case "$1" in
-    good) echo 55441 ;; pgdata) echo 55442 ;; extradb) echo 55443 ;; port) echo 55444 ;;
+    good) echo 55441 ;; pgdata) echo 55442 ;; extradb) echo 55443 ;; port) echo 55444 ;; boot) echo 55445 ;;
     *) echo "guard-negative: unknown cluster '$1'" >&2; exit 2 ;;
   esac
 }
@@ -54,7 +59,7 @@ container_port() { if [ "$1" = port ]; then echo 5439; else echo 5432; fi; }
 assert_port_safe() {
   case "$1" in
     5432|5433|5434|6379|6380|6381) echo "guard-negative: refusing protected port $1"; exit 1 ;;
-    5544[1-4]) ;;
+    5544[1-5]) ;;
     *) echo "guard-negative: refusing unexpected port $1"; exit 1 ;;
   esac
 }
@@ -298,6 +303,20 @@ ABORT_PORT='ABORT: not the designated ci-rls server port; refusing'
 CHECK_PORT='CI_RLS_CHECK: not the designated ci-rls server port'
 BOOT_FOREIGN='ABORT: the cluster holds a non-Telvyn database (gn_foreign_project); refusing CI bootstrap on a shared cluster.'
 BOOT=scripts/db/ci-bootstrap-roles.sql
+BOOT_TR=scripts/db/trust-roles-bootstrap.sql
+ID_P='ABORT: bootstrap identity:'
+CLUSTERS='good pgdata extradb port boot'
+
+# S13 bootstrap identity: run BOTH role bootstraps with the same server-identity declaration and
+# assert each refuses (text, non-zero exit, identical state).
+# Args: GROUP ID CLUSTER LOGIN DECLARED_DB EXPECTED -- declaration args
+id_both() {
+  local g=$1 id=$2 c=$3 login=$4 dbdecl=$5 expect=$6; shift 7
+  refuse "$g" "$id-cb" "$c" "$login" "$DB" "$expect" -- -v ci_ephemeral=1 -v "db_name=$dbdecl" "$@" -f "$BOOT"
+  refuse "$g" "$id-tr" "$c" "$login" "$DB" "$expect" -- -v confirm_target=1 -v "db_name=$dbdecl" "$@" -f "$BOOT_TR"
+}
+set_identity() { apsql "$1" -c "ALTER DATABASE ${3:-$DB} SET telvyn.env_identity = '$2'"; }
+sysid() { apsql "$1" -At -c "SELECT system_identifier FROM pg_control_system()"; }
 
 # Six scripts that require the marker, each with the refusal text expected when the marker /
 # database identity is wrong. Args: GROUP PREFIX CLUSTER DBNAME
@@ -315,7 +334,7 @@ cmd=${1:-}
 shift || true
 case "$cmd" in
   start)
-    for c in good pgdata extradb port; do
+    for c in $CLUSTERS; do
       hp=$(host_port "$c"); assert_port_safe "$hp"
       args=(-d --name "gn-$c" -e POSTGRES_USER=telvyn -e "POSTGRES_PASSWORD=$ADMIN_PW" -e "POSTGRES_DB=$DB"
             -p "127.0.0.1:$hp:$(container_port "$c")")
@@ -325,7 +344,7 @@ case "$cmd" in
       if [ "$c" = port ]; then args+=(-e PGPORT=5439); fi
       docker run "${args[@]}" "$IMAGE" > /dev/null
     done
-    for c in good pgdata extradb port; do
+    for c in $CLUSTERS; do
       ok=0
       for _ in $(seq 1 60); do
         if psql "$(admin_url "$c")" -X -Atqc 'SELECT 1' > /dev/null 2>&1; then ok=1; break; fi
@@ -346,8 +365,12 @@ case "$cmd" in
     # rls-gates job runs them (bootstrap roles, ledger window, migrate as telvyn_migrator).
     c=$1; depth=${2:-full}
     A=$(admin_url "$c")
-    setup "$c: ci-bootstrap-roles" psql "$A" -X -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=$DB -f scripts/db/ci-bootstrap-roles.sql
-    setup "$c: trust-roles-bootstrap" psql "$A" -X -v ON_ERROR_STOP=1 -v confirm_target=1 -v db_name=$DB -f scripts/db/trust-roles-bootstrap.sql
+    if [ "$c" = boot ]; then echo "prime: the boot cluster is never primed (case I)"; exit 2; fi
+    # S13 bootstrap identity: designate the database, then declare it to both bootstraps.
+    setup "$c: server-identity marker" set_identity "$c" "ci/gn-$c"
+    ID=(-v "env_identity=ci/gn-$c" -v "server_port=$(container_port "$c")")
+    setup "$c: ci-bootstrap-roles" psql "$A" -X -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=$DB "${ID[@]}" -f scripts/db/ci-bootstrap-roles.sql
+    setup "$c: trust-roles-bootstrap" psql "$A" -X -v ON_ERROR_STOP=1 -v confirm_target=1 -v db_name=$DB "${ID[@]}" -f scripts/db/trust-roles-bootstrap.sql
     : > "$STATE/$c.pw"
     for r in telvyn_migrator telvyn_app telvyn_authn telvyn_finance; do set_pw "$c" "$r"; done
     if [ "$depth" != light ]; then
@@ -465,11 +488,73 @@ case "$cmd" in
     # scratch databases) is accepted. Negative: once a non-Telvyn database exists, the script
     # refuses - on a fresh database and on a re-run - before any role, grant or ACL change.
     apsql port -c "CREATE DATABASE telvyn_gn_scratch"; echo "SETUP: database telvyn_gn_scratch"
-    succeed BOOT/B B-telvyn-only-cluster port admin telvyn_gn_scratch GRANT changed -- -v ci_ephemeral=1 -v db_name=telvyn_gn_scratch -f "$BOOT"
+    set_identity port ci/gn-scratch telvyn_gn_scratch; echo "SETUP: server-identity marker ci/gn-scratch on telvyn_gn_scratch"
+    succeed BOOT/B B-telvyn-only-cluster port admin telvyn_gn_scratch GRANT changed -- -v ci_ephemeral=1 -v db_name=telvyn_gn_scratch \
+      -v env_identity=ci/gn-scratch -v server_port=5439 -v other_dbs=telvyn_rls_verify -f "$BOOT"
     apsql port -c "CREATE DATABASE gn_foreign_project" -c "CREATE DATABASE telvyn_gn_scratch2"
     echo "SETUP: non-Telvyn database gn_foreign_project + fresh database telvyn_gn_scratch2"
     refuse BOOT/B B-foreign-db-fresh port admin telvyn_gn_scratch2 "$BOOT_FOREIGN" -- -v ci_ephemeral=1 -v db_name=telvyn_gn_scratch2 -f "$BOOT"
     refuse BOOT/B B-foreign-db-rerun port admin telvyn_gn_scratch "$BOOT_FOREIGN" -- -v ci_ephemeral=1 -v db_name=telvyn_gn_scratch -f "$BOOT"
+    ;;
+
+  case-bootstrap-identity)
+    # I (S13 bootstrap identity): the server-identity declaration of BOTH role bootstraps.
+    # On the never-bootstrapped `boot` cluster every refusal happens while NO telvyn role exists,
+    # so a refused run that got past the guard would have created roles (the snapshot would differ).
+    G=BOOT/I
+    BOOT_PORT=$(container_port boot) # the designated server port of the boot cluster
+    OK=(-v env_identity=ci/gn-boot -v "server_port=$BOOT_PORT")
+    if [ "$(apsql boot -At -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'telvyn\_%'")" != 0 ]; then
+      echo "FAIL: the boot cluster already holds telvyn_* roles"; exit 1
+    fi
+    id_both $G I-no-declaration boot admin "$DB" "$ID_P declare -v env_identity=<class>/<name> and -v server_port=<port>; refusing." --
+    id_both $G I-port-not-declared boot admin "$DB" "$ID_P declare -v env_identity=<class>/<name> and -v server_port=<port>; refusing." -- -v env_identity=ci/gn-boot
+    id_both $G I-unknown-class boot admin "$DB" "$ID_P env_identity prod/gn-boot is not ci|launch|verify|env/<name>; refusing." -- -v env_identity=prod/gn-boot -v "server_port=$BOOT_PORT"
+    id_both $G I-marker-missing boot admin "$DB" "$ID_P database marker telvyn.env_identity is <missing>, declared ci/gn-boot; refusing." -- "${OK[@]}"
+    set_identity boot ci/gn-boot; echo "SETUP: boot designated (marker ci/gn-boot on $DB)"
+    id_both $G I-marker-wrong boot admin "$DB" "$ID_P database marker telvyn.env_identity is ci/gn-boot, declared ci/gn-other; refusing." -- -v env_identity=ci/gn-other -v "server_port=$BOOT_PORT"
+    id_both $G I-wrong-db boot admin telvyn_gn_other "ABORT: connected to $DB, expected telvyn_gn_other." -- "${OK[@]}"
+    id_both $G I-wrong-port boot admin "$DB" "$ID_P server port 5432 is not the declared 5439; refusing." -- -v env_identity=ci/gn-boot -v server_port=5439
+    apsql boot -c "CREATE DATABASE telvyn_gn_extra"; echo "SETUP: extra database telvyn_gn_extra"
+    id_both $G I-extra-db boot admin "$DB" "$ID_P the cluster holds undeclared database(s) telvyn_gn_extra; refusing." -- "${OK[@]}"
+    id_both $G I-declared-db-absent boot admin "$DB" "$ID_P declared database(s) telvyn_gn_absent not on this server; refusing." -- "${OK[@]}" -v other_dbs=telvyn_gn_extra,telvyn_gn_absent
+    id_both $G I-env-no-system-id boot admin "$DB" "$ID_P class env requires -v system_id=<recorded system identifier>; refusing." -- -v env_identity=env/gn-stage -v "server_port=$BOOT_PORT" -v other_dbs=telvyn_gn_extra
+    GOOD_ID=$(sysid good); BOOT_ID=$(sysid boot)
+    [ -n "$GOOD_ID" ] && [ -n "$BOOT_ID" ] && [ "$GOOD_ID" != "$BOOT_ID" ] || { echo "FAIL: system identifiers unusable ($GOOD_ID / $BOOT_ID)"; exit 1; }
+    id_both $G I-other-instance-system-id boot admin "$DB" "$ID_P system identifier is not the declared one; refusing." -- "${OK[@]}" -v other_dbs=telvyn_gn_extra -v "system_id=$GOOD_ID"
+    if [ "$(apsql boot -At -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'telvyn\_%'")" != 0 ]; then
+      echo "FAIL: a refused bootstrap created a telvyn_* role"; exit 1
+    fi
+    # Positive controls: the correct declaration runs both bootstraps (roles created), then an
+    # env-class re-run with the recorded system identifier (the deploy shape) changes nothing.
+    succeed $G I-positive-cb boot admin "$DB" BOOTSTRAP_IDENTITY_OK changed -- -v ci_ephemeral=1 -v db_name=$DB "${OK[@]}" -v other_dbs=telvyn_gn_extra -f "$BOOT"
+    succeed $G I-positive-tr boot admin "$DB" BOOTSTRAP_IDENTITY_OK changed -- -v confirm_target=1 -v db_name=$DB "${OK[@]}" -v other_dbs=telvyn_gn_extra -f "$BOOT_TR"
+    set_identity boot env/gn-stage; echo "SETUP: boot re-designated as env/gn-stage (deploy-class marker)"
+    ENV_OK=(-v env_identity=env/gn-stage -v "server_port=$BOOT_PORT" -v other_dbs=telvyn_gn_extra)
+    succeed $G I-positive-env-cb boot admin "$DB" BOOTSTRAP_IDENTITY_OK unchanged -- -v ci_ephemeral=1 -v db_name=$DB "${ENV_OK[@]}" -v "system_id=$BOOT_ID" -f "$BOOT"
+    succeed $G I-positive-env-tr boot admin "$DB" BOOTSTRAP_IDENTITY_OK unchanged -- -v confirm_target=1 -v db_name=$DB "${ENV_OK[@]}" -v "system_id=$BOOT_ID" -f "$BOOT_TR"
+    id_both $G I-env-other-instance-system-id boot admin "$DB" "$ID_P system identifier is not the declared one; refusing." -- "${ENV_OK[@]}" -v "system_id=$GOOD_ID"
+    # Role mutation attempts by a non-administrator login with an otherwise correct declaration.
+    : > "$STATE/boot.pw"; set_pw boot telvyn_migrator; set_pw boot telvyn_app
+    for r in telvyn_migrator telvyn_app; do
+      id_both $G "I-non-admin-$r" boot "$r" "$DB" "$ID_P $r is not the bootstrap administrator (SUPERUSER or CREATEROLE); refusing." -- "${ENV_OK[@]}" -v "system_id=$BOOT_ID"
+    done
+    # OBSERVED (not counted): can a non-superuser login read the system identifier? Decides
+    # whether a managed provider's CREATEROLE administrator can use the env-class check.
+    set +e
+    o=$(psql "$(role_url boot telvyn_migrator)" -X -At -c "SELECT system_identifier FROM pg_control_system()" 2>&1); rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then obs="readable by a non-superuser login"; else obs="NOT readable by a non-superuser login: $(echo "$o" | head -1)"; fi
+    record $G I-observe-system-id-nonsuperuser boot telvyn_migrator "pg_control_system()" "recorded (OBSERVED)" "$rc" "OBSERVED $obs"
+    echo "OBSERVED: pg_control_system() $obs"
+    # Forged marker on a NON-designated instance (`port`: server port 5439, roles present): the
+    # marker of the designated instance set by hand is refused on the port, and with the port
+    # declared correctly, on the system identifier of the designated instance.
+    set_identity port ci/gn-boot; echo "SETUP: forged marker ci/gn-boot set by hand on the port-5439 cluster"
+    id_both $G I-forged-marker-port port admin "$DB" "$ID_P server port 5439 is not the declared 5432; refusing." -- "${OK[@]}"
+    set_identity port env/gn-stage; echo "SETUP: forged marker env/gn-stage set by hand on the port-5439 cluster"
+    id_both $G I-forged-marker-system-id port admin "$DB" "$ID_P system identifier is not the declared one; refusing." -- -v env_identity=env/gn-stage -v server_port=5439 -v "system_id=$BOOT_ID"
+    set_identity port ci/gn-port; echo "SETUP: port cluster marker restored to ci/gn-port"
     ;;
 
   positive)
@@ -612,14 +697,14 @@ case "$cmd" in
     } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
     echo "PASS=$pass FAIL=$fail OTHER=$other"
     # Review L3: the expected total is pinned, so a silently skipped group fails the job.
-    # 154 (PR #74) + 6 (case W) + 3 (case B) = 163.
-    if [ "$fail" -ne 0 ] || [ "$pass" -ne "${EXPECTED_PASS:-163}" ]; then
-      echo "FAIL: expected PASS=${EXPECTED_PASS:-163} FAIL=0"; exit 1
+    # 154 (PR #74) + 6 (case W) + 3 (case B) = 163; + 36 (case I: 18 per bootstrap) = 199.
+    if [ "$fail" -ne 0 ] || [ "$pass" -ne "${EXPECTED_PASS:-199}" ]; then
+      echo "FAIL: expected PASS=${EXPECTED_PASS:-199} FAIL=0"; exit 1
     fi
     ;;
 
   cleanup)
-    for c in good pgdata extradb port; do docker rm -f "gn-$c" > /dev/null 2>&1 || true; done
+    for c in $CLUSTERS; do docker rm -f "gn-$c" > /dev/null 2>&1 || true; done
     rm -f "$STATE"/*.pw
     ;;
 

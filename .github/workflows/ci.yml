@@ -125,11 +125,18 @@ jobs:
           echo "::add-mask::$AUTHN_PW"
           echo "::add-mask::$FINANCE_PW"
           # Create the three roles in the verified FRESH ephemeral CI database.
+          # Server-identity declaration (S13 bootstrap identity): mark this ephemeral
+          # service's database, then declare the same identity, its server port and its
+          # (empty) list of other databases to both role bootstraps.
+          psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 \
+            -c "ALTER DATABASE telvyn SET telvyn.env_identity = 'ci/ephemeral'"
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v ci_ephemeral=1 -v db_name=telvyn \
+            -v env_identity=ci/ephemeral -v server_port=5432 \
             -f scripts/db/ci-bootstrap-roles.sql
           # Phase 13-3A (ADR-0023 TB-R1): the authentication-trust and financial
           # runtime identities (restricted, no memberships) - before the migration.
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -v confirm_target=1 -v db_name=telvyn \
+            -v env_identity=ci/ephemeral -v server_port=5432 \
             -f scripts/db/trust-roles-bootstrap.sql
           # Set per-run passwords on the four login roles.
           psql "$CI_PG_ADMIN_URL" -v ON_ERROR_STOP=1 \

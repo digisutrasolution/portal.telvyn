@@ -351,14 +351,20 @@ and changes no production path.
   refused, with identical state, on a fresh database and on a re-run once a non-Telvyn database
   existed (3 cases); the required `ci.yml` job (run 50511649566) and `web-acceptance.yml` (run
   50511649570) ran it unchanged on their services, both success. It is a name rule that refuses another project's cluster, not proof that a Telvyn
-  cluster is disposable. `trust-roles-bootstrap.sql` is **not changed** (open, proposal): it is a
+  cluster is disposable. `trust-roles-bootstrap.sql` is **not changed** here (open, proposal; *superseded 2026-12-20 by PR #80*, which guards both scripts): it is a
   deploy prerequisite on long-lived, staging and production databases
   (`docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` 4.1), so a disposable/dev-only guard would break the
   documented release procedure, and a name rule could refuse managed-provider maintenance
   databases. Proposal: an explicit per-environment server-identity declaration (e.g. the
   operator passes the expected `system_identifier` recorded for that environment, CI/dev callers
   a `ci_ephemeral`-style class flag), adopted with the deploy runbook and `ws-env.ps1` in one
-  owner-approved change.
+  owner-approved change. *Evidence note 2026-12-20 (S13 bootstrap-identity slice, PR #80, draft;
+  this ADR stays Proposed):* implemented in that shape for **both** role bootstraps - a byte-identical
+  guard refuses before any role change unless the caller is SUPERUSER / CREATEROLE and declares
+  `env_identity` (equal to the database-level marker `telvyn.env_identity`), `server_port`, the
+  cluster's other databases and, for class `env`, the recorded `system_identifier`; CI, `ws-env.ps1`,
+  the verification runbooks and `RUNBOOK_DEPLOY_ROLLBACK.md` 4.1 pass it (`docs/DEVOPS.md` "Bootstrap
+  server identity"). Executable cases: `guard-negative` job, case I (results in the PR).
 - **Login authentication (review L-1), EXECUTED in the same job** (89 cases passed) on a cluster initialised with
   `--auth-local=scram-sha-256 --auth-host=scram-sha-256` (asserted first: 0 `trust` rules in
   `pg_hba_file_rules`): for each of the 6 LOGIN roles, login without a password was refused over

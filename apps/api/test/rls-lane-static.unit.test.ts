@@ -145,6 +145,57 @@ describe("RLS verification SQL", () => {
     expect(guard).toBeLessThan(src.search(/^REVOKE ALL ON DATABASE/m));
   });
 
+  // S13 bootstrap identity: both role bootstraps carry the same server-identity guard, before any
+  // cluster-wide role change, and every caller in the repository passes the declaration.
+  const GUARD_BEGIN = "-- BEGIN SERVER-IDENTITY GUARD";
+  const GUARD_END = "-- END SERVER-IDENTITY GUARD";
+  const BOOTSTRAPS = ["scripts/db/ci-bootstrap-roles.sql", "scripts/db/trust-roles-bootstrap.sql"];
+  const guardOf = (raw: string) => {
+    const src = raw.replace(/\r\n/g, "\n");
+    return src.slice(src.indexOf(GUARD_BEGIN), src.indexOf(GUARD_END));
+  };
+
+  it("both role bootstraps carry the identical server-identity guard before any role change", () => {
+    const [a, b] = BOOTSTRAPS.map((f) => read(path.join(ROOT, f)));
+    expect(guardOf(a).length).toBeGreaterThan(500);
+    expect(guardOf(a)).toBe(guardOf(b));
+    for (const src of [a, b]) {
+      const end = src.indexOf(GUARD_END);
+      expect(src.indexOf(GUARD_BEGIN)).toBeGreaterThan(-1);
+      for (const change of [/^\s*(EXECUTE format\('|)CREATE ROLE /m, /^\s*(EXECUTE format\('|)ALTER ROLE /m, /^GRANT /m, /^REVOKE /m]) {
+        const at = src.search(change);
+        if (at > -1) expect(end).toBeLessThan(at);
+      }
+      const g = guardOf(src);
+      expect(g).toContain("(rolsuper OR rolcreaterole)");
+      expect(g).toContain("current_setting('port') IS DISTINCT FROM v_port");
+      expect(g).toContain("split_part(c, '=', 1) = 'telvyn.env_identity'");
+      expect(g).toContain("FROM pg_control_system()");
+      expect(g).toMatch(/v_ident LIKE 'env\/%' AND v_sysid = ''/);
+    }
+  });
+
+  it("every repository caller of the role bootstraps passes the server-identity declaration", () => {
+    const callers = [
+      ".github/workflows/ci.yml",
+      ".github/workflows/web-acceptance.yml",
+      ".github/workflows/rls-verification.yml",
+      "scripts/launch/ws-env.ps1",
+    ];
+    for (const f of callers) {
+      const src = read(path.join(ROOT, f)).replace(/\r\n/g, "\n");
+      for (const m of src.matchAll(/(ci-bootstrap-roles|trust-roles-bootstrap)\.sql/g)) {
+        // Path filters and comments name the files without running them.
+        const line = src.slice(src.lastIndexOf("\n", m.index) + 1, src.indexOf("\n", m.index));
+        if (!/-f |-File /.test(line)) continue;
+        const call = src.slice(Math.max(0, m.index! - 400), m.index! + 40);
+        expect(call, `${f}: ${line.trim()}`).toMatch(/env_identity=/);
+        expect(call, `${f}: ${line.trim()}`).toMatch(/server_port=/);
+      }
+      expect(src).toMatch(/SET telvyn\.env_identity = '/);
+    }
+  });
+
   it("the workflow runs the ephemeral service on the dedicated data directory and checks it before any bootstrap", () => {
     const wf = read(path.join(ROOT, ".github/workflows/rls-verification.yml"));
     expect(wf).toContain(`PGDATA: ${DEDICATED_PGDATA}`);
@@ -174,7 +225,7 @@ describe("RLS verification SQL", () => {
     expect(sh.indexOf('if [ "${GITHUB_ACTIONS:-}" != "true" ]')).toBeLessThan(sh.indexOf("docker run"));
     expect(sh).not.toMatch(/(localhost|127\.0\.0\.1):(543[2-6]|638[0-3])\b/);
     expect(sh).not.toMatch(/port=(543[2-4]|638[01])\b/);
-    expect([...sh.matchAll(/\b(5544\d)\b/g)].map((m) => m[1]).every((p) => /^5544[1-4]$/.test(p))).toBe(true);
+    expect([...sh.matchAll(/\b(5544\d)\b/g)].map((m) => m[1]).every((p) => /^5544[1-5]$/.test(p))).toBe(true);
     // Never trust auth as a login shortcut: no POSTGRES_HOST_AUTH_METHOD and no trust rule written.
     expect(sh).not.toMatch(/POSTGRES_HOST_AUTH_METHOD|pg_hba\.conf/);
     expect(wf).toContain("\n  guard-negative:\n");
@@ -182,7 +233,8 @@ describe("RLS verification SQL", () => {
     // PR #74 follow-up cases and the pinned total (review L3).
     expect(wf).toContain("bash \"$GN\" case-wrong-port");
     expect(wf).toContain("bash \"$GN\" case-bootstrap-server");
-    expect(sh).toContain('"${EXPECTED_PASS:-163}"');
+    expect(wf).toContain("bash \"$GN\" case-bootstrap-identity");
+    expect(sh).toContain('"${EXPECTED_PASS:-199}"');
   });
 
   it("no RLS migration is added to prisma/migrations", () => {

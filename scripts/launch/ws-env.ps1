@@ -38,8 +38,8 @@ $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $repo
 
 $cfgs = @{
-  'ws-a' = @{ pg = 5437; redis = 6384; db = 'telvyn_ws_a'; project = 'telvyn-ws-a'; marker = 'telvyn-launch/ws-a' }
-  'ws-e' = @{ pg = 5438; redis = 6385; db = 'telvyn_ws_e'; project = 'telvyn-ws-e'; marker = 'telvyn-launch/ws-e' }
+  'ws-a' = @{ pg = 5437; redis = 6384; db = 'telvyn_ws_a'; project = 'telvyn-ws-a'; marker = 'telvyn-launch/ws-a'; identity = 'launch/ws-a' }
+  'ws-e' = @{ pg = 5438; redis = 6385; db = 'telvyn_ws_e'; project = 'telvyn-ws-e'; marker = 'telvyn-launch/ws-e'; identity = 'launch/ws-e' }
 }
 $c = $cfgs[$Workstream]
 $envFile = ".env.$Workstream"; $compose = "docker-compose.$Workstream.yml"
@@ -328,8 +328,13 @@ switch ($Action) {
     Assert-Identity
     $objs = Invoke-Admin -Sql "SELECT (SELECT count(*) FROM pg_class k JOIN pg_namespace n ON n.oid = k.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema','pg_toast')) || '|' || (SELECT count(*) FROM pg_db_role_setting) || '|' || (SELECT count(*) FROM pg_roles WHERE rolname IN ('telvyn_migrator','telvyn_app','telvyn_authn','telvyn_finance','telvyn_ledger_fn','telvyn_fin_gov'))" -Quiet
     if ($objs -ne '0|0|0') { "REFUSED: $($c.db) is not an empty, never-bootstrapped database (objects|settings|roles = $objs). Use -Action migrate for additive changes."; exit 3 }
-    '== CI role bootstrap'; Invoke-Admin -File scripts/db/ci-bootstrap-roles.sql -Vars @('ci_ephemeral=1', "db_name=$($c.db)")
-    '== trust roles (ADR-0023 TB-R1)'; Invoke-Admin -File scripts/db/trust-roles-bootstrap.sql -Vars @('confirm_target=1', "db_name=$($c.db)")
+    # Server-identity declaration (S13 bootstrap identity): mark the verified-empty database, then
+    # declare that identity, the container's server port 5432 and no other database to both role
+    # bootstraps; they refuse before any role change if the live server differs.
+    '== server-identity marker'; $null = Invoke-Admin -Sql "ALTER DATABASE $($c.db) SET telvyn.env_identity = '$($c.identity)'" -Quiet
+    $idVars = @("env_identity=$($c.identity)", 'server_port=5432')
+    '== CI role bootstrap'; Invoke-Admin -File scripts/db/ci-bootstrap-roles.sql -Vars (@('ci_ephemeral=1', "db_name=$($c.db)") + $idVars)
+    '== trust roles (ADR-0023 TB-R1)'; Invoke-Admin -File scripts/db/trust-roles-bootstrap.sql -Vars (@('confirm_target=1', "db_name=$($c.db)") + $idVars)
     '== login passwords (stdin; not shown)'
     $pw = "ALTER ROLE telvyn_migrator PASSWORD '$($kv.MIGRATOR_PASSWORD)'; ALTER ROLE telvyn_app PASSWORD '$($kv.APP_PASSWORD)'; ALTER ROLE telvyn_authn PASSWORD '$($kv.AUTHN_PASSWORD)'; ALTER ROLE telvyn_finance PASSWORD '$($kv.FINANCE_PASSWORD)';"
     $null = Invoke-Admin -Sql $pw -Quiet -Secret; $pw = $null
