@@ -111,6 +111,40 @@ describe("RLS verification SQL", () => {
     expect(src.search(DB_SET_GUARD)).toBeLessThan(change);
   });
 
+  // PR #74 follow-up: a marker set by hand on a cluster with another server port is refused by
+  // every script, not only by the mark script.
+  const PORT_GUARD = "IF current_setting('port') IS DISTINCT FROM '5432' THEN";
+  it.each(sqlFiles.filter((f) => f !== "ci-rls-mark-instance.sql"))("%s: refuses any server port but the designated 5432", (f) => {
+    const src = read(path.join(SQL_DIR, f));
+    expect(src).toContain(PORT_GUARD);
+    // Inside the first guard block, right after the database / marker check.
+    expect(src.indexOf(PORT_GUARD)).toBeGreaterThan(src.indexOf("IS DISTINCT FROM 'telvyn-e2e/ci-rls'"));
+    expect(src.indexOf(PORT_GUARD)).toBeLessThan(src.indexOf("END $$;"));
+  });
+
+  it("the rls-gates service has no trust rule and asserts it before any role login", () => {
+    const wf = read(path.join(ROOT, ".github/workflows/rls-verification.yml"));
+    const gates = wf.slice(wf.indexOf("\n  rls-gates:\n"), wf.indexOf("\n  guard-negative:\n"));
+    expect(gates).toContain('POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"');
+    expect(gates).not.toMatch(/POSTGRES_HOST_AUTH_METHOD/);
+    const assertAt = gates.indexOf("- name: Assert test-environment authentication");
+    expect(assertAt).toBeGreaterThan(-1);
+    expect(gates.indexOf("FILTER (WHERE auth_method = 'trust')")).toBeGreaterThan(assertAt);
+    expect(gates.indexOf("inet_client_addr()")).toBeGreaterThan(assertAt);
+    // Before the bootstrap, the password step and the first per-role login (migrate deploy).
+    expect(assertAt).toBeLessThan(gates.indexOf("-f scripts/db/ci-bootstrap-roles.sql"));
+    expect(assertAt).toBeLessThan(gates.indexOf("- name: Per-run login passwords"));
+    expect(assertAt).toBeLessThan(gates.indexOf("prisma migrate deploy"));
+  });
+
+  it("the shared ci-bootstrap-roles.sql refuses a cluster holding a non-Telvyn database before any role change", () => {
+    const src = read(path.join(ROOT, "scripts/db/ci-bootstrap-roles.sql"));
+    const guard = src.search(/AND left\(datname, 6\) <> 'telvyn'\) THEN\s+RAISE EXCEPTION 'ABORT: the cluster holds a non-Telvyn database/);
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(src.search(/^\s*CREATE ROLE /m));
+    expect(guard).toBeLessThan(src.search(/^REVOKE ALL ON DATABASE/m));
+  });
+
   it("the workflow runs the ephemeral service on the dedicated data directory and checks it before any bootstrap", () => {
     const wf = read(path.join(ROOT, ".github/workflows/rls-verification.yml"));
     expect(wf).toContain(`PGDATA: ${DEDICATED_PGDATA}`);
@@ -145,6 +179,10 @@ describe("RLS verification SQL", () => {
     expect(sh).not.toMatch(/POSTGRES_HOST_AUTH_METHOD|pg_hba\.conf/);
     expect(wf).toContain("\n  guard-negative:\n");
     expect(wf).toContain("bash \"$GN\" positive");
+    // PR #74 follow-up cases and the pinned total (review L3).
+    expect(wf).toContain("bash \"$GN\" case-wrong-port");
+    expect(wf).toContain("bash \"$GN\" case-bootstrap-server");
+    expect(sh).toContain('"${EXPECTED_PASS:-163}"');
   });
 
   it("no RLS migration is added to prisma/migrations", () => {
