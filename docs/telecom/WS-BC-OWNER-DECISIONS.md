@@ -7,6 +7,17 @@ signalling/media; no HTTP proxy; no business logic or static dialplans in media 
 policy** (OD-C02…C09, C12, C17). Where WS-B/WS-C recommend a non-monetary engineering option, it is marked
 *proposed default* and still needs approval.
 
+> **Update 2026-12-15 (Step 13, Proposed — no row accepted by this note):**
+> - **OD-C17 design direction — owner-approved** (recorded verbatim; the OD-C17 row itself, its form and
+>   its sub-decisions stay open): "A valid and sufficiently fresh cost estimate must be available before a
+>   billable prepaid call is admitted. Missing, invalid, stale or unsupported estimates must not silently
+>   become zero-cost calls. Fail closed for billable prepaid admission when required rating information is
+>   unavailable." The OD-C17 candidate text below is corrected to match the code on `main`.
+> - The owner's stated directions for OD-C01, OD-C05 (renewable; the 60-second window is **not** accepted),
+>   OD-C06 and OD-C17 are mapped to the quoted candidates in ADR-0033 "Step 13 proposed directions", with
+>   the exact acceptance questions (Q1–Q14). Designs: `CUSTOMER-SELL-TARIFF-FOUNDATION.md`,
+>   `RESERVATION-RENEWAL-DESIGN.md` (this folder). Nothing is decided until the owner answers them.
+
 ## A. Prerequisites outside WS-B/WS-C (block any traffic)
 
 | Id | Decision | Owner of design |
@@ -14,7 +25,7 @@ policy** (OD-C02…C09, C12, C17). Where WS-B/WS-C recommend a non-monetary engi
 | P-1 | Launch market(s) → regulatory surface (STIR/SHAKEN, emergency services, porting/LOA, KYC, robocall mitigation) | owner + compliance |
 | P-2 | Carrier(s) for termination/origination and DID supply | owner |
 | P-3 | Hosting provider / sites (ADR-0031) — must allow direct public IPs and L3/L4-only protection | WS-F |
-| P-4 | Billing gate: UsageReservation design + implementation (ADR-0034) | WS-A |
+| P-4 | Billing gate: UsageReservation design + implementation (ADR-0035, reserved; formerly cited as ADR-0034) | WS-A |
 | P-5 | Toll-fraud default thresholds, high-risk destination source, kill-switch maker-checker + step-up MFA (open since 12R) | owner |
 | P-6 | Edge threat model + pen-test before any public exposure | WS-E |
 
@@ -55,7 +66,7 @@ policy** (OD-C02…C09, C12, C17). Where WS-B/WS-C recommend a non-monetary engi
 | OD-C14 | Event transport behind the outbox | PostgreSQL outbox + workers polling / Redis Streams / dedicated broker |
 | OD-C15 | Migration of the fraud authorization API to the `Money` shape | replace in place (no external consumer exists today: only E2E tests and the generated web types) / dual-accept legacy number + `Money` for a deprecation window / new `/v2` paths |
 | OD-C16 | Amount unit on the fraud boundary | integer micros (consistent with ADR-0022 R5 and the ledger) / ISO-4217 minor units (as `amountMinor` in funding) |
-| OD-C17 | Is `estimatedCost` mandatory on enforcing authorization? | required (as proposed; a missing value holds 0 today and disables spend caps for that call) / optional with a policy-defined default (a monetary policy — owner) |
+| OD-C17 | Is `estimatedCost` mandatory on enforcing authorization? | required (as proposed; as built on `main` a missing value is held and evaluated as 0, so the per-call cap can never trigger for that call and the period caps count it as 0 — they deny only when the already-reserved total exceeds the cap — corrected 2026-12-15, see ADR-0033 "Step 13 proposed directions") / optional with a policy-defined default (a monetary policy — owner) |
 
 ## D. Findings raised while drafting (SOURCE-INSPECTED; not fixed — shared files)
 
