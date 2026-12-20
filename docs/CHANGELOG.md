@@ -6,6 +6,13 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-20 — **test(rating): synthetic rating / renewal harness skeleton (Step 14 slice 8; draft PR; test
+  code only; no migration; no product-code change).** `apps/api/test/harness/rating-renewal/`: seeded call
+  generator, `RESERVATION-RENEWAL-DESIGN.md` §8.3 scenario matrix, §8.4 record types and a §8.5 evaluator
+  whose thresholds are required inputs. ADR-0033 Q10 candidates 15 / 30 / 60 / 120 / 300 s are labelled
+  `SYNTHETIC_TEST_VALUES_ONLY`. Only the existing fraud `SpendReservation` fixed-TTL lifecycle runs (small
+  smoke tests in the existing unit and guarded E2E lanes); renewal / `UsageReservation` are stubs. Benchmark
+  **NOT RUN**.
 - 2026-12-19 — **test(rls): guarded RLS verification lane (Step 13; PR #74, merged 2026-12-19 as `b5996b0`;
   verification only; no migration; nothing deployed).** RLS stays **not active** on `main`'s runtime, in the CI
   application lanes and in every deployed environment; ADR-0030 stays **Proposed**.

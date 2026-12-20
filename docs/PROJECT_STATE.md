@@ -51,6 +51,8 @@
 >   named image owner, staging, encrypted managed-database connectivity, staging E2E, a rollback rehearsal
 >   and the final image / SBOM; EXC-OS-001..006 undecided; no vulnerability exception approved. **#65**
 >   (draft) base-image evaluation — evaluation only, **never merges**.
+> - **Step 14 slice 8 (2026-12-20, draft PR, value-free):** synthetic rating / renewal harness **skeleton**
+>   (`apps/api/test/harness/rating-renewal/`); synthetic values only; the §13 Q10 benchmark is **NOT RUN**.
 > - *Historical baseline (2026-12-15):* `main` `81a0ec6` (PR #64; ADR-0034 Accepted), 54 migrations;
 >   post-merge CI run 49521268885: success. At that time #67 and #69 were open (both since merged, above).
 > - **GOV-AUTH-001 (finding, 2026-12-15):** the 2026-12-14 RECON-LOCK-001 part 2 evaluation logged in as

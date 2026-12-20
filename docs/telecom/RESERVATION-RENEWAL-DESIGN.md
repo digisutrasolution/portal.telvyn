@@ -315,6 +315,14 @@ only after the §8 measurements.
 latencies that bound the lead time and teardown guard. The harness selects **no** window. The owner
 supplies the candidate windows to evaluate; the harness reports results per candidate.
 
+> **Status (Step 14 slice 8, 2026-12-20): skeleton only.** `apps/api/test/harness/rating-renewal/`
+> holds the seeded call generator, the 8.3 matrix (every window / lead / margin / limit a required
+> `SYNTHETIC_TEST_VALUES_ONLY` input), the 8.4 record types and an 8.5 evaluator whose thresholds are
+> inputs (no defaults; refuses non-synthetic mode and "accepted" labels). Only a baseline scenario
+> (S0: the existing fraud `SpendReservation` fixed-TTL lifecycle) executes, as a small smoke test in the
+> normal unit and guarded E2E lanes. Renewal / `UsageReservation` drivers are stubs (slices 5 / 6).
+> The 8.1 environment does not exist; **no 8.3 scenario has been run and no metric is measured.**
+
 ### 8.1 Environment (constraints)
 
 - A disposable, isolated environment classified **test**, built from migrations only; never the
@@ -529,11 +537,14 @@ hold limitation (owner direction 2026-12-19).
 | 5 | **UsageReservation** — parent + segments under the D3 lock | Q3, ADR-0035 (reserved, WS-A) | 3, 4 | Separate records from fraud (§11) |
 | 6 | **Renewal protocol** on both holds; exhaustion ends the call at the current cap; prepaid fail-closed | Q3, Q4, Q5 | 1, 2, 5 | Disabled until a window is accepted with EXECUTED §8 evidence |
 | 7 | **Kill switch:** GLOBAL denies renewals and tears down live calls (EP5); **tenant-scoped termination** prepared per the ADR-0033 Q6 design note | Q6 | 6 | Tenant scope must be shown unable to affect other tenants |
-| 8 | **Synthetic harness** (§8, §13) | Q10 | can start with 5–6 | NOT RUN; no harness exists |
+| 8 | **Synthetic harness** (§8, §13) | Q10 | can start with 5–6 | Skeleton exists (Step 14, synthetic only); benchmark NOT RUN |
 | 9 | **Drain runbook update** (§5A D3 wording) when renewal ships | Q7 | 6 | Beta: live calls end at their cap |
 | 10 | **Edge-record rating ingest** | Q1 | F-BC-04, OD-B09/B11/B12, P-6 | Carrier CDRs stay reconciliation evidence |
 
-## 13. Q10 synthetic benchmark plan (NOT RUN — no harness exists)
+## 13. Q10 synthetic benchmark plan (NOT RUN — harness skeleton only)
+
+> **Status (2026-12-20):** the harness skeleton (§8 status note) labels the candidates below
+> `SYNTHETIC_TEST_VALUES_ONLY`. The benchmark is **NOT RUN**; every metric below stays NOT RUN.
 
 - **Candidate windows `W` = 15, 30, 60, 120, 300 s are SYNTHETIC BENCHMARK CANDIDATES ONLY** (owner,
   2026-12-19). They are test inputs; no result becomes a production value without a separate owner
