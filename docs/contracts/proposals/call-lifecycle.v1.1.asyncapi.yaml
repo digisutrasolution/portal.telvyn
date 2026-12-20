@@ -1,0 +1,946 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Telvyn call lifecycle events (PROPOSAL, Step 14 TS-04 — not implemented)",
+    "version": "1.1.0-proposal",
+    "x-telvyn-status": "Proposed",
+    "description": "PROPOSAL ONLY (ADR-0032 §5, ADR-0033 §2; both Proposed). Versions the CallEventEnvelope of telecom-events.v1.asyncapi.yaml (0.0.1-proposal) for the telecom.call.lifecycle channel: one closed message schema per eventType (additionalProperties: false), identities from call-identity.v1.proposal.yaml, call.admission.requested added (F-S13-TEL-01), optional private dialogHandle on call.answered. Nothing implements v1, so on acceptance this file supersedes the v1 envelope (edge-control /v1/edge/call-events then references it) and wire schemaVersion stays 1. Transport is not chosen (OD-C14). No money, tariff or duration value appears; policy values are named pending parameters. Authored in JSON syntax (valid YAML 1.2) so the CI source guard (apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts) parses it with JSON.parse and checks it structurally without adding a YAML dependency to a leased package.json.",
+    "x-telvyn-supersedes": "telecom-events.v1.asyncapi.yaml#/components/schemas/CallEventEnvelope (on acceptance only)"
+  },
+  "defaultContentType": "application/json",
+  "x-telvyn-pending-parameters": [
+    {
+      "name": "EVENT_GAP_BUFFER_WINDOW",
+      "status": "PENDING",
+      "decidedBy": "OD-B05 operational envelope (TS-04)",
+      "meaning": "How long an out-of-order lifecycle event is buffered waiting for a sequence gap to fill before EVENT_GAP is flagged and the terminal event is applied anyway."
+    },
+    {
+      "name": "RESERVATION_WINDOW",
+      "status": "PENDING",
+      "decidedBy": "ADR-0033 Q3 / Q10, OD-C05, OD-B06 (PENDING VALUE)",
+      "meaning": "Renewal segment window; governs when segment keys and call.reauthorized are used. 15/30/60/120/300 s are synthetic benchmark candidates only."
+    }
+  ],
+  "x-telvyn-semantics": {
+    "delivery": "At-least-once (edge batch POST /v1/edge/call-events with per-event results; outbox to consumers).",
+    "ordering": "Monotonic per (callSessionId, edgeNodeId) by sequence, starting at 1. No order across edge nodes; per-node streams merge by state-machine monotonicity (dmq handover).",
+    "idempotency": "eventId. Same eventId + identical canonical content = DUPLICATE (no effect). Same eventId + different content = ANOMALY EVENT_ID_REUSED (CRITICAL, never applied). Same (callSessionId, edgeNodeId, sequence) under a different eventId = ANOMALY SEQUENCE_REUSED.",
+    "gaps": "sequence > lastSeq + 1 is BUFFERED for EVENT_GAP_BUFFER_WINDOW (pending), then applied in order if the gap fills, else EVENT_GAP is flagged and a terminal event is applied anyway: finalization never waits forever on a lost intermediate event.",
+    "monotonicity": "Terminal states REJECTED, FAILED, CANCELLED, COMPLETED, TERMINATED, LOST are absorbing. A backwards transition or a second terminal is ANOMALY (recorded, never applied).",
+    "finalization": "Exactly once per session through an outbox row keyed (callSessionId, finalize): REJECTED (after a hold) / FAILED / CANCELLED -> fraud abandon; COMPLETED / TERMINATED / LOST -> fraud complete with the provisional cost (computed server-side, never carried by an event). Billing settlement only from the rated CDR (TS-10).",
+    "authority": "tenantId is taken from the admitted session row, never from an event. An event for a callSessionId with no ALLOW admission is EP8 (anomaly + CRITICAL FraudEvent). An event from a node that is neither the admitting node nor in its recorded dmq group is REJECTED + security event.",
+    "evolution": "Adding an eventType or enum value: consumers tolerate it first, producers emit it a release later. A change to the state machine or the finalization mapping is not mixed-version safe (RUNBOOK_DEPLOY_ROLLBACK.md §5A drain / §7A rollback)."
+  },
+  "channels": {
+    "callLifecycle": {
+      "address": "telecom.call.lifecycle",
+      "description": "Call/leg state transitions. Ordered per (callSessionId, edgeNodeId) by sequence.",
+      "messages": {
+        "callAdmissionRequested": {
+          "$ref": "#/components/messages/CallAdmissionRequested"
+        },
+        "callAdmitted": {
+          "$ref": "#/components/messages/CallAdmitted"
+        },
+        "callRejected": {
+          "$ref": "#/components/messages/CallRejected"
+        },
+        "callLegStateChanged": {
+          "$ref": "#/components/messages/CallLegStateChanged"
+        },
+        "callAnswered": {
+          "$ref": "#/components/messages/CallAnswered"
+        },
+        "callEnded": {
+          "$ref": "#/components/messages/CallEnded"
+        },
+        "callLost": {
+          "$ref": "#/components/messages/CallLost"
+        }
+      }
+    }
+  },
+  "operations": {
+    "publishCallLifecycle": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/callLifecycle"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/callLifecycle/messages/callAdmissionRequested"
+        },
+        {
+          "$ref": "#/channels/callLifecycle/messages/callAdmitted"
+        },
+        {
+          "$ref": "#/channels/callLifecycle/messages/callRejected"
+        },
+        {
+          "$ref": "#/channels/callLifecycle/messages/callLegStateChanged"
+        },
+        {
+          "$ref": "#/channels/callLifecycle/messages/callAnswered"
+        },
+        {
+          "$ref": "#/channels/callLifecycle/messages/callEnded"
+        },
+        {
+          "$ref": "#/channels/callLifecycle/messages/callLost"
+        }
+      ]
+    }
+  },
+  "components": {
+    "messages": {
+      "CallAdmissionRequested": {
+        "name": "call.admission.requested",
+        "payload": {
+          "$ref": "#/components/schemas/CallAdmissionRequested"
+        }
+      },
+      "CallAdmitted": {
+        "name": "call.admitted",
+        "payload": {
+          "$ref": "#/components/schemas/CallAdmitted"
+        }
+      },
+      "CallRejected": {
+        "name": "call.rejected",
+        "payload": {
+          "$ref": "#/components/schemas/CallRejected"
+        }
+      },
+      "CallLegStateChanged": {
+        "name": "call.leg.state_changed",
+        "payload": {
+          "$ref": "#/components/schemas/CallLegStateChanged"
+        }
+      },
+      "CallAnswered": {
+        "name": "call.answered",
+        "payload": {
+          "$ref": "#/components/schemas/CallAnswered"
+        }
+      },
+      "CallEnded": {
+        "name": "call.ended",
+        "payload": {
+          "$ref": "#/components/schemas/CallEnded"
+        }
+      },
+      "CallLost": {
+        "name": "call.lost",
+        "payload": {
+          "$ref": "#/components/schemas/CallLost"
+        }
+      },
+      "CallReauthorized": {
+        "name": "call.reauthorized",
+        "payload": {
+          "$ref": "#/components/schemas/CallReauthorized"
+        },
+        "x-telvyn-status": "owner-pending (OD-B06)"
+      }
+    },
+    "schemas": {
+      "CallAdmissionRequested": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "First event of a session stream (sequence 1). Emitted by the edge once the admission response has returned a callSessionId; carries the edgeCallRef so the stream joins the admission idempotency record. An admission that never returned a callSessionId produces no lifecycle event (open question OQ-1).",
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "edgeNodeId",
+          "callSessionId",
+          "sequence",
+          "sessionState",
+          "edgeCallRef",
+          "callLegId",
+          "legRole",
+          "attemptIndex"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Edge clock."
+          },
+          "receivedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
+            "x-telvyn-set-by": "server"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "sequence": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventSequence"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "call.admission.requested"
+          },
+          "sessionState": {
+            "type": "string",
+            "const": "ADMITTING"
+          },
+          "edgeCallRef": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeCallRef"
+          },
+          "callLegId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallLegId"
+          },
+          "legRole": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/LegRole"
+          },
+          "attemptIndex": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/AttemptIndex"
+          }
+        },
+        "allOf": [
+          {
+            "properties": {
+              "legRole": {
+                "const": "INGRESS"
+              },
+              "attemptIndex": {
+                "const": 0
+              }
+            }
+          }
+        ]
+      },
+      "CallAdmitted": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Admission ALLOW applied at the edge; routing starts.",
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "edgeNodeId",
+          "callSessionId",
+          "sequence",
+          "sessionState"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Edge clock."
+          },
+          "receivedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
+            "x-telvyn-set-by": "server"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "sequence": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventSequence"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "call.admitted"
+          },
+          "sessionState": {
+            "type": "string",
+            "const": "ROUTING"
+          }
+        }
+      },
+      "CallRejected": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Admission DENY / timeout / error. Terminal. After a hold, finalization = fraud abandon.",
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "edgeNodeId",
+          "callSessionId",
+          "sequence",
+          "sessionState",
+          "rejectReason"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Edge clock."
+          },
+          "receivedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
+            "x-telvyn-set-by": "server"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "sequence": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventSequence"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "call.rejected"
+          },
+          "sessionState": {
+            "type": "string",
+            "const": "REJECTED"
+          },
+          "rejectReason": {
+            "type": "string",
+            "enum": [
+              "FRAUD_DENIED",
+              "BILLING_DENIED",
+              "BILLING_GATE_UNAVAILABLE",
+              "NO_VALID_TARIFF",
+              "KILL_SWITCH",
+              "ADMISSION_TIMEOUT",
+              "ADMISSION_ERROR"
+            ]
+          },
+          "sipCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 699
+          }
+        }
+      },
+      "CallLegStateChanged": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Leg transition (CREATED → TRYING → EARLY → CONFIRMED → ENDED, or → FAILED). sessionState is the session state after applying it.",
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "edgeNodeId",
+          "callSessionId",
+          "sequence",
+          "sessionState",
+          "callLegId",
+          "legRole",
+          "attemptIndex",
+          "legState"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Edge clock."
+          },
+          "receivedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
+            "x-telvyn-set-by": "server"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "sequence": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventSequence"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "call.leg.state_changed"
+          },
+          "sessionState": {
+            "type": "string",
+            "enum": [
+              "ROUTING",
+              "PROCEEDING",
+              "ALERTING",
+              "ANSWERED"
+            ]
+          },
+          "callLegId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallLegId"
+          },
+          "legRole": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/LegRole"
+          },
+          "attemptIndex": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/AttemptIndex"
+          },
+          "legState": {
+            "type": "string",
+            "enum": [
+              "CREATED",
+              "TRYING",
+              "EARLY",
+              "CONFIRMED",
+              "ENDED",
+              "FAILED"
+            ]
+          },
+          "sipCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 699
+          }
+        }
+      },
+      "CallAnswered": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "2xx on an egress leg. dialogHandle is private-network only (TS-08 EP5 teardown).",
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "edgeNodeId",
+          "callSessionId",
+          "sequence",
+          "sessionState",
+          "callLegId",
+          "legRole",
+          "attemptIndex"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Edge clock."
+          },
+          "receivedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
+            "x-telvyn-set-by": "server"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "sequence": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventSequence"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "call.answered"
+          },
+          "sessionState": {
+            "type": "string",
+            "const": "ANSWERED"
+          },
+          "callLegId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallLegId"
+          },
+          "legRole": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/LegRole"
+          },
+          "attemptIndex": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/AttemptIndex"
+          },
+          "dialogHandle": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "hEntry",
+              "hId"
+            ],
+            "x-telvyn-network": "private-management-only",
+            "properties": {
+              "hEntry": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "hId": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            }
+          }
+        },
+        "allOf": [
+          {
+            "properties": {
+              "legRole": {
+                "const": "EGRESS"
+              },
+              "attemptIndex": {
+                "minimum": 1
+              }
+            }
+          }
+        ]
+      },
+      "CallEnded": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Terminal end of a session that the edge still holds.",
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "edgeNodeId",
+          "callSessionId",
+          "sequence",
+          "sessionState",
+          "terminationCause"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Edge clock."
+          },
+          "receivedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
+            "x-telvyn-set-by": "server"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "sequence": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventSequence"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "call.ended"
+          },
+          "sessionState": {
+            "type": "string",
+            "enum": [
+              "FAILED",
+              "CANCELLED",
+              "COMPLETED",
+              "TERMINATED"
+            ]
+          },
+          "terminationCause": {
+            "type": "string",
+            "enum": [
+              "NORMAL",
+              "CALLER_CANCEL",
+              "MAX_DURATION",
+              "KILL_SWITCH",
+              "REAUTH_DENIED",
+              "ALL_TARGETS_FAILED",
+              "EDGE_ERROR"
+            ]
+          },
+          "callLegId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallLegId"
+          },
+          "sipCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 699
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "sessionState": {
+                  "const": "TERMINATED"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "terminationCause": {
+                  "enum": [
+                    "MAX_DURATION",
+                    "KILL_SWITCH",
+                    "REAUTH_DENIED"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "sessionState": {
+                  "const": "CANCELLED"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "terminationCause": {
+                  "const": "CALLER_CANCEL"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "sessionState": {
+                  "const": "FAILED"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "terminationCause": {
+                  "enum": [
+                    "ALL_TARGETS_FAILED",
+                    "EDGE_ERROR"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "sessionState": {
+                  "const": "COMPLETED"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "terminationCause": {
+                  "const": "NORMAL"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "CallLost": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Edge node lost and dialog not recovered. Terminal, reconciled; settlement from the CDR if one arrives, else held (OD-C08).",
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "edgeNodeId",
+          "callSessionId",
+          "sequence",
+          "sessionState",
+          "terminationCause",
+          "detectedBy"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Edge clock."
+          },
+          "receivedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
+            "x-telvyn-set-by": "server"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "sequence": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventSequence"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "call.lost"
+          },
+          "sessionState": {
+            "type": "string",
+            "const": "LOST"
+          },
+          "terminationCause": {
+            "type": "string",
+            "const": "NODE_LOST"
+          },
+          "detectedBy": {
+            "type": "string",
+            "enum": [
+              "PEER_NODE",
+              "CONTROL_PLANE_RECONCILIATION"
+            ]
+          }
+        }
+      },
+      "CallReauthorized": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "OWNER-PENDING (OD-B06 / OD-C05; ADR-0033 Q3 direction only). Renewal outcome per segment. Defined for review; NOT on the channel until OD-B06 is accepted. Carries keys only: no amount, no window, no duration.",
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "edgeNodeId",
+          "callSessionId",
+          "sequence",
+          "sessionState",
+          "segmentIndex",
+          "fraudSegmentKey",
+          "usageSegmentKey",
+          "outcome"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Edge clock."
+          },
+          "receivedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
+            "x-telvyn-set-by": "server"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "sequence": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventSequence"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "call.reauthorized"
+          },
+          "sessionState": {
+            "type": "string",
+            "const": "ANSWERED"
+          },
+          "segmentIndex": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/SegmentIndex"
+          },
+          "fraudSegmentKey": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/FraudSegmentKey"
+          },
+          "usageSegmentKey": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UsageSegmentKey"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "GRANTED",
+              "DENIED"
+            ]
+          }
+        },
+        "x-telvyn-status": "owner-pending (OD-B06)",
+        "x-telvyn-pending-parameter": "RESERVATION_WINDOW"
+      },
+      "CallEventIngestResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventId",
+          "result"
+        ],
+        "description": "Per-event result of POST /v1/edge/call-events (returned only after commit).",
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "APPLIED",
+              "DUPLICATE",
+              "BUFFERED_OUT_OF_ORDER",
+              "ANOMALY_RECORDED",
+              "REJECTED"
+            ]
+          },
+          "anomalyCode": {
+            "type": "string",
+            "enum": [
+              "EVENT_GAP",
+              "BACKWARD_TRANSITION",
+              "SECOND_TERMINAL",
+              "EVENT_ID_REUSED",
+              "SEQUENCE_REUSED",
+              "UNKNOWN_SESSION"
+            ]
+          },
+          "rejectCode": {
+            "type": "string",
+            "enum": [
+              "SCHEMA",
+              "NODE_NOT_AUTHORIZED",
+              "SERVER_FIELD_SUPPLIED"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "result": {
+                  "const": "ANOMALY_RECORDED"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "anomalyCode"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "result": {
+                  "const": "REJECTED"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "rejectCode"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -3,6 +3,9 @@
 - **Status:** Proposed slice plan. Parent: ADR-0032 §5 (session + leg state machines), ADR-0033 §2
   (call-event contract), `docs/contracts/proposals/telecom-events.v1.asyncapi.yaml`
   (`CallEventEnvelope`). Nothing built.
+- **Contract proposed (Step 14, 2026-12-20; Proposed, not implemented):**
+  [`docs/contracts/proposals/call-lifecycle.v1.1.asyncapi.yaml`](../../contracts/proposals/call-lifecycle.v1.1.asyncapi.yaml), CI source guard
+  `apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts`. No runtime code, no migration, no value.
 - **Lab traffic:** none for the reducer; synthetic SIPp traffic in the lab for end-to-end (TS-01).
 
 ## Goal

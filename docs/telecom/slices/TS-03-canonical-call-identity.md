@@ -2,6 +2,9 @@
 
 - **Status:** Proposed slice plan (Step 13, Priority 6). Nothing built. Parent: ADR-0033 §1 (Proposed),
   ADR-0032 §5/§6 (Proposed). No owner decision is taken here.
+- **Contract proposed (Step 14, 2026-12-20; Proposed, not implemented):**
+  [`docs/contracts/proposals/call-identity.v1.proposal.yaml`](../../contracts/proposals/call-identity.v1.proposal.yaml), CI source guard
+  `apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts`. No runtime code, no migration, no value.
 - **Lab traffic:** none needed (pure functions + DB uniqueness).
 
 ## Goal

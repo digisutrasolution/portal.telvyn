@@ -1,0 +1,338 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Telvyn canonical call identity (PROPOSAL, Step 14 TS-03 — not implemented)",
+    "version": "1.0.0-proposal",
+    "x-telvyn-status": "Proposed",
+    "description": "PROPOSAL ONLY (ADR-0033 §1, ADR-0032 §5; both Proposed). Identity schemas shared by the edge-control, call-lifecycle and CDR proposals. Not part of packages/contracts/openapi/telvyn.v1.yaml; no generated client; no runtime code. Every identifier is a bounded, pattern-checked string. SIP Call-ID, tags and branch are attacker-influenced attributes and are NEVER identities: they appear only as SHA-256 digests (SipAttributes). No monetary value, tariff, price or duration window appears in this file; policy values are named pending parameters (x-telvyn-pending-parameters). Authored in JSON syntax (valid YAML 1.2) so the CI source guard (apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts) parses it with JSON.parse and checks it structurally without adding a YAML dependency to a leased package.json."
+  },
+  "paths": {},
+  "x-telvyn-pending-parameters": [
+    {
+      "name": "TELVYN_LEG_NS",
+      "status": "PENDING",
+      "decidedBy": "ADR-0033 §1 acceptance; F-S13-TEL-07",
+      "meaning": "Fixed UUID namespace for the callLegId UUIDv5 derivation. Not a secret; a permanent constant. Generated once, reviewed and recorded in ADR-0033 on acceptance. Changing it after the first stored CDR re-keys every leg and breaks dedup."
+    },
+    {
+      "name": "RESERVATION_WINDOW",
+      "status": "PENDING",
+      "decidedBy": "ADR-0033 Q3 / Q10, OD-C05, OD-B06 (PENDING VALUE)",
+      "meaning": "Renewal segment window; governs when segment keys and call.reauthorized are used. 15/30/60/120/300 s are synthetic benchmark candidates only."
+    }
+  ],
+  "components": {
+    "schemas": {
+      "Uuid": {
+        "type": "string",
+        "minLength": 36,
+        "maxLength": 36,
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "description": "Any lowercase canonical UUID (used only for ids Telvyn does not mint in this contract, e.g. existing TelecomNode / tenant ids). Lowercase canonical RFC 9562 text form. Uppercase, braces, URN prefix and missing hyphens are rejected (byte-exact for hashing and UUIDv5 names)."
+      },
+      "UuidV7": {
+        "type": "string",
+        "minLength": 36,
+        "maxLength": 36,
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "description": "UUIDv7 (version nibble 7, RFC 9562 variant). Lowercase canonical RFC 9562 text form. Uppercase, braces, URN prefix and missing hyphens are rejected (byte-exact for hashing and UUIDv5 names)."
+      },
+      "UuidV5": {
+        "type": "string",
+        "minLength": 36,
+        "maxLength": 36,
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "description": "UUIDv5 (version nibble 5, RFC 9562 variant). Lowercase canonical RFC 9562 text form. Uppercase, braces, URN prefix and missing hyphens are rejected (byte-exact for hashing and UUIDv5 names)."
+      },
+      "UuidV4": {
+        "type": "string",
+        "minLength": 36,
+        "maxLength": 36,
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "description": "UUIDv4 (random). Lowercase canonical RFC 9562 text form. Uppercase, braces, URN prefix and missing hyphens are rejected (byte-exact for hashing and UUIDv5 names)."
+      },
+      "Sha256Hex": {
+        "type": "string",
+        "minLength": 64,
+        "maxLength": 64,
+        "pattern": "^[0-9a-f]{64}$",
+        "description": "Lowercase hex SHA-256 digest."
+      },
+      "UtcMillisTimestamp": {
+        "type": "string",
+        "minLength": 24,
+        "maxLength": 24,
+        "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$",
+        "description": "RFC 3339 UTC with exactly millisecond precision and a literal Z (YYYY-MM-DDTHH:mm:ss.SSSZ). One spelling per instant, so canonical hashing is byte-stable. No offsets, no other precisions."
+      },
+      "EdgeNodeId": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        ],
+        "description": "Id of the ACTIVE TelecomNode (KAMAILIO engine) that produced the message; must equal the authenticated node principal (F-BC-04)."
+      },
+      "TenantId": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        ],
+        "description": "Server-derived from the admitted session row; never accepted from an edge message."
+      },
+      "EdgeCallRef": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UuidV4"
+          }
+        ],
+        "description": "Minted by the SIG node on the first INVITE; unique per edgeNodeId. Pre-admission handle that survives admission retries. Never crosses the public edge boundary."
+      },
+      "CallSessionId": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UuidV7"
+          }
+        ],
+        "description": "Minted once by the control plane inside the admission transaction that stores the admission idempotency key. Global correlation id for logs, events, holds and CDRs."
+      },
+      "AdmissionIdempotencyKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "edgeNodeId",
+          "edgeCallRef"
+        ],
+        "description": "Unique. A retried admission with the same key returns the SAME callSessionId and decision (TS-07).",
+        "properties": {
+          "edgeNodeId": {
+            "$ref": "#/components/schemas/EdgeNodeId"
+          },
+          "edgeCallRef": {
+            "$ref": "#/components/schemas/EdgeCallRef"
+          }
+        }
+      },
+      "FraudCallKey": {
+        "type": "string",
+        "minLength": 39,
+        "maxLength": 39,
+        "pattern": "^cs:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "description": "callKey = \"cs:\" + callSessionId (fits the existing 128-char callKey limit). The cs: prefix is reserved to the edge principal; tenant callers get 400 (F-BC-07)."
+      },
+      "UsageReservationKey": {
+        "type": "string",
+        "minLength": 42,
+        "maxLength": 42,
+        "pattern": "^usage:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "description": "usage reservation key = \"usage:\" + callSessionId (ADR-0022 D4 idempotency, per tenant)."
+      },
+      "SegmentIndex": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "description": "Renewal segment number (TS-03 key-space bound). Used only if OD-C05 / OD-B06 are accepted; the segment window itself is the pending RESERVATION_WINDOW.",
+        "x-telvyn-pending-parameter": "RESERVATION_WINDOW"
+      },
+      "FraudSegmentKey": {
+        "type": "string",
+        "minLength": 44,
+        "maxLength": 47,
+        "pattern": "^cs:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:ext:(1000|[1-9][0-9]{0,2})$",
+        "description": "cs:{callSessionId}:ext:{n} (RESERVATION-RENEWAL-DESIGN.md §5.2). Owner-pending (OD-C05 / OD-B06).",
+        "x-telvyn-pending-parameter": "RESERVATION_WINDOW"
+      },
+      "UsageSegmentKey": {
+        "type": "string",
+        "minLength": 47,
+        "maxLength": 50,
+        "pattern": "^usage:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:ext:(1000|[1-9][0-9]{0,2})$",
+        "description": "usage:{callSessionId}:ext:{n}. Owner-pending (OD-C05 / OD-B06).",
+        "x-telvyn-pending-parameter": "RESERVATION_WINDOW"
+      },
+      "LegRole": {
+        "type": "string",
+        "enum": [
+          "INGRESS",
+          "EGRESS"
+        ],
+        "description": "A-leg is INGRESS/0; each egress attempt is EGRESS/n with n = 1..maxAttempts of the admission decision."
+      },
+      "AttemptIndex": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 20,
+        "description": "0 only for INGRESS; 1..AdmissionDecision.maxAttempts for EGRESS (structural cap 20, edge-control v0.0.2)."
+      },
+      "CallLegIdDerivationInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "callSessionId",
+          "legRole",
+          "attemptIndex"
+        ],
+        "properties": {
+          "callSessionId": {
+            "$ref": "#/components/schemas/CallSessionId"
+          },
+          "legRole": {
+            "$ref": "#/components/schemas/LegRole"
+          },
+          "attemptIndex": {
+            "$ref": "#/components/schemas/AttemptIndex"
+          }
+        },
+        "if": {
+          "properties": {
+            "legRole": {
+              "const": "INGRESS"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "attemptIndex": {
+              "const": 0
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "attemptIndex": {
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "CallLegId": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UuidV5"
+          }
+        ],
+        "description": "DERIVED, never minted: both edge and control plane compute it without coordination (x-telvyn-derivation). Stored as a unique natural-key column, not the primary key.",
+        "x-telvyn-derivation": {
+          "algorithm": "UUIDv5 (RFC 9562 §5.5, SHA-1 name-based)",
+          "namespace": "TELVYN_LEG_NS",
+          "input": "#/components/schemas/CallLegIdDerivationInput",
+          "nameEncoding": "UTF-8 bytes of callSessionId (lowercase canonical text) + SEP + legRole (uppercase enum text) + SEP + attemptIndex (base-10, no sign, no leading zeros)",
+          "separator": "|",
+          "separatorStatus": "Proposed (F-S13-TEL-07: ADR-0033 §1 writes ‖, edge-control writes |; owner pins one on ADR-0033 acceptance)",
+          "nameShape": "<callSessionId>|EGRESS|2",
+          "mixedVersionRule": "Namespace and name encoding are immutable after the first stored CDR."
+        },
+        "x-telvyn-pending-parameter": "TELVYN_LEG_NS"
+      },
+      "EventId": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UuidV7"
+          }
+        ],
+        "description": "Producer-minted UUIDv7; consumer dedup key for lifecycle and outbox events."
+      },
+      "EventSequence": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2147483647,
+        "description": "Strictly increasing per (callSessionId, edgeNodeId), starting at 1. Not comparable across edge nodes (dmq handover: per-node streams merge by state monotonicity)."
+      },
+      "CdrRecordId": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UuidV7"
+          }
+        ],
+        "description": "Producer-minted UUIDv7 record identity. Excluded from cdrContentHash so a re-emitted identical record is a true duplicate."
+      },
+      "CdrSourceSystem": {
+        "type": "string",
+        "enum": [
+          "EDGE"
+        ],
+        "description": "Only EDGE in v1. Carrier records are reconciliation evidence (OD-C01, ADR-0028 pattern) and get their own value only by contract revision."
+      },
+      "CdrRecordKind": {
+        "type": "string",
+        "enum": [
+          "INTERIM",
+          "FINAL"
+        ]
+      },
+      "CdrRecordVersion": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 2147483647,
+        "description": "Increasing per leg for INTERIM records (only if OD-B06 enables re-authorization)."
+      },
+      "CdrDedupKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sourceSystem",
+          "callLegId",
+          "recordKind",
+          "recordVersion"
+        ],
+        "description": "Unique in the non-partitioned dedup guard table: at-least-once delivery becomes effectively-once.",
+        "properties": {
+          "sourceSystem": {
+            "$ref": "#/components/schemas/CdrSourceSystem"
+          },
+          "callLegId": {
+            "$ref": "#/components/schemas/CallLegId"
+          },
+          "recordKind": {
+            "$ref": "#/components/schemas/CdrRecordKind"
+          },
+          "recordVersion": {
+            "$ref": "#/components/schemas/CdrRecordVersion"
+          }
+        }
+      },
+      "CdrContentHash": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Sha256Hex"
+          }
+        ],
+        "description": "Computed by the consumer (edge-gateway), never trusted from the producer.",
+        "x-telvyn-canonicalization": {
+          "hashVersion": 1,
+          "algorithm": "SHA-256",
+          "preimage": "ASCII bytes of the domain tag \"telvyn.cdr.content.v1\" followed by one 0x0A byte, followed by the RFC 8785 (JCS) serialization of the hashed object",
+          "hashedObject": "The validated record restricted to x-telvyn-immutable-fields of the record schema (cdr-events.v1.1.asyncapi.yaml#/components/schemas/CdrRecord). Every field except cdrRecordId.",
+          "rules": [
+            "Hash only AFTER schema validation succeeds (closed schema, patterns); never hash a rejected record.",
+            "Absent optional fields are omitted; null is not a permitted value anywhere in the record.",
+            "Object keys sorted by UTF-16 code units (JCS); no insignificant whitespace.",
+            "Integers are serialized in shortest base-10 form; every integer field is bounded to <= 2147483647, so no float or exponent form can occur.",
+            "Timestamps keep their exact UtcMillisTimestamp spelling (already canonical by pattern).",
+            "Strings in the hashed set are pattern-restricted to ASCII; no Unicode normalization step is needed or performed.",
+            "Nested objects (mediaStats) are canonicalized recursively by the same rules.",
+            "A change to these rules is a new hashVersion and a new domain tag; old hashes are never recomputed in place."
+          ]
+        }
+      },
+      "SipAttributes": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Bounded SIP forensics. ATTRIBUTES, NEVER IDENTITIES: attacker-influenced on ingress, different per leg, not globally unique. Raw Call-ID / tags / branch never appear in a Telvyn contract; only their SHA-256 digests, for forensics and carrier reconciliation.",
+        "x-telvyn-identity": false,
+        "properties": {
+          "sipCallIdSha256": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "fromTagSha256": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "toTagSha256": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          }
+        }
+      }
+    }
+  }
+}
