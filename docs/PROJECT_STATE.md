@@ -55,6 +55,8 @@
 >   `20261216000100_customer_tariff_foundation` — inert and value-free (no rows, no default tariff, no
 >   commercial value; ADR-0033 Q13 / Q14). `main` will have **56 migrations** after merge. Every
 >   CUSTOMER-SELL-TARIFF-FOUNDATION §9 parameter stays PENDING VALUE.
+> - **Step 14 slice 8 (2026-12-20, draft PR, value-free):** synthetic rating / renewal harness **skeleton**
+>   (`apps/api/test/harness/rating-renewal/`); synthetic values only; the §13 Q10 benchmark is **NOT RUN**.
 > - *Historical baseline (2026-12-15):* `main` `81a0ec6` (PR #64; ADR-0034 Accepted), 54 migrations;
 >   post-merge CI run 49521268885: success. At that time #67 and #69 were open (both since merged, above).
 > - **GOV-AUTH-001 (finding, 2026-12-15):** the 2026-12-14 RECON-LOCK-001 part 2 evaluation logged in as

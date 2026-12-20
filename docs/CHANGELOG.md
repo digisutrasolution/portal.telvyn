@@ -16,6 +16,13 @@ Format: Keep a Changelog; SemVer once releases begin.
   tariff, no price / currency / increment / rounding value**; no API, permission or runtime grant. New drift /
   privilege blocks `TARIFF_FOUNDATION_DRIFT_OK` / `PRIV_CHECK_TARIFF_FOUNDATION_OK`; E2E
   `tariff-foundation.e2e.test.ts`. Details: `docs/DATABASE.md` "Customer tariff foundation".
+- 2026-12-20 — **test(rating): synthetic rating / renewal harness skeleton (Step 14 slice 8; PR #84; test
+  code only; no migration; no product-code change).** `apps/api/test/harness/rating-renewal/`: seeded call
+  generator, `RESERVATION-RENEWAL-DESIGN.md` §8.3 scenario matrix, §8.4 record types and a §8.5 evaluator
+  whose thresholds are required inputs. ADR-0033 Q10 candidates 15 / 30 / 60 / 120 / 300 s are labelled
+  `SYNTHETIC_TEST_VALUES_ONLY`. Only the existing fraud `SpendReservation` fixed-TTL lifecycle runs (small
+  smoke tests in the existing unit and guarded E2E lanes); renewal / `UsageReservation` are stubs. Benchmark
+  **NOT RUN**.
 - 2026-12-20 — **docs(contracts): call identity, lifecycle and CDR event contracts (Step 14 TS-03/04/05;
   Proposed; no implementation).** New proposals `docs/contracts/proposals/call-identity.v1.proposal.yaml`,
   `call-lifecycle.v1.1.asyncapi.yaml`, `cdr-events.v1.1.asyncapi.yaml` (closed schemas, bounded identity
