@@ -80,7 +80,8 @@ const ACCEPTED_TEXT = /\b(approved|accepted|production|final)\b/i;
 
 function refuseAcceptedLabels(v: unknown, path: string, seen: Set<unknown>): void {
   if (v === null || typeof v !== "object") {
-    if (typeof v === "string" && ACCEPTED_TEXT.test(v)) throw new HarnessRefusal(`${path} labels a synthetic result as accepted/production`);
+    const word = typeof v === "string" ? ACCEPTED_TEXT.exec(v) : null;
+    if (word) throw new HarnessRefusal(`${path} labels a synthetic value as "${word[1]}" (accepted / approved / final / production are refused)`);
     return;
   }
   if (seen.has(v)) return;
