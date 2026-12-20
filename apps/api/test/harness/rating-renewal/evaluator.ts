@@ -110,15 +110,16 @@ function worst(runs: readonly RunRecord[], id: MetricId): number | null {
 export function evaluate(input: EvaluationInput): Evaluation {
   if (input.mode !== "synthetic") throw new HarnessRefusal(`mode "${String(input.mode)}" is not permitted; the harness runs in synthetic mode only`);
   const t = requireThresholds(input.thresholds);
-  if (!Array.isArray(input.runs) || input.runs.length === 0) throw new HarnessRefusal("at least one run record is required");
-  refuseAcceptedLabels(input.runs, "runs", new Set());
-  for (const [i, r] of input.runs.entries()) {
+  // Typed explicitly: Array.isArray on a readonly array would widen the elements to any.
+  const runs: readonly RunRecord[] = input.runs ?? [];
+  if (runs.length === 0) throw new HarnessRefusal("at least one run record is required");
+  refuseAcceptedLabels(runs, "runs", new Set());
+  for (const [i, r] of runs.entries()) {
     if (r.classification !== SYNTHETIC_TEST_VALUES_ONLY || r.mode !== "synthetic") throw new HarnessRefusal(`runs[${i}] is not classified ${SYNTHETIC_TEST_VALUES_ONLY}`);
     assertSynthetic(`runs[${i}].windowSeconds`, r.windowSeconds);
   }
   if (input.leadSeconds !== "DERIVE_FROM_M1_M6") assertSynthetic("leadSeconds", input.leadSeconds);
 
-  const runs = input.runs;
   const criteria: CriterionResult[] = [];
 
   // 1. Zero invariant violations; every invariant checked in every run.
