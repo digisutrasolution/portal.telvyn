@@ -99,6 +99,12 @@ Format: Keep a Changelog; SemVer once releases begin.
     owner decision) in `docs/telecom/slices/README.md` §5.
 
 ### Fixed
+- 2026-12-20 — **fix(fraud): atomic expiry re-check for spend reservations (Step 14 slice 1;
+  RESERVATION-RENEWAL-DESIGN §5.4 / §12, ADR-0033 Q12; no migration; not deployed).** The sweeper's EXPIRED
+  transition (`SpendReservationService.expireDue`) now guards `status = 'ACTIVE' AND expiresAt <= now` in the
+  same UPDATE, so a hold finalized or whose expiry moved between select and update is not expired and its
+  gauge / slot are not returned again. #75 window-stamped release unchanged; 6 h TTL, limits and amounts
+  unchanged. Mixed-version safe (nothing moves `expiresAt` today); no admission drain needed for this change.
 - 2026-12-20 — **docs: Step 13 docs sync (CHANGELOG, PROJECT_STATE, SECURITY purpose list; docs only).** Adds
   the missing entries for PRs #69, #71, #73, #74, #75, #76 and #78, adds merge SHAs and post-merge CI run ids
   to the existing #67, #70, #72 and #77 entries, updates PROJECT_STATE's Step 13 status to `main` `c71e2c6`
