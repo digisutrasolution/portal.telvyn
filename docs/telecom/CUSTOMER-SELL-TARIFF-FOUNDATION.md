@@ -3,6 +3,10 @@
 - **Status:** **Proposed.** Design and documentation only: no migration, no Prisma model, no code, no
   contract merge. **No price, currency, rounding mode, increment, minimum or other commercial value is
   chosen here** (§9 lists every one as OWNER-UNDECIDED).
+- **Implementation status (2026-12-20):** the §3 model is built as an **inert, value-free schema** — Step 14
+  slice 3, migration 56 `20261216000100_customer_tariff_foundation` (owner Q13 / Q14, 2026-12-19); see
+  `docs/DATABASE.md` "Customer tariff foundation". Field names follow ADR-0033 §4 (`ratePerMinuteMicros`,
+  `connectFeeMicros`, `residualMicrosMode`). No row and no §9 value exists; this design stays Proposed.
 - **Date:** 2026-12-15 (Step 13, Priority 3; AGENT-05 tariffs/rating, AGENT-06 reservations, AGENT-10
   fraud review).
 - **Base:** `main` `81a0ec6`. Labels: SOURCE-INSPECTED (SI) with `file:line`, INFERRED (INF),
@@ -158,3 +162,33 @@ estimate(session, windowSeconds) ->
 | Usage posting-matrix entry (accounts, revenue recognition) | OD-C12 |
 | Carrier buy-rate decks in launch scope | OD-C11 |
 | Tariff assignment policy (default tariff for new accounts, or none = deny) | not yet raised; proposed as a new owner question (ADR-0033 Q14) |
+
+## 10. Schema rules proposed for owner confirmation (independent review AGENT-12, 2026-12-20)
+
+Implemented value-free in migration 56; each is **Proposed** until the owner confirms it.
+
+- **Retirement fails closed.** Resolution takes the PUBLISHED version with the greatest `effectiveFrom ≤ t`, so
+  retiring the version in effect would silently fall back to an older price. Only a version that has not yet
+  taken effect may be RETIRED; a version in effect stays PUBLISHED and is superseded by publishing a newer one
+  (TR015).
+- **No history rewrite.** Assignments start at or after the decision time, their end is never set to or moved
+  from the past, and one that has taken effect is ended, never deleted (TR014).
+- **CLOSED billing accounts** cannot be assigned a tariff, and an existing assignment cannot be extended
+  (TR017); ending or shortening it stays possible. **Owner question:** may a CLOSING account still receive a
+  new assignment? (Currently allowed.)
+- **Publish needs at least one live rate** (TR016).
+- **Rates are replaced, never edited** (re-review N2): the only rate UPDATE is a soft delete that records
+  `deletedByUserId`; the approver may not be the author, the last editor, or the creator / deleter of any rate
+  of the version (TR018). A DRAFT version's or policy's own fields record only author and last editor; per-edit
+  audit events in the management slice are to cover intermediate editors.
+- **Guarded writes are refused under REPEATABLE READ** (TR010, re-review N1), and **TRUNCATE is refused**
+  (TR019, N3) except the E2E cleanup path (admin-set database marker plus a transaction-local opt-in).
+- **A NULL connect fee is "not set", never 0**: the rater must refuse it (no zero-cost fallback, Q14).
+
+Left for the owner, documented only (not implemented):
+
+- **OD-C10** tariff currency must equal billing-account currency. The reviewer recommends enforcing it through
+  composite foreign keys while the tables are still empty.
+- **OD-C03** rounding-mode names (only an identifier shape is enforced).
+- **OD-C17 C17-b** meaning of a zero-priced rate (the schema allows `>= 0`).
+- **`btree_gist`** for an `EXCLUDE` non-overlap constraint (infrastructure decision; a guarded insert is used).

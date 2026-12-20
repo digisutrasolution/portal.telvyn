@@ -51,6 +51,10 @@
 >   named image owner, staging, encrypted managed-database connectivity, staging E2E, a rollback rehearsal
 >   and the final image / SBOM; EXC-OS-001..006 undecided; no vulnerability exception approved. **#65**
 >   (draft) base-image evaluation — evaluation only, **never merges**.
+> - **Step 14 slice 3 (2026-12-20, PR open, not merged):** customer tariff foundation schema, migration 56
+>   `20261216000100_customer_tariff_foundation` — inert and value-free (no rows, no default tariff, no
+>   commercial value; ADR-0033 Q13 / Q14). `main` will have **56 migrations** after merge. Every
+>   CUSTOMER-SELL-TARIFF-FOUNDATION §9 parameter stays PENDING VALUE.
 > - **Step 14 slice 8 (2026-12-20, draft PR, value-free):** synthetic rating / renewal harness **skeleton**
 >   (`apps/api/test/harness/rating-renewal/`); synthetic values only; the §13 Q10 benchmark is **NOT RUN**.
 > - *Historical baseline (2026-12-15):* `main` `81a0ec6` (PR #64; ADR-0034 Accepted), 54 migrations;

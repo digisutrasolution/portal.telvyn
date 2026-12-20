@@ -75,7 +75,15 @@ DECLARE
     'BankStatementImport',
     'BankTransaction',
     'ReconciliationMatch',
-    'ReconciliationException'
+    'ReconciliationException',
+    -- Step 14 slice 3 (ADR-0033 Q13/Q14): the customer tariff foundation is inert and
+    -- value-free; no runtime identity reads or writes it until a later slice grants
+    -- exactly what it needs.
+    'RatingPolicy',
+    'Tariff',
+    'TariffVersion',
+    'TariffRate',
+    'TariffAssignment'
   ];
   -- Financial step-up grants (Phase 13-2B S1, BA-15). Phase 13-3A (ADR-0023
   -- TB-R5/R12): the GENERAL runtime role holds NOTHING here - issuance belongs to

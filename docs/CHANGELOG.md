@@ -6,6 +6,16 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-20 — **feat(billing): customer tariff foundation schema, value-free (Step 14 slice 3; migration 56
+  `20261216000100_customer_tariff_foundation`; inert; not deployed).** Owner basis ADR-0033 Q13 / Q14
+  (2026-12-19). Five platform tables `RatingPolicy`, `Tariff`, `TariffVersion`, `TariffRate`,
+  `TariffAssignment` (versioned, effective-dated, maker-checker, immutable once PUBLISHED, currency-tagged
+  integer micros, non-overlapping assignments, soft delete only, approver ≠ author, last editor and every rate creator / deleter (rates replaced, never edited), history never
+  rewritten, guarded writes refused under REPEATABLE READ, TRUNCATE refused outside the E2E-marker cleanup path, parent rows locked against
+  write skew; guards TR001–TR019). **No rows, no default
+  tariff, no price / currency / increment / rounding value**; no API, permission or runtime grant. New drift /
+  privilege blocks `TARIFF_FOUNDATION_DRIFT_OK` / `PRIV_CHECK_TARIFF_FOUNDATION_OK`; E2E
+  `tariff-foundation.e2e.test.ts`. Details: `docs/DATABASE.md` "Customer tariff foundation".
 - 2026-12-20 — **test(rating): synthetic rating / renewal harness skeleton (Step 14 slice 8; PR #84; test
   code only; no migration; no product-code change).** `apps/api/test/harness/rating-renewal/`: seeded call
   generator, `RESERVATION-RENEWAL-DESIGN.md` §8.3 scenario matrix, §8.4 record types and a §8.5 evaluator

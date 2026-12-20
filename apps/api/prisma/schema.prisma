@@ -80,6 +80,17 @@ model User {
   reconExceptionsOpened     ReconciliationException[] @relation("ReconciliationExceptionOpener")
   reconExceptionsProposed   ReconciliationException[] @relation("ReconciliationExceptionResolutionProposer")
   reconExceptionsResolved   ReconciliationException[] @relation("ReconciliationExceptionResolver")
+  // Step 14 slice 3: customer tariff foundation authors / approvers (inert).
+  ratingPoliciesAuthored    RatingPolicy[]            @relation("RatingPolicyAuthor")
+  ratingPoliciesApproved    RatingPolicy[]            @relation("RatingPolicyApprover")
+  tariffsAuthored           Tariff[]                  @relation("TariffAuthor")
+  tariffVersionsAuthored    TariffVersion[]           @relation("TariffVersionAuthor")
+  tariffVersionsApproved    TariffVersion[]           @relation("TariffVersionApprover")
+  tariffAssignmentsCreated  TariffAssignment[]        @relation("TariffAssignmentCreatedBy")
+  ratingPoliciesLastEdited  RatingPolicy[]            @relation("RatingPolicyLastEditor")
+  tariffVersionsLastEdited  TariffVersion[]           @relation("TariffVersionLastEditor")
+  tariffRatesEdited         TariffRate[]              @relation("TariffRateEditor")
+  tariffRatesDeleted        TariffRate[]              @relation("TariffRateDeleter")
 
   @@index([tenantId])
 }
@@ -166,6 +177,7 @@ model Tenant {
   fundingRequests        PrepaidFundingRequest[] @relation("PrepaidFundingRequestTenant")
   fundingRequestsAsMaker PrepaidFundingRequest[] @relation("PrepaidFundingRequestRequesterTenant")
   reconciliationMatches  ReconciliationMatch[] // Phase 13-3E: tenant owning the reconciled funding
+  tariffAssignments      TariffAssignment[] // Step 14 slice 3: effective-dated tariff links (inert)
 
   @@index([status])
 }
@@ -1520,6 +1532,7 @@ model BillingAccount {
   // Phase 13-3A posting authorizations — written only by billing.ledger_context_authorize.
   postingAuthorizations LedgerPostingAuthorization[]
   fundingRequests PrepaidFundingRequest[] // Phase 13-3C (ADR-0026)
+  tariffAssignments TariffAssignment[] // Step 14 slice 3 (inert)
 
   @@unique([id, tenantId]) // composite-FK target for same-tenant lineage (and S2 audit attribution)
   @@unique([id, tenantId, currency]) // composite-FK target for LedgerAccount links (S4, BA-04)
@@ -2221,4 +2234,186 @@ model ReconciliationException {
   @@index([openedByUserId])
   @@index([resolutionProposedByUserId])
   @@index([resolvedByUserId])
+}
+
+// ===========================================================================
+// Customer sell tariff foundation — Step 14 slice 3 (ADR-0033 §4, owner Q13/Q14;
+// design docs/telecom/CUSTOMER-SELL-TARIFF-FOUNDATION.md; migration
+// 20261216000100_customer_tariff_foundation). INERT and VALUE-FREE: no row, no
+// default tariff, no price / currency / increment / rounding choice; no runtime
+// identity holds a privilege; nothing reads these models yet. Raw SQL in the same
+// migration (not expressible here): shape CHECKs, publish-completeness and
+// maker-checker CHECKs, partial unique indexes (live tariff name, published
+// effectiveFrom per tariff, live rate per version/direction/prefix) and the
+// billing.*_guard triggers (TR001-TR012: DRAFT -> PUBLISHED -> RETIRED, immutable
+// once PUBLISHED, publish never in the past, rates frozen with their version,
+// soft delete only, non-overlapping assignments per billing account).
+// Money = BIGINT micros of the row's currency (composite FK), never float.
+// ===========================================================================
+
+enum TariffLifecycleStatus {
+  DRAFT
+  PUBLISHED
+  RETIRED
+}
+
+enum TariffStatus {
+  ACTIVE
+  RETIRED
+}
+
+enum TariffDirection {
+  OUTBOUND
+  INBOUND
+}
+
+enum RatingTimeBasis {
+  ANSWERED_AT
+  INVITED_AT
+}
+
+/// Versioned rounding / increment parameter set (ADR-0033 §4). Every parameter is
+/// NULL while DRAFT; publish is refused while any is NULL (CHECK); immutable once
+/// PUBLISHED. Values are owner decisions (OD-C02 / OD-C03 / OD-C04), none chosen.
+model RatingPolicy {
+  id                         String                @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  versionNo                  Int                   @unique // CHECK > 0
+  status                     TariffLifecycleStatus @default(DRAFT)
+  minimumBilledSeconds       Int? // CHECK >= 0 (OD-C02)
+  initialIncrementSeconds    Int? // CHECK > 0 (OD-C02)
+  subsequentIncrementSeconds Int? // CHECK > 0 (OD-C02)
+  subSecondMode              String? // identifier shape only (OD-C03)
+  residualMicrosMode         String? // identifier shape only (OD-C03)
+  chargeUnanswered           Boolean? // OD-C04
+  chargeFailedAfterAnswer    Boolean? // OD-C04
+  ratingTimeBasis            RatingTimeBasis? // OD-C02
+  authorUserId               String                @db.Uuid
+  author                     User                  @relation("RatingPolicyAuthor", fields: [authorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  lastEditorUserId           String                @db.Uuid // = author at insert; the approver is never the last editor
+  lastEditor                 User                  @relation("RatingPolicyLastEditor", fields: [lastEditorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  approverUserId             String?               @db.Uuid // set exactly when not DRAFT; never the author
+  approver                   User?                 @relation("RatingPolicyApprover", fields: [approverUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  publishedAt                DateTime?             @db.Timestamptz(6) // stamped by the guard
+  retiredAt                  DateTime?             @db.Timestamptz(6) // stamped by the guard
+  createdAt                  DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt                  DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
+  deletedAt                  DateTime?             @db.Timestamptz(6) // DRAFT only
+
+  tariffVersions TariffVersion[]
+
+  @@index([status])
+  @@index([authorUserId])
+  @@index([approverUserId])
+  @@index([lastEditorUserId])
+}
+
+/// A platform-owned named price plan in exactly ONE currency (no FX; OD-C10).
+/// Live name unique ignoring case (raw SQL partial index).
+model Tariff {
+  id           String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  name         String // CHECK 1..128, trimmed, no control characters
+  currency     Currency // immutable; no default (OD-C10)
+  status       TariffStatus @default(ACTIVE)
+  authorUserId String       @db.Uuid
+  author       User         @relation("TariffAuthor", fields: [authorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  retiredAt    DateTime?    @db.Timestamptz(6)
+  createdAt    DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
+  deletedAt    DateTime?    @db.Timestamptz(6) // refused with published history or a live assignment
+
+  versions    TariffVersion[]
+  assignments TariffAssignment[]
+
+  @@unique([id, currency]) // composite-FK target: versions carry the tariff currency
+  @@index([status])
+  @@index([authorUserId])
+}
+
+/// An effective-dated version of a tariff: DRAFT -> PUBLISHED -> RETIRED,
+/// maker-checker, immutable once PUBLISHED; implicit end = the next published
+/// version's effectiveFrom (unique per tariff among non-DRAFT, raw SQL).
+model TariffVersion {
+  id             String                @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  tariffId       String                @db.Uuid
+  currency       Currency
+  tariff         Tariff                @relation(fields: [tariffId, currency], references: [id, currency], onDelete: Restrict, onUpdate: Restrict)
+  versionNo      Int // CHECK > 0
+  status         TariffLifecycleStatus @default(DRAFT)
+  effectiveFrom  DateTime              @db.Timestamptz(6) // publish refused when in the past
+  ratingPolicyId String?               @db.Uuid // required (PUBLISHED policy) to publish
+  ratingPolicy   RatingPolicy?         @relation(fields: [ratingPolicyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  authorUserId   String                @db.Uuid
+  author         User                  @relation("TariffVersionAuthor", fields: [authorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  lastEditorUserId String              @db.Uuid // = author at insert; rate writes set it to their editor
+  lastEditor     User                  @relation("TariffVersionLastEditor", fields: [lastEditorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  approverUserId String?               @db.Uuid
+  approver       User?                 @relation("TariffVersionApprover", fields: [approverUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  publishedAt    DateTime?             @db.Timestamptz(6)
+  retiredAt      DateTime?             @db.Timestamptz(6)
+  createdAt      DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
+  deletedAt      DateTime?             @db.Timestamptz(6) // DRAFT only
+
+  rates TariffRate[]
+
+  @@unique([tariffId, versionNo])
+  @@unique([id, currency]) // composite-FK target: rates are tagged with the version currency
+  @@index([tariffId, currency])
+  @@index([tariffId, status, effectiveFrom])
+  @@index([ratingPolicyId])
+  @@index([authorUserId])
+  @@index([approverUserId])
+  @@index([lastEditorUserId])
+}
+
+/// One sell rate of a version (longest-prefix match, as LCR 12J-8). Integer
+/// micros of the version currency; frozen with its version. Live unique per
+/// (version, direction, prefix) (raw SQL partial index).
+model TariffRate {
+  id                  String          @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  versionId           String          @db.Uuid
+  currency            Currency
+  version             TariffVersion   @relation(fields: [versionId, currency], references: [id, currency], onDelete: Restrict, onUpdate: Restrict)
+  direction           TariffDirection
+  matchPrefix         String // CHECK ^[0-9]{1,15}$
+  destinationGroup    String? // CHECK identifier shape
+  ratePerMinuteMicros BigInt // CHECK >= 0; zero-price meaning OWNER-UNDECIDED (C17-b)
+  connectFeeMicros    BigInt? // CHECK >= 0 (OD-C04); NULL = not set, never read as 0 (the rater refuses it)
+  editorUserId        String          @db.Uuid // immutable; becomes the version's lastEditorUserId (rates are replaced, never edited)
+  editor              User            @relation("TariffRateEditor", fields: [editorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdAt           DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt           DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
+  deletedAt           DateTime?       @db.Timestamptz(6)
+  deletedByUserId     String?         @db.Uuid // set with deletedAt (CHECK); becomes the version's lastEditorUserId
+  deletedBy           User?           @relation("TariffRateDeleter", fields: [deletedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([versionId, currency])
+  @@index([editorUserId])
+  @@index([deletedByUserId])
+}
+
+/// Tenant-owned, effective-dated BillingAccount -> Tariff link [effectiveFrom,
+/// effectiveTo). Non-overlapping per billing account (guarded insert, TR009).
+/// No default assignment exists or is created (Q14).
+model TariffAssignment {
+  id               String         @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  tenantId         String         @db.Uuid
+  tenant           Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  billingAccountId String         @db.Uuid
+  billingAccount   BillingAccount @relation(fields: [billingAccountId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  tariffId         String         @db.Uuid
+  tariff           Tariff         @relation(fields: [tariffId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  effectiveFrom    DateTime       @db.Timestamptz(6)
+  effectiveTo      DateTime?      @db.Timestamptz(6) // CHECK > effectiveFrom; NULL = open-ended
+  createdByUserId  String         @db.Uuid
+  createdBy        User           @relation("TariffAssignmentCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdAt        DateTime       @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
+  deletedAt        DateTime?      @db.Timestamptz(6)
+
+  @@index([billingAccountId, effectiveFrom])
+  @@index([billingAccountId, tenantId])
+  @@index([tenantId])
+  @@index([tariffId])
+  @@index([createdByUserId])
 }
