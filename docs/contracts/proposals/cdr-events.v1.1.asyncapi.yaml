@@ -60,7 +60,8 @@
     "orphan": "No matching ALLOW-admitted session -> stored, quarantined ORPHAN, CRITICAL (EP8), never rated until resolved.",
     "clockSkew": "endedAt < invitedAt, negative intervals, or timestamps further than CDR_CLOCK_SKEW_TOLERANCE (pending) from receivedAt -> quarantined CLOCK_SKEW.",
     "noPartition": "No partition for the record start -> quarantined NO_PARTITION; never an insert failure that blocks the batch.",
-    "authority": "Edge principal only; batch edgeNodeId and every record edgeNodeId must equal the authenticated node (403 + security event). tenantId on outbox messages comes from the admitted session row, never from the record.",
+    "authority": "Edge principal only; batch edgeNodeId and every record edgeNodeId must equal the authenticated node (403 + security event). SESSION BINDING (same rule as the call-lifecycle authority): the authenticated node must be the session's admitting node or a member of that session's recorded dmq group. A record from any other node is REJECTED with rejectCode NODE_NOT_AUTHORIZED plus a security event BEFORE any dedup or content-hash comparison: it never takes the dedup slot, is never quarantined as CONFLICT against the genuine record, and is never rated. A REJECTED result never carries storedCdrRecordId (no disclosure of another node's record). tenantId on outbox messages comes from the admitted session row, never from the record.",
+    "orphanVsBinding": "A record whose callSessionId has no ALLOW admission has no binding to check and is quarantined ORPHAN (CRITICAL, EP8); the binding check applies to every record whose session exists.",
     "evolution": "Append-only and additive while schemaVersion stays 1. A new schemaVersion requires the gateway to accept both versions before any shipper sends the new one."
   },
   "channels": {
@@ -272,6 +273,8 @@
           "mediaStats": {
             "type": "object",
             "additionalProperties": false,
+            "minProperties": 1,
+            "description": "Omitted when no statistic is known; never empty.",
             "properties": {
               "packetsSent": {
                 "type": "integer",
@@ -400,7 +403,7 @@
           "cdrRecordId",
           "status"
         ],
-        "description": "Per-record result of POST /v1/edge/cdr-batches.",
+        "description": "Per-record result of POST /v1/edge/cdr-batches. storedCdrRecordId is returned only for DUPLICATE / CONFLICT, which are reachable only after the session-binding check passed (x-telvyn-semantics.authority).",
         "properties": {
           "cdrRecordId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordId"
@@ -430,6 +433,14 @@
               "SCHEMA",
               "CLOCK_SKEW",
               "NO_PARTITION"
+            ]
+          },
+          "rejectCode": {
+            "type": "string",
+            "enum": [
+              "SCHEMA",
+              "NODE_NOT_AUTHORIZED",
+              "SERVER_FIELD_SUPPLIED"
             ]
           }
         },
@@ -477,9 +488,56 @@
               }
             },
             "then": {
-              "required": [
-                "quarantineReason"
+              "not": {
+                "required": [
+                  "storedCdrRecordId"
+                ]
+              },
+              "anyOf": [
+                {
+                  "required": [
+                    "quarantineReason"
+                  ]
+                },
+                {
+                  "required": [
+                    "rejectCode"
+                  ]
+                }
               ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "rejectCode": {
+                  "const": "NODE_NOT_AUTHORIZED"
+                }
+              },
+              "required": [
+                "rejectCode"
+              ]
+            },
+            "then": {
+              "properties": {
+                "status": {
+                  "const": "REJECTED"
+                }
+              },
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "storedCdrRecordId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "quarantineReason"
+                    ]
+                  }
+                ]
+              }
             }
           }
         ]

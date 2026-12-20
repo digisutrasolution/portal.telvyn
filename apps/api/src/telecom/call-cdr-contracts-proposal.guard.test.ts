@@ -160,6 +160,29 @@ describe("call identity proposal — identity patterns (TS-03)", () => {
     expect(seg.test(`cs:${V7}:ext:01`)).toBe(false);
   });
 
+  it("segment key min/max lengths equal the lengths the pattern and SegmentIndex bounds allow", () => {
+    const seg = resolve(IDENTITY, "#/components/schemas/SegmentIndex").node;
+    const digits = (n: number) => String(n).length;
+    const UUID_LEN = V7.length;
+    expect(UUID_LEN).toBe(36);
+    for (const [name, prefix] of [["FraudSegmentKey", "cs:"], ["UsageSegmentKey", "usage:"]] as const) {
+      const schema = resolve(IDENTITY, `#/components/schemas/${name}`).node;
+      const base = prefix.length + UUID_LEN + ":ext:".length;
+      expect(schema.minLength, `${name} minLength`).toBe(base + digits(seg.minimum as number));
+      expect(schema.maxLength, `${name} maxLength`).toBe(base + digits(seg.maximum as number));
+      const re = idPattern(name);
+      const shortest = `${prefix}${V7}:ext:${seg.minimum}`;
+      const longest = `${prefix}${V7}:ext:${seg.maximum}`;
+      expect(re.test(shortest) && shortest.length === schema.minLength, `${name} shortest`).toBe(true);
+      expect(re.test(longest) && longest.length === schema.maxLength, `${name} longest`).toBe(true);
+    }
+    for (const [name, prefix] of [["FraudCallKey", "cs:"], ["UsageReservationKey", "usage:"]] as const) {
+      const schema = resolve(IDENTITY, `#/components/schemas/${name}`).node;
+      expect(schema.minLength, name).toBe(prefix.length + UUID_LEN);
+      expect(schema.maxLength, name).toBe(prefix.length + UUID_LEN);
+    }
+  });
+
   it("callLegId derivation inputs are fixed: namespace pending, INGRESS is attempt 0", () => {
     const leg = resolve(IDENTITY, "#/components/schemas/CallLegId").node;
     const d = leg["x-telvyn-derivation"] as Obj;
@@ -190,6 +213,8 @@ describe("call identity proposal — identity patterns (TS-03)", () => {
   it("SIP Call-ID and tags appear only as SHA-256 attributes, never identities", () => {
     const sip = resolve(IDENTITY, "#/components/schemas/SipAttributes").node;
     expect(sip["x-telvyn-identity"]).toBe(false);
+    expect(sip.minProperties).toBe(1);
+    expect(sip["x-telvyn-pending-parameter"]).toBe("SIP_ATTRIBUTE_DIGEST_INPUT");
     expect(Object.keys(sip.properties as Obj).every((k) => k.endsWith("Sha256"))).toBe(true);
     const raw: string[] = [];
     everyNode((n, path, file) => {
@@ -230,6 +255,7 @@ describe("call lifecycle proposal — closed, ordered, idempotent events (TS-04)
       expect((props.sequence as Obj).$ref).toBe(`${IDENTITY}#/components/schemas/EventSequence`);
       expect((props.callSessionId as Obj).$ref).toBe(`${IDENTITY}#/components/schemas/CallSessionId`);
       expect(props).not.toHaveProperty("tenantId");
+      expect(props, `${name} has no server-set receivedAt`).not.toHaveProperty("receivedAt");
     }
     const seq = resolve(IDENTITY, "#/components/schemas/EventSequence").node;
     expect(seq.minimum).toBe(1);
@@ -240,6 +266,9 @@ describe("call lifecycle proposal — closed, ordered, idempotent events (TS-04)
     const s = docs[LIFECYCLE]["x-telvyn-semantics"] as Obj;
     expect(s.ordering).toMatch(/per \(callSessionId, edgeNodeId\) by sequence/);
     expect(s.idempotency).toMatch(/eventId/);
+    expect(s.idempotency).toMatch(/RFC 8785/);
+    expect(s.serverFields).toMatch(/SERVER_FIELD_SUPPLIED/);
+    expect(s.authority).toMatch(/admitting node or a member of that session's recorded dmq group/);
     expect(s.gaps).toMatch(/EVENT_GAP_BUFFER_WINDOW \(pending\)/);
   });
 });
@@ -254,6 +283,25 @@ describe("CDR proposal — record, dedup and content hash (TS-05)", () => {
     const canon = resolve(IDENTITY, "#/components/schemas/CdrContentHash").node["x-telvyn-canonicalization"] as Obj;
     expect(canon.hashVersion).toBe(1);
     expect(String(canon.preimage)).toMatch(/RFC 8785/);
+  });
+
+  it("binds CDR ingest to the session's admitting node / dmq group and never leaks storedCdrRecordId on rejection", () => {
+    const s = docs[CDR]["x-telvyn-semantics"] as Obj;
+    expect(s.authority).toMatch(/admitting node or a member of that session's recorded dmq group/);
+    expect(s.authority).toMatch(/NODE_NOT_AUTHORIZED/);
+    expect(s.authority).toMatch(/BEFORE any dedup or content-hash comparison/);
+    const result = JSON.stringify(schemas.CdrIngestResult);
+    expect(result).toContain('"rejectCode":{"type":"string","enum":["SCHEMA","NODE_NOT_AUTHORIZED","SERVER_FIELD_SUPPLIED"]}');
+    expect(result).toContain('{"if":{"properties":{"status":{"const":"REJECTED"}}},"then":{"not":{"required":["storedCdrRecordId"]}');
+  });
+
+  it("hashed nested objects can never be empty (absent vs empty cannot hash differently)", () => {
+    const props = record.properties as Obj;
+    expect((props.mediaStats as Obj).minProperties).toBe(1);
+    expect((props.sip as Obj).$ref).toBe(`${IDENTITY}#/components/schemas/SipAttributes`);
+    expect(resolve(IDENTITY, "#/components/schemas/SipAttributes").node.minProperties).toBe(1);
+    const canon = resolve(IDENTITY, "#/components/schemas/CdrContentHash").node["x-telvyn-canonicalization"] as Obj;
+    expect(JSON.stringify(canon.rules)).toMatch(/Empty objects are invalid/);
   });
 
   it("defines true-duplicate vs conflicting-duplicate and leaves late billing owner-pending", () => {

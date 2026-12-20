@@ -25,11 +25,12 @@
   "x-telvyn-semantics": {
     "delivery": "At-least-once (edge batch POST /v1/edge/call-events with per-event results; outbox to consumers).",
     "ordering": "Monotonic per (callSessionId, edgeNodeId) by sequence, starting at 1. No order across edge nodes; per-node streams merge by state-machine monotonicity (dmq handover).",
-    "idempotency": "eventId. Same eventId + identical canonical content = DUPLICATE (no effect). Same eventId + different content = ANOMALY EVENT_ID_REUSED (CRITICAL, never applied). Same (callSessionId, edgeNodeId, sequence) under a different eventId = ANOMALY SEQUENCE_REUSED.",
+    "serverFields": "receivedAt is server-set and stored on the event row; it is NOT part of any event schema here. An edge-submitted event carrying receivedAt or any other server field fails the closed schema and is REJECTED with rejectCode SERVER_FIELD_SUPPLIED.",
+    "idempotency": "eventId. Canonical content = SHA-256 over the ASCII domain tag \"telvyn.call-event.v1\" + 0x0A + the RFC 8785 (JCS) serialization of the whole validated event, using the same canonicalization rules as call-identity.v1.proposal.yaml#/components/schemas/CdrContentHash (only the domain tag differs). Same eventId + identical canonical content = DUPLICATE (no effect). Same eventId + different content = ANOMALY EVENT_ID_REUSED (CRITICAL, never applied). Same (callSessionId, edgeNodeId, sequence) under a different eventId = ANOMALY SEQUENCE_REUSED.",
     "gaps": "sequence > lastSeq + 1 is BUFFERED for EVENT_GAP_BUFFER_WINDOW (pending), then applied in order if the gap fills, else EVENT_GAP is flagged and a terminal event is applied anyway: finalization never waits forever on a lost intermediate event.",
     "monotonicity": "Terminal states REJECTED, FAILED, CANCELLED, COMPLETED, TERMINATED, LOST are absorbing. A backwards transition or a second terminal is ANOMALY (recorded, never applied).",
     "finalization": "Exactly once per session through an outbox row keyed (callSessionId, finalize): REJECTED (after a hold) / FAILED / CANCELLED -> fraud abandon; COMPLETED / TERMINATED / LOST -> fraud complete with the provisional cost (computed server-side, never carried by an event). Billing settlement only from the rated CDR (TS-10).",
-    "authority": "tenantId is taken from the admitted session row, never from an event. An event for a callSessionId with no ALLOW admission is EP8 (anomaly + CRITICAL FraudEvent). An event from a node that is neither the admitting node nor in its recorded dmq group is REJECTED + security event.",
+    "authority": "tenantId is taken from the admitted session row, never from an event. SESSION BINDING: the authenticated node must be the session's admitting node or a member of that session's recorded dmq group (the CDR ingest applies the same binding). An event for a callSessionId with no ALLOW admission is EP8 (anomaly + CRITICAL FraudEvent). An event from a node that is neither the admitting node nor in its recorded dmq group is REJECTED + security event.",
     "evolution": "Adding an eventType or enum value: consumers tolerate it first, producers emit it a release later. A change to the state machine or the finalization mapping is not mixed-version safe (RUNBOOK_DEPLOY_ROLLBACK.md §5A drain / §7A rollback)."
   },
   "channels": {
@@ -179,15 +180,6 @@
             ],
             "description": "Edge clock."
           },
-          "receivedAt": {
-            "allOf": [
-              {
-                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
-              }
-            ],
-            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
-            "x-telvyn-set-by": "server"
-          },
           "edgeNodeId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
           },
@@ -261,15 +253,6 @@
             ],
             "description": "Edge clock."
           },
-          "receivedAt": {
-            "allOf": [
-              {
-                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
-              }
-            ],
-            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
-            "x-telvyn-set-by": "server"
-          },
           "edgeNodeId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
           },
@@ -319,15 +302,6 @@
               }
             ],
             "description": "Edge clock."
-          },
-          "receivedAt": {
-            "allOf": [
-              {
-                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
-              }
-            ],
-            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
-            "x-telvyn-set-by": "server"
           },
           "edgeNodeId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
@@ -398,15 +372,6 @@
               }
             ],
             "description": "Edge clock."
-          },
-          "receivedAt": {
-            "allOf": [
-              {
-                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
-              }
-            ],
-            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
-            "x-telvyn-set-by": "server"
           },
           "edgeNodeId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
@@ -489,15 +454,6 @@
               }
             ],
             "description": "Edge clock."
-          },
-          "receivedAt": {
-            "allOf": [
-              {
-                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
-              }
-            ],
-            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
-            "x-telvyn-set-by": "server"
           },
           "edgeNodeId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
@@ -590,15 +546,6 @@
               }
             ],
             "description": "Edge clock."
-          },
-          "receivedAt": {
-            "allOf": [
-              {
-                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
-              }
-            ],
-            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
-            "x-telvyn-set-by": "server"
           },
           "edgeNodeId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
@@ -749,15 +696,6 @@
             ],
             "description": "Edge clock."
           },
-          "receivedAt": {
-            "allOf": [
-              {
-                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
-              }
-            ],
-            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
-            "x-telvyn-set-by": "server"
-          },
           "edgeNodeId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
           },
@@ -821,15 +759,6 @@
               }
             ],
             "description": "Edge clock."
-          },
-          "receivedAt": {
-            "allOf": [
-              {
-                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
-              }
-            ],
-            "description": "Server-set on the outbox message. The edge-gateway REJECTS an edge-submitted event that carries it.",
-            "x-telvyn-set-by": "server"
           },
           "edgeNodeId": {
             "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"

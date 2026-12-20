@@ -19,6 +19,12 @@
       "status": "PENDING",
       "decidedBy": "ADR-0033 Q3 / Q10, OD-C05, OD-B06 (PENDING VALUE)",
       "meaning": "Renewal segment window; governs when segment keys and call.reauthorized are used. 15/30/60/120/300 s are synthetic benchmark candidates only."
+    },
+    {
+      "name": "SIP_ATTRIBUTE_DIGEST_INPUT",
+      "status": "PENDING",
+      "decidedBy": "ADR-0033 §1 acceptance; TS-01 isolated lab verification",
+      "meaning": "Exact octets hashed for sipCallIdSha256 / fromTagSha256 / toTagSha256. Candidate rule (Proposed, not fixed): the header value (Call-ID) or tag parameter value octets exactly as received on that leg, excluding header name, colon and surrounding linear whitespace; no case folding, no unescaping, no re-encoding; unsalted SHA-256 over those raw octets. Must be pinned and lab-verified against Kamailio before the first stored CDR."
     }
   ],
   "components": {
@@ -137,16 +143,16 @@
       },
       "FraudSegmentKey": {
         "type": "string",
-        "minLength": 44,
-        "maxLength": 47,
+        "minLength": 45,
+        "maxLength": 48,
         "pattern": "^cs:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:ext:(1000|[1-9][0-9]{0,2})$",
         "description": "cs:{callSessionId}:ext:{n} (RESERVATION-RENEWAL-DESIGN.md §5.2). Owner-pending (OD-C05 / OD-B06).",
         "x-telvyn-pending-parameter": "RESERVATION_WINDOW"
       },
       "UsageSegmentKey": {
         "type": "string",
-        "minLength": 47,
-        "maxLength": 50,
+        "minLength": 48,
+        "maxLength": 51,
         "pattern": "^usage:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:ext:(1000|[1-9][0-9]{0,2})$",
         "description": "usage:{callSessionId}:ext:{n}. Owner-pending (OD-C05 / OD-B06).",
         "x-telvyn-pending-parameter": "RESERVATION_WINDOW"
@@ -307,6 +313,7 @@
           "rules": [
             "Hash only AFTER schema validation succeeds (closed schema, patterns); never hash a rejected record.",
             "Absent optional fields are omitted; null is not a permitted value anywhere in the record.",
+            "Empty objects are invalid, not normalized: every nested object in the record (sip, mediaStats) has minProperties: 1, so an absent object and an empty object can never both validate and hash differently. The producer omits a nested object that has no fields.",
             "Object keys sorted by UTF-16 code units (JCS); no insignificant whitespace.",
             "Integers are serialized in shortest base-10 form; every integer field is bounded to <= 2147483647, so no float or exponent form can occur.",
             "Timestamps keep their exact UtcMillisTimestamp spelling (already canonical by pattern).",
@@ -319,7 +326,9 @@
       "SipAttributes": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Bounded SIP forensics. ATTRIBUTES, NEVER IDENTITIES: attacker-influenced on ingress, different per leg, not globally unique. Raw Call-ID / tags / branch never appear in a Telvyn contract; only their SHA-256 digests, for forensics and carrier reconciliation.",
+        "minProperties": 1,
+        "x-telvyn-pending-parameter": "SIP_ATTRIBUTE_DIGEST_INPUT",
+        "description": "Bounded SIP forensics. ATTRIBUTES, NEVER IDENTITIES: attacker-influenced on ingress, different per leg, not globally unique. Raw Call-ID / tags / branch never appear in a Telvyn contract; only their SHA-256 digests, for forensics and carrier reconciliation. Digest input octets: pending SIP_ATTRIBUTE_DIGEST_INPUT. Never empty (minProperties: 1): omit the object when no attribute is known.",
         "x-telvyn-identity": false,
         "properties": {
           "sipCallIdSha256": {
