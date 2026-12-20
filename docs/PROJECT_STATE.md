@@ -1681,3 +1681,14 @@ migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
   requirement, implemented with the edge-gateway slice), F-S13-TEL-09 (private-range trunk endpoints —
   owner decision; also re-validate stored trunk hosts where engine/htable config is compiled). No SIP
   edge exists; nothing is dialled; Commercial Beta NOT READY.
+
+## Step 14 contracts — call identity, lifecycle, CDR (TS-03/04/05; 2026-12-20; PROPOSED, not implemented)
+
+- Owner authorized Step 14 value-free slices on 2026-12-20. Contract-first proposals only:
+  `docs/contracts/proposals/call-identity.v1.proposal.yaml`, `call-lifecycle.v1.1.asyncapi.yaml`,
+  `cdr-events.v1.1.asyncapi.yaml`; CI guard `apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts`.
+- Not in `telvyn.v1.yaml`, no generated client, no runtime code, no migration. ADR-0032 / ADR-0033 stay Proposed.
+- Pending parameters (named, no value): `TELVYN_LEG_NS` (+ separator, F-S13-TEL-07), `EVENT_GAP_BUFFER_WINDOW`
+  (OD-B05), `CDR_CLOCK_SKEW_TOLERANCE`, `LATE_RECORD_WINDOW` / `LATE_RECORD_PERIOD_CLOSE_TREATMENT` (OD-C09),
+  `MAX_CALL_DURATION` (Q11), `RESERVATION_WINDOW` (Q3/Q10, OD-C05/OD-B06), `CDR_RETENTION` (OD-C13),
+  `SPOOL_HIGH_WATER_MARK` (P-6), `SIP_ATTRIBUTE_DIGEST_INPUT` (ADR-0033 §1 / TS-01 lab).

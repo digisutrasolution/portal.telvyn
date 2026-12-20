@@ -6,6 +6,13 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-20 — **docs(contracts): call identity, lifecycle and CDR event contracts (Step 14 TS-03/04/05;
+  Proposed; no implementation).** New proposals `docs/contracts/proposals/call-identity.v1.proposal.yaml`,
+  `call-lifecycle.v1.1.asyncapi.yaml`, `cdr-events.v1.1.asyncapi.yaml` (closed schemas, bounded identity
+  patterns, SIP Call-ID/tags as hashed attributes only, CDR dedup + content-hash rules; late-record billing
+  owner-pending OD-C09) and the CI source guard `apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts`.
+  Not wired into `telvyn.v1.yaml`; no generated code; no money, tariff or duration value; ADR-0032/0033 stay
+  Proposed.
 - 2026-12-19 — **test(rls): guarded RLS verification lane (Step 13; PR #74, merged 2026-12-19 as `b5996b0`;
   verification only; no migration; nothing deployed).** RLS stays **not active** on `main`'s runtime, in the CI
   application lanes and in every deployed environment; ADR-0030 stays **Proposed**.

@@ -3,6 +3,9 @@
 - **Status:** Proposed slice plan. Parent: ADR-0033 §3 (CDR delivery), `CDR_SCHEMA_PROPOSAL.md`,
   `edge-control.v1.proposal.yaml` (`/v1/edge/cdr-batches`, `CallLegRecord`),
   `telecom-events.v1.asyncapi.yaml` (`telecom.cdr.recorded`, `telecom.cdr.quarantined`). Nothing built.
+- **Contract proposed (Step 14, 2026-12-20; Proposed, not implemented):**
+  [`docs/contracts/proposals/cdr-events.v1.1.asyncapi.yaml`](../../contracts/proposals/cdr-events.v1.1.asyncapi.yaml), CI source guard
+  `apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts`. No runtime code, no migration, no value.
 
 ## Goal
 
