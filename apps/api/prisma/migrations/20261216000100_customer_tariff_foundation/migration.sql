@@ -12,12 +12,15 @@
 --   Tariff            a named price plan in exactly ONE currency (platform-owned)
 --   TariffVersion     DRAFT -> PUBLISHED -> RETIRED, effectiveFrom (implicit end = the next
 --                     published version), pinned RatingPolicy, maker-checker, immutable once
---                     PUBLISHED, publish refused when effectiveFrom is in the past
+--                     PUBLISHED, publish refused when effectiveFrom is in the past or the
+--                     version has no live rate; only a version that has not yet taken effect
+--                     can be RETIRED (a version in effect is superseded, never withdrawn)
 --   TariffRate        rows of a version: direction, E.164 digit prefix, integer micros rate and
 --                     optional connect fee, currency-tagged through a composite FK; frozen
 --                     with their version
 --   TariffAssignment  tenant-owned, effective-dated BillingAccount -> Tariff link;
---                     non-overlapping per billing account (guarded insert, see section 3)
+--                     non-overlapping per billing account (guarded insert, see section C);
+--                     never starts, ends or disappears in the past; never on a CLOSED account
 --
 -- VALUE-FREE: no row is inserted (no seed, no default tariff - Q14), no price, currency,
 -- increment, minimum, rounding mode or time basis is chosen, and no column default implies
@@ -31,7 +34,12 @@
 -- access with their own authorization.
 --
 -- Guards: five SECURITY INVOKER trigger functions in schema billing (owner: the migration
--- role, which owns the schema), pinned search_path, no PUBLIC EXECUTE. SQLSTATEs TR001-TR012.
+-- role, which owns the schema), pinned search_path, no PUBLIC EXECUTE. SQLSTATEs TR001-TR017.
+-- Every guard that depends on a parent row's state reads that row FOR SHARE (or FOR NO KEY
+-- UPDATE), so a concurrent parent change (retire, soft delete, publish, account close) and the
+-- dependent write serialize instead of both committing (write skew; AGENT-12 review M1).
+-- Maker-checker: the approver is neither the author nor the last editor (rates record their
+-- editor on the version), and the publishing UPDATE may change nothing but status and approver.
 -- Runs as telvyn_migrator; needs no role from the migration window.
 -- Rollback: previous release + a forward migration dropping the five tables, their guard
 -- functions and the four enum types (they hold no rows and nothing references them).
@@ -56,6 +64,9 @@ BEGIN
   END IF;
 END
 $$;
+
+-- The FK builds lock "User", "Tenant" and "BillingAccount" briefly; fail fast when busy.
+SET LOCAL lock_timeout = '5s';
 
 -- ============================ A. Prisma-managed DDL ===========================
 -- CreateEnum
@@ -84,6 +95,7 @@ CREATE TABLE "RatingPolicy" (
     "chargeFailedAfterAnswer" BOOLEAN,
     "ratingTimeBasis" "RatingTimeBasis",
     "authorUserId" UUID NOT NULL,
+    "lastEditorUserId" UUID NOT NULL,
     "approverUserId" UUID,
     "publishedAt" TIMESTAMPTZ(6),
     "retiredAt" TIMESTAMPTZ(6),
@@ -119,6 +131,7 @@ CREATE TABLE "TariffVersion" (
     "effectiveFrom" TIMESTAMPTZ(6) NOT NULL,
     "ratingPolicyId" UUID,
     "authorUserId" UUID NOT NULL,
+    "lastEditorUserId" UUID NOT NULL,
     "approverUserId" UUID,
     "publishedAt" TIMESTAMPTZ(6),
     "retiredAt" TIMESTAMPTZ(6),
@@ -139,6 +152,7 @@ CREATE TABLE "TariffRate" (
     "destinationGroup" TEXT,
     "ratePerMinuteMicros" BIGINT NOT NULL,
     "connectFeeMicros" BIGINT,
+    "editorUserId" UUID NOT NULL,
     "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "deletedAt" TIMESTAMPTZ(6),
@@ -175,6 +189,9 @@ CREATE INDEX "RatingPolicy_authorUserId_idx" ON "RatingPolicy"("authorUserId");
 CREATE INDEX "RatingPolicy_approverUserId_idx" ON "RatingPolicy"("approverUserId");
 
 -- CreateIndex
+CREATE INDEX "RatingPolicy_lastEditorUserId_idx" ON "RatingPolicy"("lastEditorUserId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Tariff_id_currency_key" ON "Tariff"("id", "currency");
 
 -- CreateIndex
@@ -205,7 +222,13 @@ CREATE INDEX "TariffVersion_authorUserId_idx" ON "TariffVersion"("authorUserId")
 CREATE INDEX "TariffVersion_approverUserId_idx" ON "TariffVersion"("approverUserId");
 
 -- CreateIndex
+CREATE INDEX "TariffVersion_lastEditorUserId_idx" ON "TariffVersion"("lastEditorUserId");
+
+-- CreateIndex
 CREATE INDEX "TariffRate_versionId_currency_idx" ON "TariffRate"("versionId", "currency");
+
+-- CreateIndex
+CREATE INDEX "TariffRate_editorUserId_idx" ON "TariffRate"("editorUserId");
 
 -- CreateIndex
 CREATE INDEX "TariffAssignment_billingAccountId_effectiveFrom_idx" ON "TariffAssignment"("billingAccountId", "effectiveFrom");
@@ -229,6 +252,9 @@ ALTER TABLE "RatingPolicy" ADD CONSTRAINT "RatingPolicy_authorUserId_fkey" FOREI
 ALTER TABLE "RatingPolicy" ADD CONSTRAINT "RatingPolicy_approverUserId_fkey" FOREIGN KEY ("approverUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
+ALTER TABLE "RatingPolicy" ADD CONSTRAINT "RatingPolicy_lastEditorUserId_fkey" FOREIGN KEY ("lastEditorUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+
+-- AddForeignKey
 ALTER TABLE "Tariff" ADD CONSTRAINT "Tariff_authorUserId_fkey" FOREIGN KEY ("authorUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
@@ -244,7 +270,13 @@ ALTER TABLE "TariffVersion" ADD CONSTRAINT "TariffVersion_authorUserId_fkey" FOR
 ALTER TABLE "TariffVersion" ADD CONSTRAINT "TariffVersion_approverUserId_fkey" FOREIGN KEY ("approverUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
+ALTER TABLE "TariffVersion" ADD CONSTRAINT "TariffVersion_lastEditorUserId_fkey" FOREIGN KEY ("lastEditorUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+
+-- AddForeignKey
 ALTER TABLE "TariffRate" ADD CONSTRAINT "TariffRate_versionId_currency_fkey" FOREIGN KEY ("versionId", "currency") REFERENCES "TariffVersion"("id", "currency") ON DELETE RESTRICT ON UPDATE RESTRICT;
+
+-- AddForeignKey
+ALTER TABLE "TariffRate" ADD CONSTRAINT "TariffRate_editorUserId_fkey" FOREIGN KEY ("editorUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
 ALTER TABLE "TariffAssignment" ADD CONSTRAINT "TariffAssignment_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
@@ -275,9 +307,11 @@ ALTER TABLE "RatingPolicy"
       AND "subsequentIncrementSeconds" IS NOT NULL AND "subSecondMode" IS NOT NULL
       AND "residualMicrosMode" IS NOT NULL AND "chargeUnanswered" IS NOT NULL
       AND "chargeFailedAfterAnswer" IS NOT NULL AND "ratingTimeBasis" IS NOT NULL)),
-  -- Maker-checker: an approver exists exactly when published or retired, and is not the author.
+  -- Maker-checker: an approver exists exactly when published or retired, and is neither the
+  -- author nor the last editor.
   ADD CONSTRAINT "RatingPolicy_approver_check" CHECK ((("status" = 'DRAFT') = ("approverUserId" IS NULL))
-                                                    AND ("approverUserId" IS NULL OR "approverUserId" <> "authorUserId")),
+                                                    AND ("approverUserId" IS NULL OR ("approverUserId" <> "authorUserId"
+                                                         AND "approverUserId" <> "lastEditorUserId"))),
   ADD CONSTRAINT "RatingPolicy_publishedAt_check" CHECK (("status" = 'DRAFT') = ("publishedAt" IS NULL)),
   ADD CONSTRAINT "RatingPolicy_retiredAt_check" CHECK (("status" = 'RETIRED') = ("retiredAt" IS NOT NULL)),
   -- Published history is never hidden: only a DRAFT can be soft-deleted.
@@ -294,7 +328,8 @@ ALTER TABLE "TariffVersion"
   ADD CONSTRAINT "TariffVersion_versionNo_check" CHECK ("versionNo" > 0),
   ADD CONSTRAINT "TariffVersion_ratingPolicy_check" CHECK ("status" = 'DRAFT' OR "ratingPolicyId" IS NOT NULL),
   ADD CONSTRAINT "TariffVersion_approver_check" CHECK ((("status" = 'DRAFT') = ("approverUserId" IS NULL))
-                                                     AND ("approverUserId" IS NULL OR "approverUserId" <> "authorUserId")),
+                                                     AND ("approverUserId" IS NULL OR ("approverUserId" <> "authorUserId"
+                                                          AND "approverUserId" <> "lastEditorUserId"))),
   ADD CONSTRAINT "TariffVersion_publishedAt_check" CHECK (("status" = 'DRAFT') = ("publishedAt" IS NULL)),
   ADD CONSTRAINT "TariffVersion_retiredAt_check" CHECK (("status" = 'RETIRED') = ("retiredAt" IS NOT NULL)),
   ADD CONSTRAINT "TariffVersion_soft_delete_check" CHECK ("deletedAt" IS NULL OR "status" = 'DRAFT');
@@ -309,6 +344,7 @@ ALTER TABLE "TariffRate"
   -- Integer micros of the row's currency, never negative. Whether 0 means "free" or
   -- "unsupported" is OWNER-UNDECIDED (OD-C17 C17-b); the estimate slice decides, not this schema.
   ADD CONSTRAINT "TariffRate_ratePerMinuteMicros_check" CHECK ("ratePerMinuteMicros" >= 0),
+  -- NULL connectFeeMicros means "not set", never 0: the rater must refuse it, not default it.
   ADD CONSTRAINT "TariffRate_connectFeeMicros_check" CHECK ("connectFeeMicros" IS NULL OR "connectFeeMicros" >= 0);
 -- One live rate per (version, direction, prefix): longest-prefix match stays deterministic.
 CREATE UNIQUE INDEX "TariffRate_versionId_direction_matchPrefix_live_key"
@@ -323,6 +359,10 @@ ALTER TABLE "TariffAssignment"
 -- TR007 rate write outside a live DRAFT version     TR008 hard delete
 -- TR009 overlapping assignment                      TR010 REPEATABLE READ assignment write
 -- TR011 tariff not usable (retired / deleted)       TR012 tariff soft delete refused
+-- TR013 publishing UPDATE changed content           TR014 assignment history rewrite
+-- TR015 retiring a version that has taken effect    TR016 publish without a live rate
+-- TR017 assignment to a CLOSED billing account
+-- Decision times use clock_timestamp() (the instant of the statement, not of the transaction).
 
 CREATE FUNCTION "billing"."rating_policy_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
@@ -331,8 +371,8 @@ BEGIN
     RAISE EXCEPTION 'rating policies are never hard-deleted' USING ERRCODE = 'TR008';
   END IF;
   IF TG_OP = 'INSERT' THEN
-    IF NEW."status" <> 'DRAFT' OR NEW."deletedAt" IS NOT NULL THEN
-      RAISE EXCEPTION 'a rating policy must be created as a live DRAFT' USING ERRCODE = 'TR001';
+    IF NEW."status" <> 'DRAFT' OR NEW."deletedAt" IS NOT NULL OR NEW."lastEditorUserId" <> NEW."authorUserId" THEN
+      RAISE EXCEPTION 'a rating policy must be created as a live DRAFT whose last editor is its author' USING ERRCODE = 'TR001';
     END IF;
     RETURN NEW;
   END IF;
@@ -348,29 +388,41 @@ BEGIN
       RAISE EXCEPTION 'a DRAFT rating policy cannot be retired' USING ERRCODE = 'TR004';
     END IF;
     IF NEW."status" = 'PUBLISHED' THEN
-      NEW."publishedAt" := now();  -- completeness and maker-checker are CHECK constraints
+      -- The approver approves exactly what is stored: the publishing UPDATE changes nothing else.
+      IF (NEW."minimumBilledSeconds", NEW."initialIncrementSeconds", NEW."subsequentIncrementSeconds",
+          NEW."subSecondMode", NEW."residualMicrosMode", NEW."chargeUnanswered", NEW."chargeFailedAfterAnswer",
+          NEW."ratingTimeBasis", NEW."lastEditorUserId", NEW."deletedAt", NEW."retiredAt")
+         IS DISTINCT FROM
+         (OLD."minimumBilledSeconds", OLD."initialIncrementSeconds", OLD."subsequentIncrementSeconds",
+          OLD."subSecondMode", OLD."residualMicrosMode", OLD."chargeUnanswered", OLD."chargeFailedAfterAnswer",
+          OLD."ratingTimeBasis", OLD."lastEditorUserId", OLD."deletedAt", OLD."retiredAt") THEN
+        RAISE EXCEPTION 'the publishing update may change only status and approver' USING ERRCODE = 'TR013';
+      END IF;
+      NEW."publishedAt" := clock_timestamp();  -- completeness and maker-checker are CHECK constraints
     END IF;
   ELSIF OLD."status" = 'PUBLISHED' AND NEW."status" = 'RETIRED' THEN
     IF (NEW."minimumBilledSeconds", NEW."initialIncrementSeconds", NEW."subsequentIncrementSeconds",
         NEW."subSecondMode", NEW."residualMicrosMode", NEW."chargeUnanswered", NEW."chargeFailedAfterAnswer",
-        NEW."ratingTimeBasis", NEW."approverUserId", NEW."publishedAt", NEW."deletedAt")
+        NEW."ratingTimeBasis", NEW."lastEditorUserId", NEW."approverUserId", NEW."publishedAt", NEW."deletedAt")
        IS DISTINCT FROM
        (OLD."minimumBilledSeconds", OLD."initialIncrementSeconds", OLD."subsequentIncrementSeconds",
         OLD."subSecondMode", OLD."residualMicrosMode", OLD."chargeUnanswered", OLD."chargeFailedAfterAnswer",
-        OLD."ratingTimeBasis", OLD."approverUserId", OLD."publishedAt", OLD."deletedAt") THEN
+        OLD."ratingTimeBasis", OLD."lastEditorUserId", OLD."approverUserId", OLD."publishedAt", OLD."deletedAt") THEN
       RAISE EXCEPTION 'a published rating policy is immutable' USING ERRCODE = 'TR003';
     END IF;
-    NEW."retiredAt" := now();
+    NEW."retiredAt" := clock_timestamp();
   ELSIF NEW."status" = OLD."status" THEN
     RAISE EXCEPTION 'a % rating policy is immutable', OLD."status" USING ERRCODE = 'TR003';
   ELSE
     RAISE EXCEPTION 'rating policy transition % -> % is not allowed', OLD."status", NEW."status" USING ERRCODE = 'TR004';
   END IF;
-  NEW."updatedAt" := now();
+  NEW."updatedAt" := clock_timestamp();
   RETURN NEW;
 END
 $fn$;
 
+-- Retire and soft delete UPDATE the tariff row, which takes a row lock that conflicts with the
+-- FOR SHARE reads of the version and assignment guards: whichever commits first is seen by the other.
 CREATE FUNCTION "billing"."tariff_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 BEGIN
@@ -394,7 +446,7 @@ BEGIN
     RAISE EXCEPTION 'a RETIRED tariff cannot be re-activated' USING ERRCODE = 'TR004';
   END IF;
   IF OLD."status" = 'ACTIVE' AND NEW."status" = 'RETIRED' THEN
-    NEW."retiredAt" := now();
+    NEW."retiredAt" := clock_timestamp();
   ELSIF NEW."retiredAt" IS DISTINCT FROM OLD."retiredAt" THEN
     RAISE EXCEPTION 'retiredAt is maintained by the database' USING ERRCODE = 'TR003';
   END IF;
@@ -404,7 +456,7 @@ BEGIN
       RAISE EXCEPTION 'a tariff with published history or a live assignment cannot be deleted' USING ERRCODE = 'TR012';
     END IF;
   END IF;
-  NEW."updatedAt" := now();
+  NEW."updatedAt" := clock_timestamp();
   RETURN NEW;
 END
 $fn$;
@@ -419,10 +471,10 @@ BEGIN
     RAISE EXCEPTION 'tariff versions are never hard-deleted' USING ERRCODE = 'TR008';
   END IF;
   IF TG_OP = 'INSERT' THEN
-    IF NEW."status" <> 'DRAFT' OR NEW."deletedAt" IS NOT NULL THEN
-      RAISE EXCEPTION 'a tariff version must be created as a live DRAFT' USING ERRCODE = 'TR001';
+    IF NEW."status" <> 'DRAFT' OR NEW."deletedAt" IS NOT NULL OR NEW."lastEditorUserId" <> NEW."authorUserId" THEN
+      RAISE EXCEPTION 'a tariff version must be created as a live DRAFT whose last editor is its author' USING ERRCODE = 'TR001';
     END IF;
-    SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted FROM public."Tariff" x WHERE x."id" = NEW."tariffId";
+    SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted FROM public."Tariff" x WHERE x."id" = NEW."tariffId" FOR SHARE;
     IF FOUND AND (v_status <> 'ACTIVE' OR v_deleted IS NOT NULL) THEN
       RAISE EXCEPTION 'the tariff is retired or deleted' USING ERRCODE = 'TR011';
     END IF;
@@ -441,38 +493,57 @@ BEGIN
       RAISE EXCEPTION 'a DRAFT tariff version cannot be retired' USING ERRCODE = 'TR004';
     END IF;
     IF NEW."status" = 'PUBLISHED' THEN
-      SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted FROM public."Tariff" x WHERE x."id" = NEW."tariffId";
+      IF (NEW."effectiveFrom", NEW."ratingPolicyId", NEW."lastEditorUserId", NEW."deletedAt", NEW."retiredAt")
+         IS DISTINCT FROM (OLD."effectiveFrom", OLD."ratingPolicyId", OLD."lastEditorUserId", OLD."deletedAt", OLD."retiredAt") THEN
+        RAISE EXCEPTION 'the publishing update may change only status and approver' USING ERRCODE = 'TR013';
+      END IF;
+      SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted FROM public."Tariff" x WHERE x."id" = NEW."tariffId" FOR SHARE;
       IF v_status IS DISTINCT FROM 'ACTIVE' OR v_deleted IS NOT NULL THEN
         RAISE EXCEPTION 'the tariff is retired or deleted' USING ERRCODE = 'TR011';
       END IF;
-      v_status := NULL;
-      SELECT x."status"::text INTO v_status FROM public."RatingPolicy" x WHERE x."id" = NEW."ratingPolicyId";
-      IF NEW."ratingPolicyId" IS NOT NULL AND v_status IS DISTINCT FROM 'PUBLISHED' THEN
-        RAISE EXCEPTION 'a version can only be published with a PUBLISHED rating policy' USING ERRCODE = 'TR005';
+      IF NEW."ratingPolicyId" IS NOT NULL THEN
+        v_status := NULL;
+        SELECT x."status"::text INTO v_status FROM public."RatingPolicy" x WHERE x."id" = NEW."ratingPolicyId" FOR SHARE;
+        IF v_status IS DISTINCT FROM 'PUBLISHED' THEN
+          RAISE EXCEPTION 'a version can only be published with a PUBLISHED rating policy' USING ERRCODE = 'TR005';
+        END IF;
       END IF;
-      IF NEW."effectiveFrom" < now() THEN
+      IF NEW."effectiveFrom" < clock_timestamp() THEN
         RAISE EXCEPTION 'a version cannot be published with an effectiveFrom in the past' USING ERRCODE = 'TR006';
       END IF;
-      NEW."publishedAt" := now();  -- policy presence and maker-checker are CHECK constraints
+      -- Rate writers hold this row FOR NO KEY UPDATE until they commit, and this UPDATE holds it
+      -- against them afterwards, so the check below sees every committed rate and no later one.
+      IF NOT EXISTS (SELECT 1 FROM public."TariffRate" r WHERE r."versionId" = NEW."id" AND r."deletedAt" IS NULL) THEN
+        RAISE EXCEPTION 'a version without a live rate cannot be published' USING ERRCODE = 'TR016';
+      END IF;
+      NEW."publishedAt" := clock_timestamp();  -- policy presence and maker-checker are CHECK constraints
     END IF;
   ELSIF OLD."status" = 'PUBLISHED' AND NEW."status" = 'RETIRED' THEN
-    IF (NEW."effectiveFrom", NEW."ratingPolicyId", NEW."approverUserId", NEW."publishedAt", NEW."deletedAt")
-       IS DISTINCT FROM (OLD."effectiveFrom", OLD."ratingPolicyId", OLD."approverUserId", OLD."publishedAt", OLD."deletedAt") THEN
+    IF (NEW."effectiveFrom", NEW."ratingPolicyId", NEW."lastEditorUserId", NEW."approverUserId", NEW."publishedAt", NEW."deletedAt")
+       IS DISTINCT FROM (OLD."effectiveFrom", OLD."ratingPolicyId", OLD."lastEditorUserId", OLD."approverUserId", OLD."publishedAt", OLD."deletedAt") THEN
       RAISE EXCEPTION 'a published tariff version is immutable' USING ERRCODE = 'TR003';
     END IF;
-    NEW."retiredAt" := now();
+    -- Fail closed: resolution takes the PUBLISHED version with the greatest effectiveFrom <= t, so
+    -- withdrawing a version in effect would silently revert to an older price. Only a version that
+    -- never took effect may be retired; one in effect is superseded by publishing a newer version.
+    IF OLD."effectiveFrom" <= clock_timestamp() THEN
+      RAISE EXCEPTION 'a version that has taken effect cannot be retired; publish a newer version' USING ERRCODE = 'TR015';
+    END IF;
+    NEW."retiredAt" := clock_timestamp();
   ELSIF NEW."status" = OLD."status" THEN
     RAISE EXCEPTION 'a % tariff version is immutable', OLD."status" USING ERRCODE = 'TR003';
   ELSE
     RAISE EXCEPTION 'tariff version transition % -> % is not allowed', OLD."status", NEW."status" USING ERRCODE = 'TR004';
   END IF;
-  NEW."updatedAt" := now();
+  NEW."updatedAt" := clock_timestamp();
   RETURN NEW;
 END
 $fn$;
 
--- Rates are written only into a live DRAFT version. The parent row is read FOR SHARE, which
--- conflicts with the publish UPDATE, so a rate can never land in a version published concurrently.
+-- Rates are written only into a live DRAFT version. The parent row is locked FOR NO KEY UPDATE
+-- (conflicting with the publish UPDATE and serializing rate writers of one version), and the
+-- rate's editor becomes the version's last editor, so the approver can never be a rate editor
+-- who edited last.
 CREATE FUNCTION "billing"."tariff_rate_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE
@@ -493,13 +564,19 @@ BEGIN
     IF OLD."deletedAt" IS NOT NULL THEN
       RAISE EXCEPTION 'a deleted tariff rate cannot change' USING ERRCODE = 'TR003';
     END IF;
-    NEW."updatedAt" := now();
+    NEW."updatedAt" := clock_timestamp();
   END IF;
-  SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted FROM public."TariffVersion" x WHERE x."id" = NEW."versionId" FOR SHARE;
-  IF FOUND AND (v_status <> 'DRAFT' OR v_deleted IS NOT NULL) THEN
+  SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted
+    FROM public."TariffVersion" x WHERE x."id" = NEW."versionId" FOR NO KEY UPDATE;
+  IF NOT FOUND THEN
+    RETURN NEW;  -- (a missing version is left to the FK: 23503)
+  END IF;
+  IF v_status <> 'DRAFT' OR v_deleted IS NOT NULL THEN
     RAISE EXCEPTION 'rates can only change in a live DRAFT version' USING ERRCODE = 'TR007';
   END IF;
-  RETURN NEW;  -- (a missing version is left to the FK: 23503)
+  UPDATE public."TariffVersion" SET "lastEditorUserId" = NEW."editorUserId"
+   WHERE "id" = NEW."versionId" AND "lastEditorUserId" IS DISTINCT FROM NEW."editorUserId";
+  RETURN NEW;
 END
 $fn$;
 
@@ -509,11 +586,16 @@ $fn$;
 -- with a transaction advisory lock and then checks against committed rows. Under READ
 -- COMMITTED that check sees every committed writer; SERIALIZABLE is protected by SSI;
 -- REPEATABLE READ cannot see a concurrent writer's row, so it is refused (TR010).
+-- History is never rewritten (TR014): an assignment starts at or after the decision time, its
+-- end is never set or moved into the past, and one that has taken effect is ended, not deleted.
+-- The tariff and the billing account are read FOR SHARE (conflicting with retire / soft delete /
+-- account close). CLOSING accounts stay assignable (owner question).
 CREATE FUNCTION "billing"."tariff_assignment_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE
   v_status  text;
   v_deleted timestamptz;
+  v_now     timestamptz := clock_timestamp();
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'tariff assignments are never hard-deleted' USING ERRCODE = 'TR008';
@@ -525,9 +607,18 @@ BEGIN
     IF NEW."deletedAt" IS NOT NULL THEN
       RAISE EXCEPTION 'a tariff assignment must be created live' USING ERRCODE = 'TR001';
     END IF;
-    SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted FROM public."Tariff" x WHERE x."id" = NEW."tariffId";
+    IF NEW."effectiveFrom" < v_now THEN
+      RAISE EXCEPTION 'a tariff assignment cannot start in the past' USING ERRCODE = 'TR014';
+    END IF;
+    SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted FROM public."Tariff" x WHERE x."id" = NEW."tariffId" FOR SHARE;
     IF FOUND AND (v_status <> 'ACTIVE' OR v_deleted IS NOT NULL) THEN
       RAISE EXCEPTION 'the tariff is retired or deleted' USING ERRCODE = 'TR011';
+    END IF;
+    v_status := NULL;
+    SELECT b."status"::text INTO v_status FROM public."BillingAccount" b
+     WHERE b."id" = NEW."billingAccountId" AND b."tenantId" = NEW."tenantId" FOR SHARE;
+    IF v_status = 'CLOSED' THEN
+      RAISE EXCEPTION 'a CLOSED billing account cannot be assigned a tariff' USING ERRCODE = 'TR017';
     END IF;
   ELSE
     IF NEW."id" <> OLD."id" OR NEW."tenantId" <> OLD."tenantId" OR NEW."billingAccountId" <> OLD."billingAccountId"
@@ -538,7 +629,15 @@ BEGIN
     IF OLD."deletedAt" IS NOT NULL THEN
       RAISE EXCEPTION 'a deleted tariff assignment cannot change' USING ERRCODE = 'TR003';
     END IF;
-    NEW."updatedAt" := now();
+    IF NEW."effectiveTo" IS DISTINCT FROM OLD."effectiveTo"
+       AND ((OLD."effectiveTo" IS NOT NULL AND OLD."effectiveTo" < v_now)
+            OR (NEW."effectiveTo" IS NOT NULL AND NEW."effectiveTo" < v_now)) THEN
+      RAISE EXCEPTION 'an assignment end cannot be set to, or moved from, the past' USING ERRCODE = 'TR014';
+    END IF;
+    IF NEW."deletedAt" IS NOT NULL AND OLD."effectiveFrom" <= v_now THEN
+      RAISE EXCEPTION 'an assignment that has taken effect is ended (effectiveTo), never deleted' USING ERRCODE = 'TR014';
+    END IF;
+    NEW."updatedAt" := v_now;
   END IF;
   IF NEW."deletedAt" IS NULL THEN
     PERFORM pg_advisory_xact_lock(hashtextextended('telvyn.tariff_assignment:' || NEW."billingAccountId"::text, 0));

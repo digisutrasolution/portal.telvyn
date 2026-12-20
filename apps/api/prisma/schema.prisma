@@ -87,6 +87,9 @@ model User {
   tariffVersionsAuthored    TariffVersion[]           @relation("TariffVersionAuthor")
   tariffVersionsApproved    TariffVersion[]           @relation("TariffVersionApprover")
   tariffAssignmentsCreated  TariffAssignment[]        @relation("TariffAssignmentCreatedBy")
+  ratingPoliciesLastEdited  RatingPolicy[]            @relation("RatingPolicyLastEditor")
+  tariffVersionsLastEdited  TariffVersion[]           @relation("TariffVersionLastEditor")
+  tariffRatesEdited         TariffRate[]              @relation("TariffRateEditor")
 
   @@index([tenantId])
 }
@@ -2285,6 +2288,8 @@ model RatingPolicy {
   ratingTimeBasis            RatingTimeBasis? // OD-C02
   authorUserId               String                @db.Uuid
   author                     User                  @relation("RatingPolicyAuthor", fields: [authorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  lastEditorUserId           String                @db.Uuid // = author at insert; the approver is never the last editor
+  lastEditor                 User                  @relation("RatingPolicyLastEditor", fields: [lastEditorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   approverUserId             String?               @db.Uuid // set exactly when not DRAFT; never the author
   approver                   User?                 @relation("RatingPolicyApprover", fields: [approverUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   publishedAt                DateTime?             @db.Timestamptz(6) // stamped by the guard
@@ -2298,6 +2303,7 @@ model RatingPolicy {
   @@index([status])
   @@index([authorUserId])
   @@index([approverUserId])
+  @@index([lastEditorUserId])
 }
 
 /// A platform-owned named price plan in exactly ONE currency (no FX; OD-C10).
@@ -2337,6 +2343,8 @@ model TariffVersion {
   ratingPolicy   RatingPolicy?         @relation(fields: [ratingPolicyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   authorUserId   String                @db.Uuid
   author         User                  @relation("TariffVersionAuthor", fields: [authorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  lastEditorUserId String              @db.Uuid // = author at insert; rate writes set it to their editor
+  lastEditor     User                  @relation("TariffVersionLastEditor", fields: [lastEditorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   approverUserId String?               @db.Uuid
   approver       User?                 @relation("TariffVersionApprover", fields: [approverUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   publishedAt    DateTime?             @db.Timestamptz(6)
@@ -2354,6 +2362,7 @@ model TariffVersion {
   @@index([ratingPolicyId])
   @@index([authorUserId])
   @@index([approverUserId])
+  @@index([lastEditorUserId])
 }
 
 /// One sell rate of a version (longest-prefix match, as LCR 12J-8). Integer
@@ -2368,12 +2377,15 @@ model TariffRate {
   matchPrefix         String // CHECK ^[0-9]{1,15}$
   destinationGroup    String? // CHECK identifier shape
   ratePerMinuteMicros BigInt // CHECK >= 0; zero-price meaning OWNER-UNDECIDED (C17-b)
-  connectFeeMicros    BigInt? // CHECK >= 0 (OD-C04)
+  connectFeeMicros    BigInt? // CHECK >= 0 (OD-C04); NULL = not set, never read as 0 (the rater refuses it)
+  editorUserId        String          @db.Uuid // becomes the version's lastEditorUserId
+  editor              User            @relation("TariffRateEditor", fields: [editorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   createdAt           DateTime        @default(now()) @db.Timestamptz(6)
   updatedAt           DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
   deletedAt           DateTime?       @db.Timestamptz(6)
 
   @@index([versionId, currency])
+  @@index([editorUserId])
 }
 
 /// Tenant-owned, effective-dated BillingAccount -> Tariff link [effectiveFrom,

@@ -2642,11 +2642,15 @@ BEGIN
   -- Guards: INVOKER trigger functions, pinned search_path, no PUBLIC EXECUTE, enabled on
   -- their table for INSERT, UPDATE and DELETE, and still carrying their rules.
   FOR r IN SELECT * FROM (VALUES
-      ('rating_policy_guard',     'RatingPolicy',     ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008']),
+      ('rating_policy_guard',     'RatingPolicy',     ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008', 'TR013',
+                                                            '"lastEditorUserId" <> NEW."authorUserId"']),
       ('tariff_guard',            'Tariff',           ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008', 'TR012']),
-      ('tariff_version_guard',    'TariffVersion',    ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR005', 'TR006', 'TR008', 'TR011']),
-      ('tariff_rate_guard',       'TariffRate',       ARRAY['TR001', 'TR002', 'TR003', 'TR007', 'TR008', 'FOR SHARE']),
+      ('tariff_version_guard',    'TariffVersion',    ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR005', 'TR006', 'TR008', 'TR011',
+                                                            'TR013', 'TR015', 'TR016', 'FOR SHARE', 'clock_timestamp()']),
+      ('tariff_rate_guard',       'TariffRate',       ARRAY['TR001', 'TR002', 'TR003', 'TR007', 'TR008', 'FOR NO KEY UPDATE',
+                                                            'SET "lastEditorUserId" = NEW."editorUserId"']),
       ('tariff_assignment_guard', 'TariffAssignment', ARRAY['TR001', 'TR002', 'TR003', 'TR008', 'TR009', 'TR010', 'TR011',
+                                                            'TR014', 'TR017', 'FOR SHARE', 'clock_timestamp()',
                                                             'pg_advisory_xact_lock', 'repeatable read', '&&'])) AS t(fn, tbl, needles) LOOP
     SELECT p.prosrc INTO v_txt FROM pg_proc p
      WHERE p.oid = to_regprocedure(format('billing.%I()', r.fn)) AND NOT p.prosecdef
@@ -2681,10 +2685,18 @@ BEGIN
       ('TariffRate', 'TariffRate_connectFeeMicros_check'), ('TariffRate', 'TariffRate_destinationGroup_check'),
       ('TariffAssignment', 'TariffAssignment_effective_range_check'),
       ('TariffVersion', 'TariffVersion_tariffId_currency_fkey'), ('TariffRate', 'TariffRate_versionId_currency_fkey'),
-      ('TariffAssignment', 'TariffAssignment_billingAccountId_tenantId_fkey')) AS t(tbl, con) LOOP
+      ('TariffAssignment', 'TariffAssignment_billingAccountId_tenantId_fkey'),
+      ('RatingPolicy', 'RatingPolicy_lastEditorUserId_fkey'), ('TariffVersion', 'TariffVersion_lastEditorUserId_fkey'),
+      ('TariffRate', 'TariffRate_editorUserId_fkey')) AS t(tbl, con) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass(format('public.%I', r.tbl))
                      AND c.conname = r.con AND c.convalidated) THEN
       RAISE EXCEPTION 'DRIFT: constraint %.% is missing or not validated', r.tbl, r.con;
+    END IF;
+  END LOOP;
+  FOR r IN SELECT c.conname, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c
+            WHERE c.conname IN ('RatingPolicy_approver_check', 'TariffVersion_approver_check') LOOP
+    IF position('"lastEditorUserId"' IN r.def) = 0 OR position('"authorUserId"' IN r.def) = 0 THEN
+      RAISE EXCEPTION 'DRIFT: % no longer separates the approver from the author and the last editor', r.conname;
     END IF;
   END LOOP;
   FOR r IN SELECT * FROM (VALUES

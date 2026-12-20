@@ -162,3 +162,26 @@ estimate(session, windowSeconds) ->
 | Usage posting-matrix entry (accounts, revenue recognition) | OD-C12 |
 | Carrier buy-rate decks in launch scope | OD-C11 |
 | Tariff assignment policy (default tariff for new accounts, or none = deny) | not yet raised; proposed as a new owner question (ADR-0033 Q14) |
+
+## 10. Schema rules proposed for owner confirmation (independent review AGENT-12, 2026-12-20)
+
+Implemented value-free in migration 56; each is **Proposed** until the owner confirms it.
+
+- **Retirement fails closed.** Resolution takes the PUBLISHED version with the greatest `effectiveFrom ≤ t`, so
+  retiring the version in effect would silently fall back to an older price. Only a version that has not yet
+  taken effect may be RETIRED; a version in effect stays PUBLISHED and is superseded by publishing a newer one
+  (TR015).
+- **No history rewrite.** Assignments start at or after the decision time, their end is never set to or moved
+  from the past, and one that has taken effect is ended, never deleted (TR014).
+- **CLOSED billing accounts** cannot be assigned a tariff (TR017). **Owner question:** may a CLOSING account still
+  receive a new assignment? (Currently allowed.)
+- **Publish needs at least one live rate** (TR016).
+- **A NULL connect fee is "not set", never 0**: the rater must refuse it (no zero-cost fallback, Q14).
+
+Left for the owner, documented only (not implemented):
+
+- **OD-C10** tariff currency must equal billing-account currency. The reviewer recommends enforcing it through
+  composite foreign keys while the tables are still empty.
+- **OD-C03** rounding-mode names (only an identifier shape is enforced).
+- **OD-C17 C17-b** meaning of a zero-priced rate (the schema allows `>= 0`).
+- **`btree_gist`** for an `EXCLUDE` non-overlap constraint (infrastructure decision; a guarded insert is used).

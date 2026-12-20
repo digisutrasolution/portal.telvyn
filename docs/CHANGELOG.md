@@ -10,7 +10,8 @@ Format: Keep a Changelog; SemVer once releases begin.
   `20261216000100_customer_tariff_foundation`; inert; not deployed).** Owner basis ADR-0033 Q13 / Q14
   (2026-12-19). Five platform tables `RatingPolicy`, `Tariff`, `TariffVersion`, `TariffRate`,
   `TariffAssignment` (versioned, effective-dated, maker-checker, immutable once PUBLISHED, currency-tagged
-  integer micros, non-overlapping assignments, soft delete only; guards TR001–TR012). **No rows, no default
+  integer micros, non-overlapping assignments, soft delete only, approver ≠ author and ≠ last editor, history never rewritten, parent rows locked against
+  write skew; guards TR001–TR017). **No rows, no default
   tariff, no price / currency / increment / rounding value**; no API, permission or runtime grant. New drift /
   privilege blocks `TARIFF_FOUNDATION_DRIFT_OK` / `PRIV_CHECK_TARIFF_FOUNDATION_OK`; E2E
   `tariff-foundation.e2e.test.ts`. Details: `docs/DATABASE.md` "Customer tariff foundation".
