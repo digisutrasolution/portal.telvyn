@@ -200,8 +200,9 @@ Invariants every renewal design must hold (each is a pass criterion in §8):
 
 ### 5.4 Sweeper and finalizer changes this design requires
 
-- **Expiry must re-check expiry.** Today `expireDue` selects due rows, then `transition` updates with
-  a guard on `status` only (`spend-reservation.service.ts:356-359, :297, :299, :362`). With renewal, a segment
+- **Expiry must re-check expiry.** *(Implemented by Step 14 slice 1, §12 — the guarded update now
+  carries `expiresAt <= now`; the text below describes the pre-slice code.)* Before slice 1 `expireDue`
+  selected due rows, then `transition` updated with a guard on `status` only (`spend-reservation.service.ts:356-359, :297, :299, :362`). With renewal, a segment
   that commits between the select and the update would be expired anyway. The guarded update must add
   `expiresAt <= now`.
 - **Release lowers the windows actually counted.** Finalizers lower each segment's amount from the
@@ -530,7 +531,7 @@ hold limitation (owner direction 2026-12-19).
 
 | # | Slice | Owner basis | Depends on | Notes |
 |---|---|---|---|---|
-| 1 | **Fraud expiry re-check** — expiry transition guarded by `expiresAt <= now` (5.4); keeps the #75 window-stamped gauges | Q12 (accepted as separate slice) | — | No fraud-policy change. Negative test: a hold whose expiry moved between select and update is not expired |
+| 1 | **Fraud expiry re-check** — expiry transition guarded by `expiresAt <= now` (5.4); keeps the #75 window-stamped gauges | Q12 (accepted as separate slice) | — | No fraud-policy change. Negative test: a hold whose expiry moved between select and update is not expired. **Status 2026-12-20: implemented (Step 14 slice 1, draft PR, branch `fix/s14-fraud-expiry-recheck`; not merged, not deployed)** — no migration, TTL / limits unchanged, mixed-version safe |
 | 2 | **Fraud hold expiry rule** — replace the fixed 6 h constant (R1) on the renewal path with `answeredAt + funded cap + margin`, recomputed on renewal | Q8 (direction) | 1; margin value (pending) | Changes fraud-hold lifetime → needs explicit authorization ("No fraud-policy change without authorization"). Until the margin is set the renewal path stays off and the current 6 h path is unchanged |
 | 3 | **Customer tariff foundation** — versioned, effective-dated, platform-authored schema; no values | Q13 | — | Migration; every `CUSTOMER-SELL-TARIFF-FOUNDATION.md` §9 parameter pending |
 | 4 | **Server estimate + no-tariff deny** — admission computes the estimate; missing / invalid / stale pricing or no tariff → DENY; never zero; fingerprint no longer binds a caller estimate (R4) | Q2, Q14 | 3 | Fraud-plane change (OD-C15/C16 route scope) |

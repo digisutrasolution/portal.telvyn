@@ -70,6 +70,10 @@
 >   spend gauge key carried no date, so a hold released after a day or month rollover under-counted the
 >   new period — **fixed by PR #75 (`1f421b8`)**; FRAUD-GAUGE-RECONCILE-001 and R6 sweeper liveness remain
 >   open. **F-S13-RR-02 (Low)** — a stale kill-switch comment — open.
+> - **Step 14 slice 1 (2026-12-20, owner-authorized value-free slice; draft PR, not merged, not
+>   deployed):** fraud `SpendReservation` sweeper expiry re-checks `expiresAt <= now` atomically in the
+>   guarded UPDATE (RESERVATION-RENEWAL-DESIGN §5.4 / §12 row 1). No migration, no fraud-policy value
+>   changed, mixed-version safe.
 > - **Scratch databases dropped 2026-12-15 (owner-authorized):** `telvyn_ws_e_reval54` (ws-e, 5438) and
 >   `telvyn_reconlock_eval` (ws-a, 5437), each after a sha256-recorded dump. Evidence:
 >   `portal.telvyn-launch\evidence\s13-scratch-cleanup\`. The ws-a cluster again holds only `telvyn_ws_a`
@@ -1679,3 +1683,14 @@ migration). ADR-0034 (Proposed) supersedes only the version clause of ADR-0002.
   requirement, implemented with the edge-gateway slice), F-S13-TEL-09 (private-range trunk endpoints —
   owner decision; also re-validate stored trunk hosts where engine/htable config is compiled). No SIP
   edge exists; nothing is dialled; Commercial Beta NOT READY.
+
+## Step 14 contracts — call identity, lifecycle, CDR (TS-03/04/05; 2026-12-20; PROPOSED, not implemented)
+
+- Owner authorized Step 14 value-free slices on 2026-12-20. Contract-first proposals only:
+  `docs/contracts/proposals/call-identity.v1.proposal.yaml`, `call-lifecycle.v1.1.asyncapi.yaml`,
+  `cdr-events.v1.1.asyncapi.yaml`; CI guard `apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts`.
+- Not in `telvyn.v1.yaml`, no generated client, no runtime code, no migration. ADR-0032 / ADR-0033 stay Proposed.
+- Pending parameters (named, no value): `TELVYN_LEG_NS` (+ separator, F-S13-TEL-07), `EVENT_GAP_BUFFER_WINDOW`
+  (OD-B05), `CDR_CLOCK_SKEW_TOLERANCE`, `LATE_RECORD_WINDOW` / `LATE_RECORD_PERIOD_CLOSE_TREATMENT` (OD-C09),
+  `MAX_CALL_DURATION` (Q11), `RESERVATION_WINDOW` (Q3/Q10, OD-C05/OD-B06), `CDR_RETENTION` (OD-C13),
+  `SPOOL_HIGH_WATER_MARK` (P-6), `SIP_ATTRIBUTE_DIGEST_INPUT` (ADR-0033 §1 / TS-01 lab).

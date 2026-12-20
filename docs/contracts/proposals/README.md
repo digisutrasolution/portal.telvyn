@@ -10,6 +10,9 @@ ADR-0033 are accepted, under a controller lease on that shared file.
 | `edge-control.v1.proposal.yaml` | OpenAPI 3.1 | edge node → edge-gateway: admission, abandon, call events, re-authorization (owner-gated), CDR batches | 0032, 0033 |
 | `telecom-events.v1.asyncapi.yaml` | AsyncAPI 3.0 | internal outbox events: call lifecycle, CDR recorded/quarantined, usage rated/settled, edge config applied | 0032, 0033 |
 | `usage-rating.v1.proposal.yaml` | OpenAPI 3.1 | tariffs, rating policies (policy fields valueless until owner decides), tariff assignments, tenant call/CDR reads | 0033 |
+| `call-identity.v1.proposal.yaml` | OpenAPI 3.1 (components only) | Step 14 TS-03: canonical call identities (callSessionId UUIDv7, edgeCallRef, admission idempotency key, `cs:` / `usage:` keys, callLegId UUIDv5 derivation inputs, eventId, sequence, cdrRecordId, CDR dedup key, cdrContentHash canonicalization); SIP Call-ID/tags as hashed attributes only | 0033 §1 |
+| `call-lifecycle.v1.1.asyncapi.yaml` | AsyncAPI 3.0 | Step 14 TS-04: one closed message per lifecycle event type, per-(callSessionId, edgeNodeId) ordering, eventId idempotency, ingest results; supersedes the v1 `CallEventEnvelope` on acceptance only | 0032 §5, 0033 §2 |
+| `cdr-events.v1.1.asyncapi.yaml` | AsyncAPI 3.0 | Step 14 TS-05: `CdrRecord` (recordKind/recordVersion, immutable-field set), true vs conflicting duplicate, late records (OD-C09 owner-pending), closed `cdr.recorded` / `cdr.quarantined` | 0033 §3 |
 | `fraud-call-authorization.v1.proposal.yaml` | OpenAPI 3.1 | Part A: as-built `/v1/fraud/authorize`, `/complete`, `/abandon` (closes F-BC-01 drift). Part B: money-safe target (`Money` = currency + canonical micros string), fingerprinted idempotency, single-transition finalization (F-BC-02/03/05/06/07) | 0032, 0033 |
 
 Related (prose): `docs/telecom/EDGE_SERVICE_PRINCIPAL_PROPOSAL.md` — node mTLS principal (F-BC-04).
@@ -17,6 +20,13 @@ Related (prose): `docs/telecom/EDGE_SERVICE_PRINCIPAL_PROPOSAL.md` — node mTLS
 Validation performed: YAML parse + resolution of every local `$ref` (EXECUTED, Python `yaml`,
 3/3 files OK). Not run: an OpenAPI/AsyncAPI linter (none installed in the repository; adding one is
 a `package.json` / lockfile change, which is a leased shared file).
+
+The three Step 14 files (`call-identity.v1`, `call-lifecycle.v1.1`, `cdr-events.v1.1`) are written in
+**JSON syntax, which is valid YAML 1.2**, so the CI unit lane parses and checks them without a YAML
+dependency: `apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts` (closed schemas, every
+`$ref` resolves, identity patterns with positive/negative vectors, no URI/host fields, no money/tariff
+fields, no defaults or policy values — every policy is a named entry in `x-telvyn-pending-parameters`).
+They carry **no monetary value and no duration window** (ADR-0033 Q3/Q10/Q11 pending).
 
 ## Conventions carried from `telvyn.v1.yaml`
 
