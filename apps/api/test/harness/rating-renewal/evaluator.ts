@@ -8,7 +8,7 @@
  *  - never outputs an accepted window (`acceptedWindow` is always null).
  */
 import { INVARIANTS, type LatencySummary, type MetricId, type MetricRecord, type RunRecord } from "./measurements";
-import type { LeadTime } from "./scenario-matrix";
+import { SCENARIOS, type LeadTime, type ScenarioId } from "./scenario-matrix";
 import { HarnessRefusal, SYNTHETIC_TEST_VALUES_ONLY, assertSynthetic, type Synthetic, type SyntheticLabel } from "./synthetic";
 
 export interface PassThresholds {
@@ -27,6 +27,17 @@ export interface PassThresholds {
   minRenewalsPerScenario: number;
   minRepetitions: number;
 }
+
+/**
+ * §8.5 criterion 7 statistical floor as FIXED BY THE DESIGN (form, not an owner
+ * value): ≥ 100,000 renewals per scenario so p99.9 rests on ≥ 100 tail samples,
+ * repeated ≥ 3 times. Owner thresholds may raise it, never lower it.
+ */
+export const DESIGN_FLOOR_MIN_RENEWALS_PER_SCENARIO = 100_000;
+export const DESIGN_FLOOR_MIN_REPETITIONS = 3;
+
+/** The §8.3 scenarios (items 1–9) that must all be present before any SYNTHETIC_PASS. */
+export const REQUIRED_SCENARIOS: readonly ScenarioId[] = SCENARIOS.filter((s) => s.source.startsWith("§8.3")).map((s) => s.id);
 
 const THRESHOLD_KEYS = [
   "allowedRetries",
@@ -63,9 +74,9 @@ export interface Evaluation {
   derivedMinimumLeadSeconds: number | null;
 }
 
-/** Keys and text that would present a synthetic result as an accepted value. */
-const ACCEPTED_KEY = /^(accepted|acceptedWindow|acceptedWindows|productionValue|production)$/i;
-const ACCEPTED_TEXT = /\b(accepted|production)\b/i;
+/** Keys (by prefix) and words that would present a synthetic result or threshold as an accepted / approved / final / production value. */
+const ACCEPTED_KEY = /^(approved|accepted|production|final)/i;
+const ACCEPTED_TEXT = /\b(approved|accepted|production|final)\b/i;
 
 function refuseAcceptedLabels(v: unknown, path: string, seen: Set<unknown>): void {
   if (v === null || typeof v !== "object") {
@@ -75,19 +86,33 @@ function refuseAcceptedLabels(v: unknown, path: string, seen: Set<unknown>): voi
   if (seen.has(v)) return;
   seen.add(v);
   for (const [k, child] of Object.entries(v)) {
-    if (ACCEPTED_KEY.test(k)) throw new HarnessRefusal(`${path}.${k}: results cannot be labelled as accepted windows`);
+    if (ACCEPTED_KEY.test(k)) throw new HarnessRefusal(`${path}.${k}: synthetic inputs and results cannot be labelled as accepted / approved / final / production`);
     refuseAcceptedLabels(child, `${path}.${k}`, seen);
   }
 }
 
 function requireThresholds(t: PassThresholds | undefined): PassThresholds {
   if (t === undefined || t === null || typeof t !== "object") throw new HarnessRefusal("pass thresholds are required inputs (owner-set); none supplied");
+  refuseAcceptedLabels(t, "thresholds", new Set());
   assertSynthetic("thresholds.safetyMarginSeconds", t.safetyMarginSeconds);
   for (const k of THRESHOLD_KEYS) {
     const v = t[k];
     if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new HarnessRefusal(`threshold ${k} is required and must be a finite, non-negative number`);
   }
+  if (!Number.isInteger(t.allowedRetries)) throw new HarnessRefusal("threshold allowedRetries must be an integer");
+  if (t.maxFalseTeardownRate > 1) throw new HarnessRefusal("threshold maxFalseTeardownRate must be a rate in 0..1");
+  if (!Number.isInteger(t.minRenewalsPerScenario) || t.minRenewalsPerScenario < DESIGN_FLOOR_MIN_RENEWALS_PER_SCENARIO) {
+    throw new HarnessRefusal(`threshold minRenewalsPerScenario must be an integer ≥ the §8.5 design floor ${DESIGN_FLOOR_MIN_RENEWALS_PER_SCENARIO}`);
+  }
+  if (!Number.isInteger(t.minRepetitions) || t.minRepetitions < DESIGN_FLOOR_MIN_REPETITIONS) {
+    throw new HarnessRefusal(`threshold minRepetitions must be an integer ≥ the §8.5 design floor ${DESIGN_FLOOR_MIN_REPETITIONS}`);
+  }
   return t;
+}
+
+/** A count that can be summed safely: a finite integer ≥ 0. NaN, negatives, fractions and Infinity are refused. */
+function assertCount(name: string, v: unknown): void {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0) throw new HarnessRefusal(`${name} must be a finite integer ≥ 0 (got ${String(v)})`);
 }
 
 function metric(run: RunRecord, id: MetricId): MetricRecord | undefined {
@@ -114,9 +139,15 @@ export function evaluate(input: EvaluationInput): Evaluation {
   const runs: readonly RunRecord[] = input.runs ?? [];
   if (runs.length === 0) throw new HarnessRefusal("at least one run record is required");
   refuseAcceptedLabels(runs, "runs", new Set());
+  refuseAcceptedLabels(input.leadSeconds, "leadSeconds", new Set());
   for (const [i, r] of runs.entries()) {
     if (r.classification !== SYNTHETIC_TEST_VALUES_ONLY || r.mode !== "synthetic") throw new HarnessRefusal(`runs[${i}] is not classified ${SYNTHETIC_TEST_VALUES_ONLY}`);
     assertSynthetic(`runs[${i}].windowSeconds`, r.windowSeconds);
+    assertCount(`runs[${i}].renewals`, r.renewals);
+    assertCount(`runs[${i}].repetition`, r.repetition);
+    // Every invariant / auditor count (continuous and quiescence) must be summable: a NaN would read as
+    // a pass and a negative would cancel a real violation.
+    r.invariants.forEach((c, j) => assertCount(`runs[${i}].invariants[${j}].violations (${c.invariant}, ${c.phase})`, c.violations));
   }
   if (input.leadSeconds !== "DERIVE_FROM_M1_M6") assertSynthetic("leadSeconds", input.leadSeconds);
 
@@ -176,11 +207,18 @@ export function evaluate(input: EvaluationInput): Evaluation {
       : { criterion: 6, status: m9 <= t.maxRecoveryMs && !auditorDirty ? "PASS" : "FAIL", detail: `M9 ${m9} ms; I3/I4 ${auditorDirty ? "dirty" : "clean"}` },
   );
 
-  // 7. Statistical floor.
+  // 7. Statistical floor, and every §8.3 scenario present (a missing scenario can never pass).
   const byScenario = new Map<string, RunRecord[]>();
   for (const r of runs) byScenario.set(r.scenario, [...(byScenario.get(r.scenario) ?? []), r]);
   const short = [...byScenario.entries()].filter(([, rs]) => rs.length < t.minRepetitions || rs.some((r) => r.renewals < t.minRenewalsPerScenario));
-  criteria.push({ criterion: 7, status: short.length ? "FAIL" : "PASS", detail: short.length ? `below floor: ${short.map(([s]) => s).join(", ")}` : "floor met" });
+  const missing = REQUIRED_SCENARIOS.filter((id) => !byScenario.has(id));
+  criteria.push(
+    short.length
+      ? { criterion: 7, status: "FAIL", detail: `below floor: ${short.map(([s]) => s).join(", ")}` }
+      : missing.length
+        ? { criterion: 7, status: "NOT_EVALUATED", detail: `§8.3 scenarios not run: ${missing.join(", ")}` }
+        : { criterion: 7, status: "PASS", detail: "every §8.3 scenario present; floor met" },
+  );
 
   // 8. Evidence: every run EXECUTED with a commit SHA and raw result files.
   const weak = runs.filter((r) => r.evidence !== "EXECUTED" || !/^[0-9a-f]{7,40}$/.test(r.commitSha) || r.rawResultFiles.length === 0);

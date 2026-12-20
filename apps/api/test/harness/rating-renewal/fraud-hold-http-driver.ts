@@ -17,12 +17,14 @@ export interface FraudHoldHttpDeps {
   prisma: PrismaClient;
   /** `fraud:conc:{tenant}` gauge reader on the guarded Redis. */
   readConcurrentGauge: (tenantId: string) => Promise<number>;
-  /** Runs the existing TTL sweeper once (FraudSweeperService.sweep). */
-  sweep: () => Promise<unknown>;
+  /** Runs the existing TTL sweeper once (FraudSweeperService.sweep); it reports how many holds it expired. */
+  sweep: () => Promise<{ expiredReservations: number }>;
   destination: string;
 }
 
 const AUTHORIZE = "/v1/fraud/authorize";
+/** Upper bound on sweeper passes for one expiry (each pass expires at most one batch). */
+const MAX_SWEEPS = 20;
 
 export function fraudHoldHttpDriver(d: FraudHoldHttpDeps): FraudHoldDriver {
   const auth = { Authorization: `Bearer ${d.token}` };
@@ -45,9 +47,14 @@ export function fraudHoldHttpDriver(d: FraudHoldHttpDeps): FraudHoldDriver {
         where: { tenantId: d.tenantId, idempotencyKey: call.callKey, status: "ACTIVE" },
         data: { expiresAt: new Date(Date.now() - 1000) },
       });
-      await d.sweep();
-      const row = await d.prisma.spendReservation.findFirst({ where: { tenantId: d.tenantId, idempotencyKey: call.callKey }, select: { status: true } });
-      return row?.status ?? "NO_HOLD";
+      // The sweeper is global and batched: overdue holds left by other files can fill a batch.
+      // Sweep until THIS hold leaves ACTIVE or a sweep expires nothing (bounded), then read THIS hold.
+      const status = async () =>
+        (await d.prisma.spendReservation.findFirst({ where: { tenantId: d.tenantId, idempotencyKey: call.callKey }, select: { status: true } }))?.status ?? "NO_HOLD";
+      for (let i = 0; i < MAX_SWEEPS && (await status()) === "ACTIVE"; i++) {
+        if ((await d.sweep()).expiredReservations === 0 && (await status()) === "ACTIVE") break;
+      }
+      return status();
     },
     async audit() {
       const [concurrentGauge, slotOwningActiveHolds] = await Promise.all([

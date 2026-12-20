@@ -4,8 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { endOrder, generateCalls, seededRandom, type GeneratorInput } from "./call-generator";
-import { evaluate, type PassThresholds } from "./evaluator";
-import { summarizeLatencies, type RunRecord } from "./measurements";
+import { DESIGN_FLOOR_MIN_RENEWALS_PER_SCENARIO, REQUIRED_SCENARIOS, evaluate, type PassThresholds } from "./evaluator";
+import { INVARIANTS, summarizeLatencies, type InvariantCheck, type LatencySummary, type MetricRecord, type RunRecord } from "./measurements";
 import { runFraudHoldBaseline, type FraudHoldDriver } from "./runner";
 import { SCENARIOS, assertExecutable, buildMatrix, type MatrixBaseParameters } from "./scenario-matrix";
 import { NotImplementedInSkeleton, renewalDriverStub, usageReservationDriverStub } from "./stubs";
@@ -37,8 +37,8 @@ const THRESHOLDS: PassThresholds = {
   maxKillSwitchPropagationMs: 1000,
   maxDrainMs: 1000,
   maxRecoveryMs: 1000,
-  minRenewalsPerScenario: 1,
-  minRepetitions: 1,
+  minRenewalsPerScenario: 100_000,
+  minRepetitions: 3,
 };
 
 function run(over: Partial<RunRecord> = {}): RunRecord {
@@ -50,7 +50,7 @@ function run(over: Partial<RunRecord> = {}): RunRecord {
     scenario: "S0_FRAUD_HOLD_BASELINE",
     windowSeconds: Q10_SYNTHETIC_CANDIDATE_WINDOWS_SECONDS[0],
     repetition: 1,
-    renewals: 1,
+    renewals: 100_000,
     metrics: [],
     invariants: [{ invariant: "I3", phase: "quiescence", violations: 0, evidence: "EXECUTED" }],
     rawResultFiles: ["synthetic.json"],
@@ -138,6 +138,28 @@ describe("baseline runner (in-memory driver)", () => {
   });
 });
 
+/** Synthetic latency summary (ms) with a given p99.9 — test data only. */
+const lat = (p999: number): LatencySummary => ({ count: 100_000, p50: p999 / 4, p95: p999 / 2, p99: p999 / 2, p999, max: p999 });
+const clean = (): InvariantCheck[] => INVARIANTS.map((invariant): InvariantCheck => ({ invariant, phase: "quiescence", violations: 0, evidence: "EXECUTED" }));
+const m = (metric: MetricRecord["metric"], value: MetricRecord["value"]): MetricRecord => ({ metric, value, evidence: "EXECUTED" });
+
+/** A complete synthetic evidence set: every §8.3 scenario × 3 repetitions × 100,000 renewals, all metrics, all invariants clean. */
+function completeRuns(): RunRecord[] {
+  const out: RunRecord[] = [];
+  for (const scenario of REQUIRED_SCENARIOS) {
+    for (let repetition = 1; repetition <= 3; repetition++) {
+      const metrics: MetricRecord[] = [m("M1", lat(200)), m("M6", lat(300))];
+      if (scenario === "S1_STEADY_STATE" || scenario === "S2_HOT_ACCOUNT") metrics.push(m("M4", 0));
+      if (scenario === "S2_HOT_ACCOUNT") metrics.push(m("M2", 5), m("M3", 1000));
+      if (scenario === "S6_KILL_SWITCH") metrics.push(m("M7", 100));
+      if (scenario === "S7_DRAIN_ROLLBACK") metrics.push(m("M8", 100));
+      if (scenario === "S4_FAULTS" || scenario === "S5_CONTROL_PLANE_OUTAGE") metrics.push(m("M9", 100));
+      out.push(run({ scenario, repetition, renewals: 100_000, metrics, invariants: clean() }));
+    }
+  }
+  return out;
+}
+
 describe("pass-criteria evaluator", () => {
   it("rejects missing or partial thresholds", () => {
     expect(() => evaluate({ mode: "synthetic", runs: [run()], thresholds: undefined, leadSeconds: "DERIVE_FROM_M1_M6" })).toThrow(/thresholds are required/);
@@ -154,11 +176,64 @@ describe("pass-criteria evaluator", () => {
     expect(() => evaluate({ mode: "synthetic", runs: [run({ environment: "accepted window 60 s" })], thresholds: THRESHOLDS, leadSeconds: "DERIVE_FROM_M1_M6" })).toThrow(/accepted/);
     expect(() => evaluate({ mode: "synthetic", runs: [run({ classification: "ACCEPTED" as never })], thresholds: THRESHOLDS, leadSeconds: "DERIVE_FROM_M1_M6" })).toThrow(HarnessRefusal);
   });
-  it("never outputs an accepted window, and an incomplete run is INCOMPLETE, not a pass", () => {
-    const e = evaluate({ mode: "synthetic", runs: [run()], thresholds: THRESHOLDS, leadSeconds: "DERIVE_FROM_M1_M6" });
+  it("AGENT-12 L-3: refuses accepted / approved / final / production keys and words in thresholds and runs", () => {
+    const ev = (runs: RunRecord[], thresholds: PassThresholds) => () => evaluate({ mode: "synthetic", runs, thresholds, leadSeconds: "DERIVE_FROM_M1_M6" });
+    expect(ev([run()], { ...THRESHOLDS, approvedBy: "owner" } as PassThresholds)).toThrow(/approved/);
+    expect(ev([run()], { ...THRESHOLDS, finalWindowSeconds: synthetic(60) } as PassThresholds)).toThrow(/final/i);
+    expect(ev([run()], { ...THRESHOLDS, productionMargin: synthetic(1) } as PassThresholds)).toThrow(/production/i);
+    expect(ev([{ ...run(), acceptedWindows: [synthetic(60)] } as RunRecord], THRESHOLDS)).toThrow(/accepted/i);
+    expect(ev([run({ environment: "final window" })], THRESHOLDS)).toThrow(/final/);
+    expect(ev([run({ environment: "approved candidate" })], THRESHOLDS)).toThrow(/approved/);
+  });
+  it("AGENT-12 M-1: refuses NaN, negative, fractional and infinite invariant / auditor counts", () => {
+    const withCounts = (...violations: number[]) =>
+      run({ invariants: violations.map((v, i): InvariantCheck => ({ invariant: i % 2 ? "I4" : "I3", phase: i % 2 ? "quiescence" : "continuous", violations: v, evidence: "EXECUTED" })) });
+    for (const bad of [withCounts(Number.NaN), withCounts(-1), withCounts(1, -1), withCounts(Number.POSITIVE_INFINITY), withCounts(0.5)]) {
+      expect(() => evaluate({ mode: "synthetic", runs: [bad], thresholds: THRESHOLDS, leadSeconds: "DERIVE_FROM_M1_M6" })).toThrow(/finite integer ≥ 0/);
+    }
+    expect(() => evaluate({ mode: "synthetic", runs: [run({ renewals: Number.NaN })], thresholds: THRESHOLDS, leadSeconds: "DERIVE_FROM_M1_M6" })).toThrow(HarnessRefusal);
+  });
+  it("AGENT-12 M-2: refuses thresholds below the §8.5 design floor (100,000 renewals × 3 repetitions)", () => {
+    for (const t of [
+      { ...THRESHOLDS, minRenewalsPerScenario: 0 },
+      { ...THRESHOLDS, minRenewalsPerScenario: DESIGN_FLOOR_MIN_RENEWALS_PER_SCENARIO - 1 },
+      { ...THRESHOLDS, minRepetitions: 0 },
+      { ...THRESHOLDS, minRepetitions: 2 },
+    ]) {
+      expect(() => evaluate({ mode: "synthetic", runs: completeRuns(), thresholds: t, leadSeconds: synthetic(2) })).toThrow(/design floor/);
+    }
+  });
+  it("AGENT-12 M-2: a missing §8.3 scenario is INCOMPLETE, never a pass, and never yields an accepted window", () => {
+    expect(REQUIRED_SCENARIOS).toHaveLength(9);
+    const runs = completeRuns().filter((r) => r.scenario !== "S9_SWEEPER_RACE");
+    const e = evaluate({ mode: "synthetic", runs, thresholds: THRESHOLDS, leadSeconds: synthetic(2) });
+    expect(e.verdict).toBe("INCOMPLETE");
+    expect(e.criteria.find((c) => c.criterion === 7)).toMatchObject({ status: "NOT_EVALUATED", detail: expect.stringContaining("S9_SWEEPER_RACE") });
     expect(e.acceptedWindow).toBeNull();
     expect(e.classification).toBe(SYNTHETIC_TEST_VALUES_ONLY);
-    expect(e.verdict).toBe("INCOMPLETE");
+  });
+  it("AGENT-12 L-4: a complete synthetic evidence set reaches SYNTHETIC_PASS (still no accepted window)", () => {
+    const e = evaluate({ mode: "synthetic", runs: completeRuns(), thresholds: THRESHOLDS, leadSeconds: synthetic(2) });
+    expect(e.criteria.map((c) => c.status)).toEqual(Array(8).fill("PASS"));
+    expect(e.verdict).toBe("SYNTHETIC_PASS");
+    expect(e.acceptedWindow).toBeNull();
+    expect(e.classification).toBe(SYNTHETIC_TEST_VALUES_ONLY);
+  });
+  it("AGENT-12 L-4: pins criterion 2, L ≥ p99.9(M1) × (1 + retries) + p99.9(M6) + margin", () => {
+    // (200 ms × 2 + 300 ms) / 1000 + 1 s = 1.7 s
+    const at = (lead: number, allowedRetries = 1) =>
+      evaluate({ mode: "synthetic", runs: completeRuns(), thresholds: { ...THRESHOLDS, allowedRetries }, leadSeconds: synthetic(lead) });
+    expect(at(2).derivedMinimumLeadSeconds).toBeCloseTo(1.7, 9);
+    expect(at(1.6).criteria[1].status).toBe("FAIL");
+    expect(at(1.6).verdict).toBe("SYNTHETIC_FAIL");
+    expect(at(1.75).criteria[1].status).toBe("PASS");
+    // (200 × 3 + 300) / 1000 + 1 = 1.9 s
+    expect(at(2, 2).derivedMinimumLeadSeconds).toBeCloseTo(1.9, 9);
+    expect(at(1.8, 2).criteria[1].status).toBe("FAIL");
+    // Derive mode reports the minimum without gating.
+    const d = evaluate({ mode: "synthetic", runs: completeRuns(), thresholds: THRESHOLDS, leadSeconds: "DERIVE_FROM_M1_M6" });
+    expect(d.criteria[1].status).toBe("NOT_EVALUATED");
+    expect(d.verdict).toBe("INCOMPLETE");
   });
   it("fails a run with an invariant violation", () => {
     const bad = run({ invariants: [{ invariant: "I3", phase: "quiescence", violations: 1, evidence: "EXECUTED" }] });
