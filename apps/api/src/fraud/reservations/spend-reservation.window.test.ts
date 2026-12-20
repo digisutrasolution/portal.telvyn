@@ -306,3 +306,81 @@ describe("F-S13-RR-01: spend gauge release lands in the window the hold was coun
     expect(redis.ttlSeconds(dailyKey)).toBeGreaterThan(0);
   });
 });
+
+/*
+ * Step 14 slice 1 (RESERVATION-RENEWAL-DESIGN §5.4, ADR-0033 Q12): the sweeper's
+ * EXPIRED transition re-checks `expiresAt <= now` in the guarded update itself.
+ * The select → update gap is reproduced by mutating the stored row right after
+ * the sweeper's select returned (the returned rows stay stale, as a real
+ * read-then-write would see them).
+ */
+describe("Step 14 slice 1: sweeper expiry re-check is atomic with the transition", () => {
+  type FindMany = (args: { where: Where; take: number }) => Promise<SpendReservation[]>;
+  function afterSelect(prisma: FakePrisma, hook: () => Promise<void> | void): void {
+    const model = prisma.client.spendReservation;
+    const original = model.findMany.getMockImplementation() as FindMany;
+    model.findMany.mockImplementationOnce(async (args: { where: Where; take: number }) => {
+      const rows = await original(args);
+      await hook();
+      return rows;
+    });
+  }
+
+  it("expiry moved between select and update → not expired, gauge unchanged", async () => {
+    const { svc, prisma } = setup();
+    vi.setSystemTime(new Date("2026-12-15T10:00:00.000Z"));
+    const h = await hold(svc, "moved", 5000, 60);
+    vi.setSystemTime(new Date("2026-12-15T10:05:00.000Z")); // past the 60 s TTL
+    afterSelect(prisma, () => {
+      const r = prisma.rows.get(h.id)!;
+      prisma.rows.set(h.id, { ...r, expiresAt: new Date("2026-12-15T11:00:00.000Z") }); // moved after selection
+    });
+
+    expect(await svc.expireDue(new Date())).toEqual([]);
+    expect(prisma.rows.get(h.id)!.status).toBe("ACTIVE");
+    expect(await svc.readReserved(T, "USD")).toEqual({ DAILY: 5000, MONTHLY: 5000 });
+    // Two guarded attempts and one re-read; no retry loop on a hold that is simply no longer due.
+    expect(prisma.client.spendReservation.updateMany.mock.calls.filter(([a]) => a.data.status === "EXPIRED")).toHaveLength(2);
+  });
+
+  it("finalized between select and update → the sweeper does not expire it or lower its gauge again", async () => {
+    const { svc, prisma } = setup();
+    vi.setSystemTime(new Date("2026-12-15T10:00:00.000Z"));
+    await hold(svc, "live", 3000);
+    const h = await hold(svc, "fin", 5000, 60);
+    vi.setSystemTime(new Date("2026-12-15T10:05:00.000Z"));
+    afterSelect(prisma, async () => {
+      expect((await svc.settle(ctx, "fin", 4000)).outcome).toBe("SETTLED"); // lowers its 5000 once
+    });
+
+    expect(await svc.expireDue(new Date())).toEqual([]);
+    expect(prisma.rows.get(h.id)!.status).toBe("SETTLED");
+    expect(await svc.readReserved(T, "USD")).toEqual({ DAILY: 3000, MONTHLY: 3000 });
+  });
+
+  it("a genuinely expired hold is expired once and its gauge released once, even when the sweeper runs twice", async () => {
+    const { svc, prisma } = setup();
+    vi.setSystemTime(new Date("2026-12-15T10:00:00.000Z"));
+    await hold(svc, "live", 3000);
+    const h = await hold(svc, "due", 5000, 60);
+    vi.setSystemTime(new Date("2026-12-15T10:05:00.000Z"));
+
+    expect(await svc.expireDue(new Date())).toEqual([T]);
+    expect(await svc.expireDue(new Date())).toEqual([]); // idempotent: nothing left to expire
+    expect(prisma.rows.get(h.id)!.status).toBe("EXPIRED");
+    // The live hold's 3000 is intact: a second release of the 5000 would floor the gauge at 0.
+    expect(await svc.readReserved(T, "USD")).toEqual({ DAILY: 3000, MONTHLY: 3000 });
+  });
+
+  it("two overlapping sweeps that selected the same due hold expire it exactly once", async () => {
+    const { svc } = setup();
+    vi.setSystemTime(new Date("2026-12-15T10:00:00.000Z"));
+    await hold(svc, "live", 3000);
+    await hold(svc, "due", 5000, 60);
+    vi.setSystemTime(new Date("2026-12-15T10:05:00.000Z"));
+
+    const [a, b] = await Promise.all([svc.expireDue(new Date()), svc.expireDue(new Date())]);
+    expect(a.length + b.length).toBe(1);
+    expect(await svc.readReserved(T, "USD")).toEqual({ DAILY: 3000, MONTHLY: 3000 });
+  });
+});

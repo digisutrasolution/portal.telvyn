@@ -484,6 +484,9 @@ The sweep is the backstop. `POST /v1/fraud/maintenance/sweep` (platform-only,
 returns their spend hold, AND releases the matching concurrent-gauge count. It is
 system-wide (all tenants), idempotent, and safe to run concurrently. Response:
 `{ "expiredReservations": N, "concurrentReleased": N }`.
+Each EXPIRED transition is one guarded UPDATE on `status = 'ACTIVE' AND expiresAt <= now` (Step 14
+slice 1): a hold finalized, or whose expiry moved, between the sweep's select and its update is left
+alone, so a hold is expired — and its spend gauge and slot returned — at most once.
 
 **Schedule it externally** — the service runs no in-process timer on purpose (one
 would fire on every instance of the stateless, horizontally scaled API). Point an

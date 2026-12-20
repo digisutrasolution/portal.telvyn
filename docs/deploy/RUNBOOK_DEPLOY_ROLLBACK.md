@@ -135,6 +135,11 @@ For this release D3 must reach **zero** `ACTIVE` holds with a `requestFingerprin
 the remainder through the old version; the "let the 6 h sweep expire them" fallback does not apply.
 Rollback (§7A) has the same requirement in the other direction (drain new-version holds first).
 
+**Step 14 slice 1 (sweeper expiry re-check) is mixed-version safe** and needs no drain by itself: it only
+adds `expiresAt <= now` to the sweep's guarded UPDATE, and no version moves `expiresAt` after creation, so
+old and new instances expire the same holds; concurrent sweeps stay status-guarded. A later release that
+lets `expiresAt` move (renewal) must not run beside a version without this re-check (§5A drain).
+
 Callers must retry `complete` / `abandon` on 5xx/connection errors during D4–D6. If they don't, the
 sweep expires the holds after the TTL; the result is over-counting, never extra calls.
 
