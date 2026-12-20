@@ -2593,3 +2593,115 @@ BEGIN
 END
 $$;
 \echo 'FUNDING_CORRECTION_PREREQ_DRIFT_OK: one reversal per original (unique partial index, no duplicate data); N3 / N5 helpers read-only, uncalled, owner-only; no reversal / refund operation or permission; six confirmation-required purposes; reversal / refund core digest parity.'
+-- -----------------------------------------------------------------------------
+-- CUSTOMER TARIFF FOUNDATION (Step 14 slice 3; migration 20261216000100; ADR-0033 §4,
+-- owner decisions Q13 / Q14). INERT and VALUE-FREE: five platform tariff tables with
+-- shape / publish / maker-checker CHECKs, partial unique indexes and five INVOKER guard
+-- triggers; no row (no seed, no default tariff), no value-implying column default, no
+-- privilege for anyone but the owner, no tariff permission or operation. The tariff
+-- management / estimate slices must update the "no rows" and "no grantee" pins below.
+-- -----------------------------------------------------------------------------
+DO $$
+DECLARE
+  r     record;
+  v     bigint;
+  v_t   text;
+  v_txt text;
+BEGIN
+  FOREACH v_t IN ARRAY ARRAY['RatingPolicy', 'Tariff', 'TariffVersion', 'TariffRate', 'TariffAssignment'] LOOP
+    IF to_regclass(format('public.%I', v_t)) IS NULL THEN
+      RAISE EXCEPTION 'DRIFT: tariff table % is missing', v_t;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(format('public.%I', v_t))
+                 AND (pg_get_userbyid(c.relowner) <> 'telvyn_migrator' OR c.relrowsecurity)) THEN
+      RAISE EXCEPTION 'DRIFT: % must be owned by telvyn_migrator (no RLS in this slice)', v_t;
+    END IF;
+    SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',') INTO v_txt
+      FROM pg_class c, aclexplode(c.relacl) a
+     WHERE c.oid = to_regclass(format('public.%I', v_t)) AND a.grantee <> c.relowner;
+    IF v_txt IS NOT NULL THEN
+      RAISE EXCEPTION 'DRIFT: % grants privileges to % (the tariff foundation is inert)', v_t, v_txt;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass(format('public.%I', v_t))
+                 AND a.attnum > 0 AND NOT a.attisdropped AND a.attacl IS NOT NULL) THEN
+      RAISE EXCEPTION 'DRIFT: % has a column-level grant', v_t;
+    END IF;
+    SELECT string_agg(a.attname, ',') INTO v_txt
+      FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+     WHERE a.attrelid = to_regclass(format('public.%I', v_t)) AND NOT a.attisdropped
+       AND a.attname NOT IN ('id', 'status', 'createdAt', 'updatedAt');
+    IF v_txt IS NOT NULL THEN
+      RAISE EXCEPTION 'DRIFT: %.% has a column default (no commercial value may be implied)', v_t, v_txt;
+    END IF;
+    EXECUTE format('SELECT count(*) FROM public.%I', v_t) INTO v;
+    IF v <> 0 THEN
+      RAISE EXCEPTION 'DRIFT: % holds % row(s); no tariff value is approved (Q13) and no default tariff may exist (Q14)', v_t, v;
+    END IF;
+  END LOOP;
+
+  -- Guards: INVOKER trigger functions, pinned search_path, no PUBLIC EXECUTE, enabled on
+  -- their table for INSERT, UPDATE and DELETE, and still carrying their rules.
+  FOR r IN SELECT * FROM (VALUES
+      ('rating_policy_guard',     'RatingPolicy',     ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008']),
+      ('tariff_guard',            'Tariff',           ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008', 'TR012']),
+      ('tariff_version_guard',    'TariffVersion',    ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR005', 'TR006', 'TR008', 'TR011']),
+      ('tariff_rate_guard',       'TariffRate',       ARRAY['TR001', 'TR002', 'TR003', 'TR007', 'TR008', 'FOR SHARE']),
+      ('tariff_assignment_guard', 'TariffAssignment', ARRAY['TR001', 'TR002', 'TR003', 'TR008', 'TR009', 'TR010', 'TR011',
+                                                            'pg_advisory_xact_lock', 'repeatable read', '&&'])) AS t(fn, tbl, needles) LOOP
+    SELECT p.prosrc INTO v_txt FROM pg_proc p
+     WHERE p.oid = to_regprocedure(format('billing.%I()', r.fn)) AND NOT p.prosecdef
+       AND p.prorettype = 'trigger'::regtype AND p.proacl IS NOT NULL
+       AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig);
+    IF v_txt IS NULL OR has_function_privilege('public', format('billing.%I()', r.fn), 'EXECUTE') THEN
+      RAISE EXCEPTION 'DRIFT: billing.% must be an INVOKER trigger function with a pinned search_path and no PUBLIC EXECUTE', r.fn;
+    END IF;
+    FOREACH v_t IN ARRAY r.needles LOOP
+      IF position(v_t IN v_txt) = 0 THEN
+        RAISE EXCEPTION 'DRIFT: billing.% lost a rule (%)', r.fn, v_t;
+      END IF;
+    END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger g
+                    WHERE g.tgname = r.fn AND g.tgrelid = to_regclass(format('public.%I', r.tbl))
+                      AND g.tgfoid = to_regprocedure(format('billing.%I()', r.fn)) AND g.tgenabled = 'O'
+                      AND NOT g.tgisinternal AND g.tgtype = 31) THEN  -- ROW | BEFORE | INSERT | DELETE | UPDATE
+      RAISE EXCEPTION 'DRIFT: trigger % on % is missing, disabled or not BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW', r.fn, r.tbl;
+    END IF;
+  END LOOP;
+
+  -- Shape / publish / maker-checker constraints.
+  FOR r IN SELECT * FROM (VALUES
+      ('RatingPolicy', 'RatingPolicy_publish_complete_check'), ('RatingPolicy', 'RatingPolicy_approver_check'),
+      ('RatingPolicy', 'RatingPolicy_publishedAt_check'), ('RatingPolicy', 'RatingPolicy_retiredAt_check'),
+      ('RatingPolicy', 'RatingPolicy_soft_delete_check'), ('RatingPolicy', 'RatingPolicy_versionNo_check'),
+      ('Tariff', 'Tariff_name_check'), ('Tariff', 'Tariff_retiredAt_check'),
+      ('TariffVersion', 'TariffVersion_ratingPolicy_check'), ('TariffVersion', 'TariffVersion_approver_check'),
+      ('TariffVersion', 'TariffVersion_publishedAt_check'), ('TariffVersion', 'TariffVersion_retiredAt_check'),
+      ('TariffVersion', 'TariffVersion_soft_delete_check'), ('TariffVersion', 'TariffVersion_versionNo_check'),
+      ('TariffRate', 'TariffRate_matchPrefix_check'), ('TariffRate', 'TariffRate_ratePerMinuteMicros_check'),
+      ('TariffRate', 'TariffRate_connectFeeMicros_check'), ('TariffRate', 'TariffRate_destinationGroup_check'),
+      ('TariffAssignment', 'TariffAssignment_effective_range_check'),
+      ('TariffVersion', 'TariffVersion_tariffId_currency_fkey'), ('TariffRate', 'TariffRate_versionId_currency_fkey'),
+      ('TariffAssignment', 'TariffAssignment_billingAccountId_tenantId_fkey')) AS t(tbl, con) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass(format('public.%I', r.tbl))
+                     AND c.conname = r.con AND c.convalidated) THEN
+      RAISE EXCEPTION 'DRIFT: constraint %.% is missing or not validated', r.tbl, r.con;
+    END IF;
+  END LOOP;
+  FOR r IN SELECT * FROM (VALUES
+      ('Tariff_name_live_key', '("deletedAt" IS NULL)'),
+      ('TariffVersion_tariffId_effectiveFrom_published_key', '(status <> ''DRAFT''::"TariffLifecycleStatus")'),
+      ('TariffRate_versionId_direction_matchPrefix_live_key', '("deletedAt" IS NULL)')) AS t(ix, pred) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass(format('public.%I', r.ix))
+                     AND i.indisunique AND i.indisvalid AND pg_get_expr(i.indpred, i.indrelid) = r.pred) THEN
+      RAISE EXCEPTION 'DRIFT: partial unique index % is missing or changed', r.ix;
+    END IF;
+  END LOOP;
+
+  -- Inert: no tariff permission or catalogue operation (none is authorized).
+  IF EXISTS (SELECT 1 FROM public."Permission" p WHERE p."key" LIKE 'tariff.%')
+     OR EXISTS (SELECT 1 FROM public."FinancialOperation" o WHERE o."key" LIKE 'tariff%' OR o."key" LIKE 'usage%') THEN
+    RAISE EXCEPTION 'DRIFT: a tariff permission or financial operation exists before the tariff management slice';
+  END IF;
+END
+$$;
+\echo 'TARIFF_FOUNDATION_DRIFT_OK: five inert, value-free tariff tables (owner-only, no rows, no value defaults); guard triggers, publish / maker-checker CHECKs and partial unique indexes intact; no tariff permission or operation.'

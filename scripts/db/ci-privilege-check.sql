@@ -860,4 +860,57 @@ $$;
 
 \echo 'PRIV_CHECK_FUNDING_CORRECTION_OK: runtime role cannot execute the Step 13 reversal / refund eligibility and segregation helpers or assume their owner; no reversal / refund permission exists.'
 
+-- =============================================================================
+-- Step 14 slice 3 (migration 20261216000100; ADR-0033 Q13/Q14): the customer tariff
+-- foundation is inert for the runtime role. Every read and write on the five tariff
+-- tables is refused with 42501, and no tariff permission exists.
+-- =============================================================================
+DO $$
+DECLARE
+  stmt text;
+  denied text[] := ARRAY[
+    'SELECT count(*) FROM "RatingPolicy"',
+    'INSERT INTO "RatingPolicy"("versionNo","authorUserId") VALUES (1, uuidv7())',
+    'UPDATE "RatingPolicy" SET "status" = ''PUBLISHED'' WHERE false',
+    'DELETE FROM "RatingPolicy" WHERE false',
+    'SELECT count(*) FROM "Tariff"',
+    'INSERT INTO "Tariff"("name","currency","authorUserId") VALUES (''x'', ''USD'', uuidv7())',
+    'UPDATE "Tariff" SET "name" = ''x'' WHERE false',
+    'DELETE FROM "Tariff" WHERE false',
+    'SELECT count(*) FROM "TariffVersion"',
+    'INSERT INTO "TariffVersion"("tariffId","currency","versionNo","effectiveFrom","authorUserId") VALUES (uuidv7(), ''USD'', 1, now(), uuidv7())',
+    'UPDATE "TariffVersion" SET "status" = ''PUBLISHED'' WHERE false',
+    'DELETE FROM "TariffVersion" WHERE false',
+    'SELECT count(*) FROM "TariffRate"',
+    'INSERT INTO "TariffRate"("versionId","currency","direction","matchPrefix","ratePerMinuteMicros") VALUES (uuidv7(), ''USD'', ''OUTBOUND'', ''1'', 1)',
+    'UPDATE "TariffRate" SET "ratePerMinuteMicros" = 0 WHERE false',
+    'DELETE FROM "TariffRate" WHERE false',
+    'SELECT count(*) FROM "TariffAssignment"',
+    'INSERT INTO "TariffAssignment"("tenantId","billingAccountId","tariffId","effectiveFrom","createdByUserId") VALUES (uuidv7(), uuidv7(), uuidv7(), now(), uuidv7())',
+    'UPDATE "TariffAssignment" SET "effectiveTo" = now() WHERE false',
+    'DELETE FROM "TariffAssignment" WHERE false'
+  ];
+BEGIN
+  IF to_regclass('public."Tariff"') IS NULL OR to_regclass('public."TariffAssignment"') IS NULL
+     OR to_regclass('public."RatingPolicy"') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: Step 14 tariff tables missing (migration 20261216000100 not applied)';
+  END IF;
+  FOREACH stmt IN ARRAY denied LOOP
+    BEGIN
+      EXECUTE stmt;
+      RAISE EXCEPTION 'PRIV_FAIL: runtime role unexpectedly ALLOWED on the tariff foundation: %', stmt;
+    EXCEPTION
+      WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+      WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR syntax_error THEN
+        RAISE EXCEPTION 'PRIV_FAIL: tariff op % errored with a NON-privilege class % (not a valid denial)', stmt, SQLSTATE;
+    END;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM "Permission" WHERE "key" LIKE 'tariff.%') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: a tariff permission exists (no tariff surface is authorized)';
+  END IF;
+END
+$$;
+
+\echo 'PRIV_CHECK_TARIFF_FOUNDATION_OK: runtime role denied every read and write on the five tariff tables; no tariff permission exists.'
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

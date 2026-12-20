@@ -3,6 +3,10 @@
 - **Status:** **Proposed.** Design and documentation only: no migration, no Prisma model, no code, no
   contract merge. **No price, currency, rounding mode, increment, minimum or other commercial value is
   chosen here** (§9 lists every one as OWNER-UNDECIDED).
+- **Implementation status (2026-12-20):** the §3 model is built as an **inert, value-free schema** — Step 14
+  slice 3, migration 56 `20261216000100_customer_tariff_foundation` (owner Q13 / Q14, 2026-12-19); see
+  `docs/DATABASE.md` "Customer tariff foundation". Field names follow ADR-0033 §4 (`ratePerMinuteMicros`,
+  `connectFeeMicros`, `residualMicrosMode`). No row and no §9 value exists; this design stays Proposed.
 - **Date:** 2026-12-15 (Step 13, Priority 3; AGENT-05 tariffs/rating, AGENT-06 reservations, AGENT-10
   fraud review).
 - **Base:** `main` `81a0ec6`. Labels: SOURCE-INSPECTED (SI) with `file:line`, INFERRED (INF),

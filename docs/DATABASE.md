@@ -1123,3 +1123,48 @@ money**; no table, row, catalogue operation, permission or runtime grant is adde
      (none exist) stay valid without the index.
 - **Evidence:** CI only (EXECUTED in GitHub Actions on an ephemeral PostgreSQL 18; see PR #72 for the run ids).
   The migration was applied nowhere else.
+
+## Customer tariff foundation — migration 56 (Step 14 slice 3, 2026-12-20; INERT, VALUE-FREE; not deployed)
+
+`20261216000100_customer_tariff_foundation`. Basis: ADR-0033 §4 (Proposed; owner decisions 2026-12-19 Q13
+"accept the customer tariff foundation architecture, versioned and effective-dated. Commercial values remain
+unapproved." and Q14 "no silent default and no zero-cost fallback"); design
+`docs/telecom/CUSTOMER-SELL-TARIFF-FOUNDATION.md` §3–§5. **No row, price, currency choice, increment, minimum,
+rounding mode or time basis is created or chosen**; every §9 parameter stays PENDING VALUE. No API, permission,
+FinancialOperation, runtime grant or code path reads or writes these tables.
+
+| Table | Owner / scope | Key rules |
+|---|---|---|
+| `RatingPolicy` | platform | `versionNo` unique > 0; parameters (`minimumBilledSeconds` ≥ 0, `initialIncrementSeconds` / `subsequentIncrementSeconds` > 0, `subSecondMode` / `residualMicrosMode` identifier-shaped only, `chargeUnanswered`, `chargeFailedAfterAnswer`, `ratingTimeBasis` `ANSWERED_AT`\|`INVITED_AT`) all NULL-able in DRAFT; publish refused while any is NULL (CHECK) |
+| `Tariff` | platform | one `Currency` (no default; immutable); live name unique ignoring case; `ACTIVE` → `RETIRED` (terminal) |
+| `TariffVersion` | platform | `(tariffId, currency)` composite FK; `versionNo` unique per tariff; `effectiveFrom`; publish needs a PUBLISHED `RatingPolicy`, `effectiveFrom ≥ now()` and an approver ≠ author; no two non-DRAFT versions of a tariff share `effectiveFrom` |
+| `TariffRate` | platform | `(versionId, currency)` composite FK (currency-tagged); `direction` `OUTBOUND`\|`INBOUND`; `matchPrefix` `^[0-9]{1,15}$`; `ratePerMinuteMicros` BIGINT ≥ 0, optional `connectFeeMicros` ≥ 0; one live row per (version, direction, prefix) |
+| `TariffAssignment` | tenant (`tenantId`) | `(billingAccountId, tenantId)` composite FK to `BillingAccount`; `[effectiveFrom, effectiveTo)`, `effectiveTo > effectiveFrom`; non-overlapping per billing account; in `TENANT_SCOPED_MODELS` |
+
+- **Lifecycle** (versions and policies): created only as a live `DRAFT`; `DRAFT → PUBLISHED → RETIRED`;
+  `publishedAt` / `retiredAt` stamped by the database; immutable once PUBLISHED (only PUBLISHED → RETIRED);
+  rates change only inside a live DRAFT version (the guard reads the version `FOR SHARE`, so a rate cannot land
+  in a version published concurrently). Soft delete only (`deletedAt`, DRAFT rows only for versions / policies);
+  hard `DELETE` is refused on all five tables. A tariff with published history or a live assignment cannot be
+  deleted.
+- **Non-overlap:** an `EXCLUDE` constraint on `(uuid =, range &&)` needs the `btree_gist` extension, which is not
+  installed (infrastructure decision). The `TariffAssignment` guard instead takes a transaction advisory lock per
+  billing account and checks committed rows (READ COMMITTED; SERIALIZABLE is covered by SSI); writes under
+  REPEATABLE READ are refused (TR010).
+- **Guards:** `billing.rating_policy_guard`, `tariff_guard`, `tariff_version_guard`, `tariff_rate_guard`,
+  `tariff_assignment_guard` — SECURITY INVOKER triggers (BEFORE INSERT OR UPDATE OR DELETE), pinned
+  `search_path`, no PUBLIC EXECUTE. Codes: TR001 initial state, TR002 identity immutable, TR003 frozen row,
+  TR004 transition, TR005 policy not published, TR006 publish in the past, TR007 rate outside a live DRAFT,
+  TR008 hard delete, TR009 overlap, TR010 REPEATABLE READ, TR011 tariff retired / deleted, TR012 tariff delete
+  refused.
+- **Privileges:** tables owned by `telvyn_migrator`; no grant to anyone (`telvyn_app`, `telvyn_authn`,
+  `telvyn_finance` revoked; excluded from the grant scripts' generic loop). Only `id`, `status`, `createdAt`,
+  `updatedAt` have column defaults.
+- **Drift / privilege:** `TARIFF_FOUNDATION_DRIFT_OK` pins owner-only ACLs, **no rows**, no value-implying
+  default, the guards, CHECKs and partial unique indexes, and "no tariff permission / operation";
+  `PRIV_CHECK_TARIFF_FOUNDATION_OK` proves 42501 for every runtime read / write. The tariff management and
+  estimate slices (RESERVATION-RENEWAL-DESIGN §12 slices 4+) must update these pins.
+- **Tests:** `apps/api/test/tariff-foundation.e2e.test.ts` (every write rolled back, so the tables stay empty).
+- **Rollback:** previous release + a forward migration that drops the five tables, the five guard functions and
+  the four enums (`TariffLifecycleStatus`, `TariffStatus`, `TariffDirection`, `RatingTimeBasis`) after proving
+  they hold no rows, and removes the two check blocks in the same release.

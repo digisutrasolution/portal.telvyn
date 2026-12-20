@@ -101,3 +101,16 @@ describe("BillingAccount is auto-scoped (Phase 13-2B S3, ADR-0022 BA-01/BA-13)",
     expect(() => applyTenantScope("BillingAccount", "upsert", { where: { id: "x" } }, TID)).toThrow(TenantScopeError);
   });
 });
+describe("TariffAssignment is auto-scoped (Step 14 slice 3, ADR-0033 Q13)", () => {
+  it("is in the scoped set; reads are tenant-bound and a client tenantId is overwritten", () => {
+    expect(TENANT_SCOPED_MODELS.has("TariffAssignment")).toBe(true);
+    expect(applyTenantScope("TariffAssignment", "findMany", { where: { billingAccountId: "ba" } }, TID).where).toEqual({
+      billingAccountId: "ba",
+      tenantId: TID,
+    });
+    expect(applyTenantScope("TariffAssignment", "create", { data: { tenantId: "attacker" } }, TID).data).toEqual({
+      tenantId: TID,
+    });
+    expect(() => applyTenantScope("TariffAssignment", "findMany", {}, undefined)).toThrow(TenantScopeError);
+  });
+});
