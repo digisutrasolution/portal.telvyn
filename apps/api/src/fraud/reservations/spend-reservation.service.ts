@@ -287,21 +287,32 @@ export class SpendReservationService {
    * Move an ACTIVE hold to `data.status` with a status guard. Two guarded
    * attempts distinguish an admitted (slot-owning) hold from an un-admitted one
    * without a read-then-write race; a concurrent `admit` between them is retried.
+   *
+   * `dueAt` (expiry only, Step 14 slice 1): the guard also requires
+   * `expiresAt <= dueAt` IN THE SAME UPDATE statement, so a hold whose expiry
+   * was moved past `dueAt` after the sweeper selected it is not expired (and its
+   * gauge is not returned). PostgreSQL re-evaluates the WHERE clause against the
+   * latest committed row version when it waits on a concurrent writer, so the
+   * check cannot be bypassed by an update that commits between select and update.
    */
   private async transition(
     ctx: TenantContext,
     id: string,
     data: Prisma.SpendReservationUpdateManyMutationInput,
+    dueAt?: Date,
   ): Promise<{ transitioned: boolean; admitted: boolean }> {
+    const due: Prisma.SpendReservationWhereInput = dueAt ? { expiresAt: { lte: dueAt } } : {};
     for (let attempt = 0; attempt < 3; attempt++) {
-      const a = await this.prisma.spendReservation.updateMany({ where: { id, tenantId: ctx.tenantId, status: "ACTIVE", ...SLOT_OWNING }, data });
+      const a = await this.prisma.spendReservation.updateMany({ where: { id, tenantId: ctx.tenantId, status: "ACTIVE", ...due, ...SLOT_OWNING }, data });
       if (a.count === 1) return { transitioned: true, admitted: true };
-      const b = await this.prisma.spendReservation.updateMany({ where: { id, tenantId: ctx.tenantId, status: "ACTIVE", ...NOT_SLOT_OWNING }, data });
+      const b = await this.prisma.spendReservation.updateMany({ where: { id, tenantId: ctx.tenantId, status: "ACTIVE", ...due, ...NOT_SLOT_OWNING }, data });
       if (b.count === 1) return { transitioned: true, admitted: false };
       // Base client + explicit tenant: also used by the cross-tenant sweeper (no request context).
-      const now = await this.prisma.spendReservation.findFirst({ where: { id, tenantId: ctx.tenantId }, select: { status: true } });
+      const now = await this.prisma.spendReservation.findFirst({ where: { id, tenantId: ctx.tenantId }, select: { status: true, expiresAt: true } });
       if (now?.status !== "ACTIVE") return { transitioned: false, admitted: false };
-      // Still ACTIVE: an admit landed between the two attempts — try again.
+      // Still ACTIVE but no longer due (its expiry moved after it was selected): leave it.
+      if (dueAt && now.expiresAt.getTime() > dueAt.getTime()) return { transitioned: false, admitted: false };
+      // Still ACTIVE (and still due): an admit landed between the two attempts — try again.
     }
     return { transitioned: false, admitted: false };
   }
@@ -351,6 +362,11 @@ export class SpendReservationService {
    * the caller returns exactly those slots (the FraudSweeperService does, 12R-9).
    * An un-admitted hold's slot (if any was taken before a crash) is not known to
    * exist, so it is not returned: a fail-safe over-count.
+   *
+   * Step 14 slice 1 (RESERVATION-RENEWAL-DESIGN §5.4): the EXPIRED transition is
+   * guarded by `status = 'ACTIVE' AND expiresAt <= now` in one UPDATE, so a hold
+   * finalized, or whose expiry moved past `now`, between the select and the
+   * update is skipped — expired at most once, its gauge returned at most once.
    */
   async expireDue(now: Date = new Date(), batch = 500): Promise<string[]> {
     const due = await this.prisma.spendReservation.findMany({
@@ -359,7 +375,8 @@ export class SpendReservationService {
     });
     const expiredTenantIds: string[] = [];
     for (const row of due) {
-      const t = await this.transition({ tenantId: row.tenantId } as TenantContext, row.id, { status: "EXPIRED" }); // guarded vs concurrent settle/release
+      // Guarded vs concurrent settle / release AND re-checks expiry atomically (slice 1).
+      const t = await this.transition({ tenantId: row.tenantId } as TenantContext, row.id, { status: "EXPIRED" }, now);
       if (t.transitioned) {
         if (t.admitted) expiredTenantIds.push(row.tenantId);
         await this.releaseGauge(row.tenantId, row.currency, row.amountMicros, row.requestFingerprint === null, row.createdAt);

@@ -16,6 +16,13 @@ Format: Keep a Changelog; SemVer once releases begin.
   tariff, no price / currency / increment / rounding value**; no API, permission or runtime grant. New drift /
   privilege blocks `TARIFF_FOUNDATION_DRIFT_OK` / `PRIV_CHECK_TARIFF_FOUNDATION_OK`; E2E
   `tariff-foundation.e2e.test.ts`. Details: `docs/DATABASE.md` "Customer tariff foundation".
+- 2026-12-20 — **docs(contracts): call identity, lifecycle and CDR event contracts (Step 14 TS-03/04/05;
+  Proposed; no implementation).** New proposals `docs/contracts/proposals/call-identity.v1.proposal.yaml`,
+  `call-lifecycle.v1.1.asyncapi.yaml`, `cdr-events.v1.1.asyncapi.yaml` (closed schemas, bounded identity
+  patterns, SIP Call-ID/tags as hashed attributes only, CDR dedup + content-hash rules; late-record billing
+  owner-pending OD-C09) and the CI source guard `apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts`.
+  Not wired into `telvyn.v1.yaml`; no generated code; no money, tariff or duration value; ADR-0032/0033 stay
+  Proposed.
 - 2026-12-19 — **test(rls): guarded RLS verification lane (Step 13; PR #74, merged 2026-12-19 as `b5996b0`;
   verification only; no migration; nothing deployed).** RLS stays **not active** on `main`'s runtime, in the CI
   application lanes and in every deployed environment; ADR-0030 stays **Proposed**.
@@ -109,6 +116,12 @@ Format: Keep a Changelog; SemVer once releases begin.
     owner decision) in `docs/telecom/slices/README.md` §5.
 
 ### Fixed
+- 2026-12-20 — **fix(fraud): atomic expiry re-check for spend reservations (Step 14 slice 1;
+  RESERVATION-RENEWAL-DESIGN §5.4 / §12, ADR-0033 Q12; no migration; not deployed).** The sweeper's EXPIRED
+  transition (`SpendReservationService.expireDue`) now guards `status = 'ACTIVE' AND expiresAt <= now` in the
+  same UPDATE, so a hold finalized or whose expiry moved between select and update is not expired and its
+  gauge / slot are not returned again. #75 window-stamped release unchanged; 6 h TTL, limits and amounts
+  unchanged. Mixed-version safe (nothing moves `expiresAt` today); no admission drain needed for this change.
 - 2026-12-20 — **docs: Step 13 docs sync (CHANGELOG, PROJECT_STATE, SECURITY purpose list; docs only).** Adds
   the missing entries for PRs #69, #71, #73, #74, #75, #76 and #78, adds merge SHAs and post-merge CI run ids
   to the existing #67, #70, #72 and #77 entries, updates PROJECT_STATE's Step 13 status to `main` `c71e2c6`

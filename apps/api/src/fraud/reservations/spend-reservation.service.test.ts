@@ -313,6 +313,48 @@ describe("SpendReservationService.expireDue", () => {
   });
 });
 
+describe("SpendReservationService.expireDue — atomic expiry re-check (Step 14 slice 1)", () => {
+  const NOW = new Date("2026-11-23T12:10:00.000Z");
+
+  it("guards BOTH transition attempts with status = ACTIVE AND expiresAt <= now in the update itself", async () => {
+    const updateMany = vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    const svc = makeService({ findMany: vi.fn().mockResolvedValue([row({ requestFingerprint: "a".repeat(64) })]), updateMany, evalFn: vi.fn().mockResolvedValue(0) });
+    await svc.expireDue(NOW);
+    expect(updateMany).toHaveBeenCalledTimes(2);
+    for (const [arg] of updateMany.mock.calls) {
+      expect(arg.where).toMatchObject({ id: "r1", tenantId: "t1", status: "ACTIVE", expiresAt: { lte: NOW } });
+      expect(arg.data).toEqual({ status: "EXPIRED" });
+    }
+  });
+
+  it("a hold whose expiry moved past now after the select is NOT expired, returns no slot and lowers no gauge", async () => {
+    const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+    const evalFn = vi.fn();
+    const baseFindFirst = vi.fn().mockResolvedValue({ status: "ACTIVE", expiresAt: new Date("2026-11-23T18:00:00.000Z") });
+    const svc = makeService({ findMany: vi.fn().mockResolvedValue([row({ admittedAt: new Date() })]), updateMany, baseFindFirst, evalFn });
+    expect(await svc.expireDue(NOW)).toEqual([]);
+    expect(evalFn).not.toHaveBeenCalled();
+    expect(updateMany).toHaveBeenCalledTimes(2); // no retry loop: the hold is simply no longer due
+  });
+
+  it("a still-due hold that an admit raced between the two attempts is retried and expired once", async () => {
+    const updateMany = vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    const evalFn = vi.fn().mockResolvedValue(0);
+    const baseFindFirst = vi.fn().mockResolvedValue({ status: "ACTIVE", expiresAt: new Date("2026-11-23T12:05:00.000Z") });
+    const svc = makeService({ findMany: vi.fn().mockResolvedValue([row({ requestFingerprint: "a".repeat(64) })]), updateMany, baseFindFirst, evalFn });
+    expect(await svc.expireDue(NOW)).toEqual(["t1"]);
+    expect(evalFn).toHaveBeenCalledTimes(2); // released once (2 periods)
+  });
+
+  it("settle and release carry no expiry guard (a caller may finalize an overdue hold)", async () => {
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const svc = makeService({ scopedFindFirst: vi.fn().mockResolvedValue(row()), updateMany, evalFn: vi.fn().mockResolvedValue(0) });
+    await svc.settle(ctx, "k1", 100);
+    await svc.release(ctx, "k1");
+    for (const [arg] of updateMany.mock.calls) expect(arg.where).not.toHaveProperty("expiresAt");
+  });
+});
+
 describe("window ids and gauge keys (UTC, F-S13-RR-01)", () => {
   it("stamps DAILY with yyyymmdd and MONTHLY with yyyymm of the UTC instant", () => {
     expect(utcWindowId("DAILY", new Date("2026-12-15T23:59:59.999Z"))).toBe("20261215");

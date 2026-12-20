@@ -1,0 +1,715 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Telvyn CDR record and custody events (PROPOSAL, Step 14 TS-05 — not implemented)",
+    "version": "1.1.0-proposal",
+    "x-telvyn-status": "Proposed",
+    "description": "PROPOSAL ONLY (ADR-0033 §3, Proposed; CDR_SCHEMA_PROPOSAL.md). The edge leg record (CdrRecord), its dedup and content-hash semantics, the per-record ingest result and the closed telecom.cdr.recorded / telecom.cdr.quarantined messages. Versions the CdrRecorded / CdrQuarantined payloads of telecom-events.v1.asyncapi.yaml and CallLegRecord of edge-control.v1.proposal.yaml (on acceptance only). No rating, no money, no tariff, no duration window: policy values are named pending parameters. Late-record billing is owner-pending (OD-C09). Authored in JSON syntax (valid YAML 1.2) so the CI source guard (apps/api/src/telecom/call-cdr-contracts-proposal.guard.test.ts) parses it with JSON.parse and checks it structurally without adding a YAML dependency to a leased package.json.",
+    "x-telvyn-supersedes": "telecom-events.v1.asyncapi.yaml CdrRecorded/CdrQuarantined; edge-control.v1.proposal.yaml CallLegRecord (on acceptance only)"
+  },
+  "defaultContentType": "application/json",
+  "x-telvyn-pending-parameters": [
+    {
+      "name": "CDR_CLOCK_SKEW_TOLERANCE",
+      "status": "PENDING",
+      "decidedBy": "ADR-0033 §3 (engineering default for review, not accepted)",
+      "meaning": "Maximum distance between record timestamps and the server receivedAt before a record is quarantined as CLOCK_SKEW."
+    },
+    {
+      "name": "LATE_RECORD_WINDOW",
+      "status": "PENDING",
+      "decidedBy": "OD-C09",
+      "meaning": "Length of the late-record window; the dedup-guard retention must be at least this window."
+    },
+    {
+      "name": "LATE_RECORD_PERIOD_CLOSE_TREATMENT",
+      "status": "PENDING",
+      "decidedBy": "OD-C09",
+      "meaning": "Billing treatment of a record that arrives after its rating/billing period closed: next period, re-open or write-off."
+    },
+    {
+      "name": "MAX_CALL_DURATION",
+      "status": "PENDING",
+      "decidedBy": "ADR-0033 Q11 (PENDING VALUE)",
+      "meaning": "Production maximum call duration; the EP8 check flags talkMs above the granted cap. Isolated tests use synthetic limits only."
+    },
+    {
+      "name": "CDR_RETENTION",
+      "status": "PENDING",
+      "decidedBy": "OD-C13 (per market, P-1)",
+      "meaning": "Retention of raw records, quarantine rows and dedup guards; archive target."
+    },
+    {
+      "name": "SPOOL_HIGH_WATER_MARK",
+      "status": "PENDING",
+      "decidedBy": "P-6 threat model (TS-05 open question)",
+      "meaning": "Edge spool fill level at which the SIG node reports DEGRADED and EP1 stops admitting new calls at that node (proposed default behaviour, owner-pending)."
+    }
+  ],
+  "x-telvyn-semantics": {
+    "custody": "One DB transaction per batch: dedup guard insert (ON CONFLICT DO NOTHING), raw record insert into the partitioned store, outbox row. Per-record results only after commit. The shipper deletes a spooled record only after ANY per-record result (server custody). Replay of the same batchRef returns the stored results.",
+    "trueDuplicate": "Same CdrDedupKey AND same cdrContentHash -> DUPLICATE: no insert, no event, no side effect; the result names the originally stored cdrRecordId. A different cdrRecordId with identical content is still a true duplicate (cdrRecordId is outside the hash).",
+    "conflictingDuplicate": "Same CdrDedupKey, different cdrContentHash -> CONFLICT: the incoming record goes to quarantine (reason CONFLICT, severity CRITICAL, telecom.cdr.quarantined); the stored original is never overwritten and the leg is never rated twice. Resolution is maker-checker (cdr.quarantine.manage, proposed).",
+    "idReuse": "A cdrRecordId already stored under a different CdrDedupKey -> CONFLICT quarantine, CRITICAL (open question OQ-4: separate reason value).",
+    "interimVsFinal": "Order-independent: a FINAL supersedes any INTERIM for the same leg regardless of arrival; an INTERIM arriving after its FINAL is stored and ignored for rating.",
+    "lateRecords": {
+      "relativeToReservation": "Hold already expired/released: stored and (when OD-C01 makes edge records a rating input) rated normally; settlement follows ADR-0022 F5 (settlement exception, never a silent negative balance).",
+      "relativeToClosedPeriod": "OWNER-PENDING (OD-C09): the record is preserved; window LATE_RECORD_WINDOW and treatment LATE_RECORD_PERIOD_CLOSE_TREATMENT are not set. The dedup guard must be retained at least for the window.",
+      "status": "owner-pending (OD-C09)"
+    },
+    "orphan": "No matching ALLOW-admitted session -> stored, quarantined ORPHAN, CRITICAL (EP8), never rated until resolved.",
+    "clockSkew": "endedAt < invitedAt, negative intervals, or timestamps further than CDR_CLOCK_SKEW_TOLERANCE (pending) from receivedAt -> quarantined CLOCK_SKEW.",
+    "noPartition": "No partition for the record start -> quarantined NO_PARTITION; never an insert failure that blocks the batch.",
+    "authority": "Edge principal only; batch edgeNodeId and every record edgeNodeId must equal the authenticated node (403 + security event). SESSION BINDING (same rule as the call-lifecycle authority): the authenticated node must be the session's admitting node or a member of that session's recorded dmq group. A record from any other node is REJECTED with rejectCode NODE_NOT_AUTHORIZED plus a security event BEFORE any dedup or content-hash comparison: it never takes the dedup slot, is never quarantined as CONFLICT against the genuine record, and is never rated. A REJECTED result never carries storedCdrRecordId (no disclosure of another node's record). tenantId on outbox messages comes from the admitted session row, never from the record.",
+    "orphanVsBinding": "A record whose callSessionId has no ALLOW admission has no binding to check and is quarantined ORPHAN (CRITICAL, EP8); the binding check applies to every record whose session exists.",
+    "evolution": "Append-only and additive while schemaVersion stays 1. A new schemaVersion requires the gateway to accept both versions before any shipper sends the new one."
+  },
+  "channels": {
+    "cdrRecorded": {
+      "address": "telecom.cdr.recorded",
+      "description": "A raw leg record was durably accepted (custody taken). Triggers rating only once OD-C01 prerequisites close.",
+      "messages": {
+        "cdrRecorded": {
+          "$ref": "#/components/messages/CdrRecorded"
+        }
+      }
+    },
+    "cdrQuarantined": {
+      "address": "telecom.cdr.quarantined",
+      "description": "A record went to quarantine. ORPHAN and CONFLICT are CRITICAL.",
+      "messages": {
+        "cdrQuarantined": {
+          "$ref": "#/components/messages/CdrQuarantined"
+        }
+      }
+    }
+  },
+  "operations": {
+    "publishCdrRecorded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/cdrRecorded"
+      }
+    },
+    "publishCdrQuarantined": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/cdrQuarantined"
+      }
+    }
+  },
+  "components": {
+    "messages": {
+      "CdrRecorded": {
+        "name": "telecom.cdr.recorded",
+        "payload": {
+          "$ref": "#/components/schemas/CdrRecorded"
+        }
+      },
+      "CdrQuarantined": {
+        "name": "telecom.cdr.quarantined",
+        "payload": {
+          "$ref": "#/components/schemas/CdrQuarantined"
+        }
+      }
+    },
+    "schemas": {
+      "CdrRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "One edge leg record (Kamailio acc → local spool → shipper → POST /v1/edge/cdr-batches). Versions CallLegRecord of edge-control.v1.proposal.yaml v0.0.2 with identity patterns, millisecond-UTC timestamps, E.164 numbers and hashed SIP attributes. NO price, tariff, currency or charge field: records are evidence; money is computed only by rating (TS-10) and only after OD-C01 + P-6 prerequisites close.",
+        "required": [
+          "cdrRecordId",
+          "schemaVersion",
+          "sourceSystem",
+          "recordKind",
+          "recordVersion",
+          "callSessionId",
+          "callLegId",
+          "legRole",
+          "attemptIndex",
+          "edgeNodeId",
+          "invitedAt",
+          "endedAt",
+          "setupMs",
+          "ringMs",
+          "talkMs",
+          "disposition",
+          "calledNumber",
+          "callingNumberStatus"
+        ],
+        "properties": {
+          "cdrRecordId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordId"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "sourceSystem": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrSourceSystem"
+          },
+          "recordKind": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordKind"
+          },
+          "recordVersion": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordVersion"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "callLegId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallLegId"
+          },
+          "legRole": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/LegRole"
+          },
+          "attemptIndex": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/AttemptIndex"
+          },
+          "edgeNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EdgeNodeId"
+          },
+          "mediaNodeId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/Uuid"
+          },
+          "targetRef": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^(carrier:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]{1,3}|trunk:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "description": "Verified htable reference (carrier/trunk), never an endpoint URI (F-S13-TEL-06)."
+          },
+          "invitedAt": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+          },
+          "progressAt": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+          },
+          "answeredAt": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+          },
+          "endedAt": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+          },
+          "setupMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Raw milliseconds. No rounding at the edge; rounding exists only in rating (TS-10)."
+          },
+          "ringMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Raw milliseconds. No rounding at the edge."
+          },
+          "talkMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Raw milliseconds. No rounding at the edge. The maximum here is a structural int32 bound, not a policy; EP8 compares against the granted cap and the pending MAX_CALL_DURATION.",
+            "x-telvyn-pending-parameter": "MAX_CALL_DURATION"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "ANSWERED",
+              "BUSY",
+              "NO_ANSWER",
+              "FAILED",
+              "CANCELLED",
+              "REJECTED",
+              "TERMINATED"
+            ]
+          },
+          "sipFinalCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 699
+          },
+          "q850Cause": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "releasedBy": {
+            "type": "string",
+            "enum": [
+              "CALLER",
+              "CALLEE",
+              "EDGE_POLICY",
+              "EDGE_ERROR"
+            ]
+          },
+          "calledNumber": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^\\+[1-9][0-9]{1,14}$",
+            "description": "E.164. Stored in the CDR store only; masked elsewhere (ADR-0032 §7)."
+          },
+          "callingNumber": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^\\+[1-9][0-9]{1,14}$",
+            "description": "E.164 when presented; otherwise omitted and callingNumberStatus says why."
+          },
+          "callingNumberStatus": {
+            "type": "string",
+            "enum": [
+              "E164",
+              "WITHHELD",
+              "NOT_E164",
+              "ABSENT"
+            ]
+          },
+          "sip": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/SipAttributes"
+          },
+          "codec": {
+            "type": "string",
+            "maxLength": 32,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,31}$"
+          },
+          "mediaStats": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "description": "Omitted when no statistic is known; never empty.",
+            "properties": {
+              "packetsSent": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "packetsReceived": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "packetsLost": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "jitterMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "mosX10": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 50
+              }
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "legRole": {
+                  "const": "INGRESS"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "attemptIndex": {
+                  "const": 0
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "attemptIndex": {
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "callingNumberStatus": {
+                  "const": "E164"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "callingNumber"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "callingNumber"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "disposition": {
+                  "const": "ANSWERED"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "answeredAt"
+              ]
+            }
+          }
+        ],
+        "x-telvyn-immutable-fields": [
+          "schemaVersion",
+          "sourceSystem",
+          "recordKind",
+          "recordVersion",
+          "callSessionId",
+          "callLegId",
+          "legRole",
+          "attemptIndex",
+          "edgeNodeId",
+          "mediaNodeId",
+          "targetRef",
+          "invitedAt",
+          "progressAt",
+          "answeredAt",
+          "endedAt",
+          "setupMs",
+          "ringMs",
+          "talkMs",
+          "disposition",
+          "sipFinalCode",
+          "q850Cause",
+          "releasedBy",
+          "calledNumber",
+          "callingNumber",
+          "callingNumberStatus",
+          "sip",
+          "codec",
+          "mediaStats"
+        ],
+        "x-telvyn-content-hash": "call-identity.v1.proposal.yaml#/components/schemas/CdrContentHash"
+      },
+      "CdrIngestResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cdrRecordId",
+          "status"
+        ],
+        "description": "Per-record result of POST /v1/edge/cdr-batches. storedCdrRecordId is returned only for DUPLICATE / CONFLICT, which are reachable only after the session-binding check passed (x-telvyn-semantics.authority).",
+        "properties": {
+          "cdrRecordId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordId"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACCEPTED",
+              "DUPLICATE",
+              "CONFLICT",
+              "REJECTED"
+            ]
+          },
+          "storedCdrRecordId": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordId"
+              }
+            ],
+            "description": "The original record for DUPLICATE / CONFLICT."
+          },
+          "quarantineReason": {
+            "type": "string",
+            "enum": [
+              "ORPHAN",
+              "CONFLICT",
+              "SCHEMA",
+              "CLOCK_SKEW",
+              "NO_PARTITION"
+            ]
+          },
+          "rejectCode": {
+            "type": "string",
+            "enum": [
+              "SCHEMA",
+              "NODE_NOT_AUTHORIZED",
+              "SERVER_FIELD_SUPPLIED"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "DUPLICATE"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "storedCdrRecordId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "CONFLICT"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "storedCdrRecordId",
+                "quarantineReason"
+              ],
+              "properties": {
+                "quarantineReason": {
+                  "const": "CONFLICT"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "REJECTED"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "storedCdrRecordId"
+                ]
+              },
+              "anyOf": [
+                {
+                  "required": [
+                    "quarantineReason"
+                  ]
+                },
+                {
+                  "required": [
+                    "rejectCode"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "rejectCode": {
+                  "const": "NODE_NOT_AUTHORIZED"
+                }
+              },
+              "required": [
+                "rejectCode"
+              ]
+            },
+            "then": {
+              "properties": {
+                "status": {
+                  "const": "REJECTED"
+                }
+              },
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "storedCdrRecordId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "quarantineReason"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "CdrRecorded": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "cdrRecordId",
+          "callSessionId",
+          "callLegId",
+          "tenantId",
+          "dedupKey",
+          "cdrContentHash",
+          "invitedAt"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "telecom.cdr.recorded"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+          },
+          "cdrRecordId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "callLegId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallLegId"
+          },
+          "tenantId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/TenantId"
+          },
+          "dedupKey": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrDedupKey"
+          },
+          "cdrContentHash": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrContentHash"
+          },
+          "invitedAt": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+              }
+            ],
+            "description": "Partition key of the raw store."
+          }
+        }
+      },
+      "CdrQuarantined": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventId",
+          "eventType",
+          "schemaVersion",
+          "occurredAt",
+          "quarantineId",
+          "reason",
+          "severity"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/EventId"
+          },
+          "eventType": {
+            "type": "string",
+            "const": "telecom.cdr.quarantined"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "occurredAt": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UtcMillisTimestamp"
+          },
+          "quarantineId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/UuidV7"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "ORPHAN",
+              "CONFLICT",
+              "SCHEMA",
+              "CLOCK_SKEW",
+              "NO_PARTITION"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "WARNING",
+              "CRITICAL"
+            ]
+          },
+          "cdrRecordId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordId"
+          },
+          "callSessionId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallSessionId"
+          },
+          "callLegId": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CallLegId"
+          },
+          "dedupKey": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrDedupKey"
+          },
+          "cdrContentHash": {
+            "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrContentHash"
+          },
+          "conflictsWithCdrRecordId": {
+            "allOf": [
+              {
+                "$ref": "call-identity.v1.proposal.yaml#/components/schemas/CdrRecordId"
+              }
+            ],
+            "description": "Stored original, for CONFLICT."
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "reason": {
+                  "enum": [
+                    "ORPHAN",
+                    "CONFLICT"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "severity": {
+                  "const": "CRITICAL"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "reason": {
+                  "const": "CONFLICT"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "dedupKey",
+                "cdrContentHash",
+                "conflictsWithCdrRecordId"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
