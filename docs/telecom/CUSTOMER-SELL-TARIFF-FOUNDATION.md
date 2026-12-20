@@ -173,9 +173,16 @@ Implemented value-free in migration 56; each is **Proposed** until the owner con
   (TR015).
 - **No history rewrite.** Assignments start at or after the decision time, their end is never set to or moved
   from the past, and one that has taken effect is ended, never deleted (TR014).
-- **CLOSED billing accounts** cannot be assigned a tariff (TR017). **Owner question:** may a CLOSING account still
-  receive a new assignment? (Currently allowed.)
+- **CLOSED billing accounts** cannot be assigned a tariff, and an existing assignment cannot be extended
+  (TR017); ending or shortening it stays possible. **Owner question:** may a CLOSING account still receive a
+  new assignment? (Currently allowed.)
 - **Publish needs at least one live rate** (TR016).
+- **Rates are replaced, never edited** (re-review N2): the only rate UPDATE is a soft delete that records
+  `deletedByUserId`; the approver may not be the author, the last editor, or the creator / deleter of any rate
+  of the version (TR018). A DRAFT version's or policy's own fields record only author and last editor; per-edit
+  audit events in the management slice are to cover intermediate editors.
+- **Guarded writes are refused under REPEATABLE READ** (TR010, re-review N1), and **TRUNCATE is refused**
+  (TR019, N3) except the E2E cleanup path (admin-set database marker plus a transaction-local opt-in).
 - **A NULL connect fee is "not set", never 0**: the rater must refuse it (no zero-cost fallback, Q14).
 
 Left for the owner, documented only (not implemented):

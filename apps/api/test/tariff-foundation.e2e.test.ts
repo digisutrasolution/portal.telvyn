@@ -11,12 +11,15 @@ import { fixturePrisma } from "./fixture-db";
  *     write a tariff table (42501);
  *   - shape: integer micros >= 0 tagged with the version currency (composite FKs), E.164
  *     digit prefixes, positive increments, identifier-shaped mode names;
- *   - lifecycle: DRAFT -> PUBLISHED -> RETIRED, maker-checker (approver is neither author nor
- *     last editor; the publishing UPDATE changes nothing else), publish refused while a
+ *   - lifecycle: DRAFT -> PUBLISHED -> RETIRED, maker-checker (approver is neither author, nor
+ *     last editor, nor creator / soft-deleter of any rate of the version - TR018; rates are
+ *     replaced, never edited; the publishing UPDATE changes nothing else), publish refused while a
  *     RatingPolicy parameter is NULL, with an unpublished policy, in the past or without a
  *     live rate; immutable once PUBLISHED; only a version that never took effect is retired;
  *   - assignments: tenant-consistent, non-overlapping per billing account (TR009), never in
- *     the past (TR014), never on a CLOSED account (TR017), refused under REPEATABLE READ;
+ *     the past (TR014), never created on or extended for a CLOSED account (TR017);
+ *   - every guarded write (publish / retire / edit / rate / tariff retire or delete / assignment)
+ *     is refused under REPEATABLE READ (TR010, AGENT-12 N1); TRUNCATE is refused (TR019, N3);
  *   - concurrency (AGENT-12 M1): real two-connection races — a dependent write and a parent
  *     change (publish / soft delete / retire / account close) serialize; the loser sees the
  *     winner's committed state.
@@ -24,7 +27,9 @@ import { fixturePrisma } from "./fixture-db";
  * Every write in the lifecycle tests runs inside a transaction that is ALWAYS rolled back.
  * The concurrency tests must commit; their rows are created only by this run's users and are
  * removed in afterAll by TRUNCATE of the five tariff tables, which runs only after proving that
- * every row in them belongs to this run (otherwise the cleanup refuses and the test fails).
+ * every row in them belongs to this run (otherwise the cleanup refuses and the test fails). The
+ * TRUNCATE guard admits it only on a database with the admin-set E2E marker AND with the
+ * transaction-local opt-in `telvyn.tariff_e2e_cleanup`; no trigger is ever disabled.
  * The tariff tables are therefore empty after this file (the drift check pins "no rows").
  * The numbers used below are SYNTHETIC test inputs only; none is a price, increment or
  * rounding decision.
@@ -254,15 +259,15 @@ describe("RatingPolicy: nullable parameters, publish completeness, maker-checker
       expect(await attempt(tx, `UPDATE "RatingPolicy" SET "subSecondMode" = 'round up' WHERE "id" = $1::uuid`, empty.id)).toBe("23514");
 
       const id = await draftPolicy(tx, author);
-      // Maker-checker: approver required, never the author, never the last editor.
+      // Maker-checker: approver required (CHECK), never the author, never the last editor (TR018).
       expect(await attempt(tx, `UPDATE "RatingPolicy" SET "status" = 'PUBLISHED' WHERE "id" = $1::uuid`, id)).toBe("23514");
       expect(
         await attempt(tx, `UPDATE "RatingPolicy" SET "status" = 'PUBLISHED', "approverUserId" = "authorUserId" WHERE "id" = $1::uuid`, id),
-      ).toBe("23514");
+      ).toBe("TR018");
       await tx.ratingPolicy.update({ where: { id }, data: { lastEditorUserId: approver, subsequentIncrementSeconds: 2 } });
       expect(
         await attempt(tx, `UPDATE "RatingPolicy" SET "status" = 'PUBLISHED', "approverUserId" = $2::uuid WHERE "id" = $1::uuid`, id, approver),
-      ).toBe("23514");
+      ).toBe("TR018");
       await tx.ratingPolicy.update({ where: { id }, data: { lastEditorUserId: editor } });
       // The approver cannot edit while approving (TR013).
       expect(
@@ -328,8 +333,8 @@ describe("Tariff and TariffVersion: one currency, effective-dated, maker-checker
 
       const v1 = await draftVersion(tx, t, author);
       expect(await attempt(tx, PUBLISH, v1, approver)).toBe("TR016"); // no live rate
-      await rate(tx, v1, approver); // the approver edits a rate: it becomes the last editor
-      expect((await tx.tariffVersion.findUniqueOrThrow({ where: { id: v1 } })).lastEditorUserId).toBe(approver);
+      await rate(tx, v1, editor); // the rate editor becomes the last editor
+      expect((await tx.tariffVersion.findUniqueOrThrow({ where: { id: v1 } })).lastEditorUserId).toBe(editor);
       expect(await attempt(tx, PUBLISH, v1, approver)).toBe("23514"); // no rating policy (CHECK)
       await tx.tariffVersion.update({ where: { id: v1 }, data: { ratingPolicyId: draftPol } });
       expect(await attempt(tx, PUBLISH, v1, approver)).toBe("TR005"); // policy not PUBLISHED
@@ -337,9 +342,8 @@ describe("Tariff and TariffVersion: one currency, effective-dated, maker-checker
       expect(await attempt(tx, PUBLISH, v1, approver)).toBe("TR006"); // effectiveFrom in the past
       const from = future(2);
       await tx.tariffVersion.update({ where: { id: v1 }, data: { effectiveFrom: from } });
-      expect(await attempt(tx, PUBLISH, v1, author)).toBe("23514"); // approver = author
-      expect(await attempt(tx, PUBLISH, v1, approver)).toBe("23514"); // approver = last editor (rate)
-      await rate(tx, v1, editor);
+      expect(await attempt(tx, PUBLISH, v1, author)).toBe("TR018"); // approver = author
+      expect(await attempt(tx, PUBLISH, v1, editor)).toBe("TR018"); // approver = last editor (rate)
       // The approver cannot change content while approving (TR013).
       expect(
         await attempt(tx, `UPDATE "TariffVersion" SET "status" = 'PUBLISHED', "approverUserId" = $2::uuid, "effectiveFrom" = "effectiveFrom" + interval '1 hour' WHERE "id" = $1::uuid`, v1, approver),
@@ -417,7 +421,18 @@ describe("TariffRate: currency-tagged integer micros, frozen with the version", 
       // One live rate per (version, direction, prefix); the other direction is independent.
       expect(await r("USD", "OUTBOUND", "44", "2", null)).toBe("23505");
       expect(await r("USD", "INBOUND", "44", "2", null)).toBe("OK");
-      await tx.tariffRate.update({ where: { id: created.id }, data: { deletedAt: new Date() } });
+      // Rates are replaced, never edited (N2): content edits, an editor change, and a soft delete
+      // without its user are refused; the soft delete records who made it.
+      expect(await attempt(tx, `UPDATE "TariffRate" SET "ratePerMinuteMicros" = 3 WHERE "id" = $1::uuid`, created.id)).toBe("TR003");
+      expect(await attempt(tx, `UPDATE "TariffRate" SET "editorUserId" = $2::uuid WHERE "id" = $1::uuid`, created.id, approver)).toBe("TR002");
+      expect(await attempt(tx, `UPDATE "TariffRate" SET "deletedAt" = now() WHERE "id" = $1::uuid`, created.id)).toBe("TR003");
+      expect(
+        await attempt(tx, `UPDATE "TariffRate" SET "deletedAt" = now(), "deletedByUserId" = $2::uuid, "connectFeeMicros" = 1 WHERE "id" = $1::uuid`, created.id, author),
+      ).toBe("TR003");
+      expect(await attempt(tx, `INSERT INTO "TariffRate" ("versionId","currency","direction","matchPrefix","ratePerMinuteMicros","editorUserId","deletedAt","deletedByUserId")
+                                 VALUES ($1::uuid,'USD','OUTBOUND','50',1,$2::uuid,now(),$2::uuid)`, v, author)).toBe("TR001");
+      const deleted = await tx.tariffRate.update({ where: { id: created.id }, data: { deletedAt: new Date(), deletedByUserId: author } });
+      expect(deleted.deletedByUserId).toBe(author);
       expect(await r("USD", "OUTBOUND", "44", "2", null)).toBe("OK");
       expect(await attempt(tx, `UPDATE "TariffRate" SET "ratePerMinuteMicros" = 3 WHERE "id" = $1::uuid`, created.id)).toBe("TR003");
       expect(await attempt(tx, `DELETE FROM "TariffRate" WHERE "versionId" = $1::uuid`, v)).toBe("TR008");
@@ -426,6 +441,38 @@ describe("TariffRate: currency-tagged integer micros, frozen with the version", 
       expect(await attempt(tx, PUBLISH, v, approver)).toBe("OK");
       expect(await r("USD", "OUTBOUND", "49", "1", null)).toBe("TR007");
       expect(await attempt(tx, `UPDATE "TariffRate" SET "connectFeeMicros" = 1 WHERE "versionId" = $1::uuid AND "deletedAt" IS NULL`, v)).toBe("TR007");
+      expect(
+        await attempt(tx, `UPDATE "TariffRate" SET "deletedAt" = now(), "deletedByUserId" = $2::uuid WHERE "versionId" = $1::uuid AND "deletedAt" IS NULL`, v, author),
+      ).toBe("TR007");
+    });
+  });
+
+  it("maker-checker covers every rate edit: A edits, B edits, A cannot approve (TR018, AGENT-12 N2)", async () => {
+    await rolledBack(async (tx) => {
+      const author = await user(tx);
+      const a = await user(tx);
+      const b = await user(tx);
+      const c = await user(tx);
+      const approver = await user(tx);
+      const t = await tariff(tx, author);
+      const pol = await publishedPolicy(tx, author, approver);
+      // A creates a rate, B creates a rate (B is now the last editor): A still cannot approve.
+      const v1 = await draftVersion(tx, t, author, future(3), pol);
+      await rate(tx, v1, a);
+      await rate(tx, v1, b);
+      expect((await tx.tariffVersion.findUniqueOrThrow({ where: { id: v1 } })).lastEditorUserId).toBe(b);
+      expect(await attempt(tx, PUBLISH, v1, a)).toBe("TR018");
+      // A rate that A created and C later replaced (soft delete) still disqualifies A; and C.
+      const v2 = await draftVersion(tx, t, author, future(4), pol);
+      const ra = await rate(tx, v2, a, "4410");
+      await tx.tariffRate.update({ where: { id: ra }, data: { deletedAt: new Date(), deletedByUserId: c } });
+      await rate(tx, v2, b, "4410");
+      expect(await attempt(tx, PUBLISH, v2, a)).toBe("TR018");
+      expect(await attempt(tx, PUBLISH, v2, c)).toBe("TR018");
+      expect(await attempt(tx, PUBLISH, v2, b)).toBe("TR018");
+      // Someone who touched nothing can approve.
+      expect(await attempt(tx, PUBLISH, v1, approver)).toBe("OK");
+      expect(await attempt(tx, PUBLISH, v2, approver)).toBe("OK");
     });
   });
 });
@@ -503,6 +550,23 @@ describe("TariffAssignment: tenant-owned, effective-dated, non-overlapping, neve
       await tx.$executeRawUnsafe(`UPDATE "BillingAccount" SET "status" = 'CLOSED' WHERE "id" = $1::uuid`, closed);
       expect(await attempt(tx, ASSIGN, tenant, closed, t, future(1), null, actor)).toBe("TR017");
       expect(await attempt(tx, ASSIGN, tenant, closing, t, future(1), null, actor)).toBe("OK");
+    });
+  });
+
+  it("refuses extending an assignment of a CLOSED account; ending it earlier stays possible (TR017)", async () => {
+    await rolledBack(async (tx) => {
+      const actor = await user(tx);
+      const tenant = await customer(tx);
+      const ba = await billingAccount(tx, tenant);
+      const t = await tariff(tx, actor);
+      const a = await tx.tariffAssignment.create({
+        data: { tenantId: tenant, billingAccountId: ba, tariffId: t, effectiveFrom: future(1), effectiveTo: future(10), createdByUserId: actor },
+      });
+      await tx.$executeRawUnsafe(`UPDATE "BillingAccount" SET "status" = 'CLOSED' WHERE "id" = $1::uuid`, ba);
+      const SET_TO = `UPDATE "TariffAssignment" SET "effectiveTo" = $2::timestamptz WHERE "id" = $1::uuid`;
+      expect(await attempt(tx, SET_TO, a.id, future(20))).toBe("TR017");
+      expect(await attempt(tx, `UPDATE "TariffAssignment" SET "effectiveTo" = NULL WHERE "id" = $1::uuid`, a.id)).toBe("TR017");
+      expect(await attempt(tx, SET_TO, a.id, future(5))).toBe("OK");
     });
   });
 
@@ -619,7 +683,80 @@ describe("concurrency: dependent writes and parent changes serialize (AGENT-12 M
     if (Number(r[0].n) !== 0) {
       throw new Error(`refusing tariff cleanup: ${r[0].n} row(s) not created by this run`);
     }
-    await fix.$executeRawUnsafe(`TRUNCATE "TariffAssignment", "TariffRate", "TariffVersion", "Tariff", "RatingPolicy"`);
+    // The TRUNCATE guard (TR019) admits this only on a database carrying the admin-set E2E
+    // marker, and only with the transaction-local opt-in below (see the guard test).
+    await fix.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SET LOCAL telvyn.tariff_e2e_cleanup = 'on'`);
+      await tx.$executeRawUnsafe(`TRUNCATE "TariffAssignment", "TariffRate", "TariffVersion", "Tariff", "RatingPolicy"`);
+    }, TX);
+  });
+
+  it("refuses every guarded tariff write under REPEATABLE READ (TR010, AGENT-12 N1)", async () => {
+    const author = await user(fix);
+    const approver = await user(fix);
+    const t = await tariff(fix, author);
+    const t2 = await tariff(fix, author);
+    const pol = await publishedPolicy(fix, author, approver);
+    const draft = await draftVersion(fix, t, author, future(7), pol);
+    const r1 = await rate(fix, draft, author);
+    const pub = await draftVersion(fix, t, author, future(8), pol);
+    await rate(fix, pub, author);
+    await fix.$executeRawUnsafe(PUBLISH, pub, approver);
+    // Ordered so that every write is valid under READ COMMITTED (the positive control below).
+    const writes: Array<[string, string, ...unknown[]]> = [
+      ["version edit", `UPDATE "TariffVersion" SET "effectiveFrom" = "effectiveFrom" + interval '1 hour' WHERE "id" = $1::uuid`, draft],
+      [
+        "version insert",
+        `INSERT INTO "TariffVersion" ("tariffId","currency","versionNo","effectiveFrom","authorUserId","lastEditorUserId")
+         VALUES ($1::uuid,'USD',$3,now() + interval '9 days',$2::uuid,$2::uuid)`,
+        t,
+        author,
+        ++seq,
+      ],
+      [
+        "rate insert",
+        `INSERT INTO "TariffRate" ("versionId","currency","direction","matchPrefix","ratePerMinuteMicros","editorUserId")
+         VALUES ($1::uuid,'USD','INBOUND','98',1,$2::uuid)`,
+        draft,
+        author,
+      ],
+      ["rate soft delete", `UPDATE "TariffRate" SET "deletedAt" = now(), "deletedByUserId" = $2::uuid WHERE "id" = $1::uuid`, r1, author],
+      ["version publish", PUBLISH, draft, approver],
+      ["version retire", `UPDATE "TariffVersion" SET "status" = 'RETIRED' WHERE "id" = $1::uuid`, pub],
+      ["tariff retire", `UPDATE "Tariff" SET "status" = 'RETIRED' WHERE "id" = $1::uuid`, t2],
+      ["tariff soft delete", `UPDATE "Tariff" SET "deletedAt" = now() WHERE "id" = $1::uuid`, t2],
+    ];
+    const under = async (level: Prisma.TransactionIsolationLevel) => {
+      const out: Record<string, string> = {};
+      await rolledBack(async (tx) => {
+        for (const [name, sql, ...args] of writes) out[name] = await attempt(tx, sql, ...args);
+      }, level);
+      return out;
+    };
+    const expectAll = (codeFor: string) => Object.fromEntries(writes.map(([name]) => [name, codeFor]));
+    expect(await under(Prisma.TransactionIsolationLevel.RepeatableRead)).toEqual(expectAll("TR010"));
+    // Positive control: the same writes pass under READ COMMITTED and SERIALIZABLE (rolled back).
+    expect(await under(Prisma.TransactionIsolationLevel.ReadCommitted)).toEqual(expectAll("OK"));
+    expect(await under(Prisma.TransactionIsolationLevel.Serializable)).toEqual(expectAll("OK"));
+  });
+
+  it("refuses TRUNCATE of every tariff table (TR019, AGENT-12 N3); the marker is read from the database, never the session", async () => {
+    const out: Record<string, string> = {};
+    await rolledBack(async (tx) => {
+      for (const t of TABLES) out[t] = await attempt(tx, `TRUNCATE "${t}" CASCADE`);
+      // The opt-in alone is not the gate: the admin-set DATABASE marker is read from the catalogue,
+      // so clearing the SESSION value changes nothing (this disposable E2E database carries the
+      // marker; production never does). Rolled back.
+      await tx.$executeRawUnsafe(`SET LOCAL telvyn.e2e_instance = ''`);
+      await tx.$executeRawUnsafe(`SET LOCAL telvyn.tariff_e2e_cleanup = 'on'`);
+      out.optInWithClearedSessionMarker = await attempt(tx, `TRUNCATE "TariffRate"`);
+    });
+    expect(out).toEqual({ ...Object.fromEntries(TABLES.map((t) => [t, "TR019"])), optInWithClearedSessionMarker: "OK" });
+    const def = await fix.$queryRawUnsafe<Array<{ d: string }>>(`SELECT pg_get_functiondef('billing.tariff_truncate_guard()'::regprocedure) AS d`);
+    expect(def[0].d).toMatch(/pg_db_role_setting/);
+    expect(def[0].d).toMatch(/telvyn\.e2e_instance=_%/);
+    expect(def[0].d).not.toMatch(/current_setting\('telvyn\.e2e_instance'/);
+    expect(def[0].d).toMatch(/current_setting\('telvyn\.tariff_e2e_cleanup', true\)/);
   });
 
   it("publish vs tariff soft delete: the delete waits, then sees the published history (TR012)", async () => {

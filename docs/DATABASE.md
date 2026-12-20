@@ -1138,16 +1138,22 @@ FinancialOperation, runtime grant or code path reads or writes these tables.
 | `RatingPolicy` | platform | `versionNo` unique > 0; parameters (`minimumBilledSeconds` ≥ 0, `initialIncrementSeconds` / `subsequentIncrementSeconds` > 0, `subSecondMode` / `residualMicrosMode` identifier-shaped only, `chargeUnanswered`, `chargeFailedAfterAnswer`, `ratingTimeBasis` `ANSWERED_AT`\|`INVITED_AT`) all NULL-able in DRAFT; publish refused while any is NULL (CHECK) |
 | `Tariff` | platform | one `Currency` (no default; immutable); live name unique ignoring case; `ACTIVE` → `RETIRED` (terminal) |
 | `TariffVersion` | platform | `(tariffId, currency)` composite FK; `versionNo` unique per tariff; `effectiveFrom`; publish needs a PUBLISHED `RatingPolicy`, `effectiveFrom ≥ now()` and an approver ≠ author; no two non-DRAFT versions of a tariff share `effectiveFrom` |
-| `TariffRate` | platform | `(versionId, currency)` composite FK (currency-tagged); `direction` `OUTBOUND`\|`INBOUND`; `matchPrefix` `^[0-9]{1,15}$`; `ratePerMinuteMicros` BIGINT ≥ 0, optional `connectFeeMicros` ≥ 0; one live row per (version, direction, prefix) |
+| `TariffRate` | platform | `(versionId, currency)` composite FK (currency-tagged); `direction` `OUTBOUND`\|`INBOUND`; `matchPrefix` `^[0-9]{1,15}$`; `ratePerMinuteMicros` BIGINT ≥ 0, optional `connectFeeMicros` ≥ 0; one live row per (version, direction, prefix); replaced (soft delete with `deletedByUserId` + insert), never edited |
 | `TariffAssignment` | tenant (`tenantId`) | `(billingAccountId, tenantId)` composite FK to `BillingAccount`; `[effectiveFrom, effectiveTo)`, `effectiveTo > effectiveFrom`; non-overlapping per billing account; in `TENANT_SCOPED_MODELS` |
 
 - **Lifecycle** (versions and policies): created only as a live `DRAFT` whose `lastEditorUserId` is its author;
   `DRAFT → PUBLISHED → RETIRED`; `publishedAt` / `retiredAt` stamped by the database (`clock_timestamp()`);
   immutable once PUBLISHED. Soft delete only (`deletedAt`, DRAFT rows only for versions / policies); hard
   `DELETE` is refused on all five tables. A tariff with published history or a live assignment cannot be deleted.
-- **Maker-checker:** the approver is neither the author nor the last editor (CHECK). Every rate write carries
-  `editorUserId`, which the rate guard copies to the version's `lastEditorUserId`. The publishing UPDATE may
+- **Maker-checker (TR018, CHECK as backstop):** the approver is neither the author nor the last editor, and for a
+  version neither created nor soft-deleted ANY of its rates, live or deleted. Rates are replaced, never edited:
+  the only rate UPDATE is the soft delete, which must set `deletedByUserId` (CHECK `(deletedAt IS NULL) =
+  (deletedByUserId IS NULL)`); `editorUserId` is immutable. So the rate rows hold every rate change by user, and
+  the acting user (creator or deleter) also becomes the version's `lastEditorUserId`. The publishing UPDATE may
   change only `status` and `approverUserId` (TR013), so the approver approves exactly what is stored.
+  *Known limit:* a DRAFT policy's parameters and a DRAFT version's `effectiveFrom` / `ratingPolicyId` are single
+  rows; only their author and last editor are recorded, not intermediate editors. The tariff management slice's
+  per-edit financial audit events are to close this (owner / follow-up item).
 - **Publish** also needs at least one live rate (TR016) and `effectiveFrom ≥ clock_timestamp()` (TR006).
 - **Retirement (Proposed, owner to confirm):** resolution takes the PUBLISHED version with the greatest
   `effectiveFrom ≤ t`, so withdrawing a version in effect would silently revert to an older price. Only a version
@@ -1155,33 +1161,47 @@ FinancialOperation, runtime grant or code path reads or writes these tables.
   publishing a newer one.
 - **Assignment history (TR014):** `effectiveFrom ≥ clock_timestamp()` at insert; `effectiveTo` is never set to,
   or moved from, the past; an assignment that has taken effect is ended with `effectiveTo`, never soft-deleted.
-  A CLOSED billing account is refused (TR017); CLOSING stays assignable (owner question).
+  A CLOSED billing account gets no new assignment and no extension (a later `effectiveTo`, or removing it) (TR017);
+  ending or shortening stays possible; CLOSING stays assignable (owner question).
 - **Concurrency (write skew):** every guard that depends on a parent row reads it `FOR SHARE` (tariff, rating
   policy, billing account) or `FOR NO KEY UPDATE` (the version, from the rate guard); the parent's retire /
   soft delete / publish / close UPDATE takes a conflicting row lock, so the later transaction waits and sees the
-  committed state. The future writers therefore need UPDATE privilege on the parents they lock.
+  committed state. The future writers therefore need UPDATE privilege on the parents they lock. Every guarded
+  write (tariff retire / soft delete, version insert / edit / publish / retire, rate insert / soft delete,
+  assignment writes) is refused under REPEATABLE READ (TR010): its snapshot cannot see a row a concurrent writer
+  committed later, so a parent / child check could pass on stale data. READ COMMITTED re-reads after each lock
+  wait; SERIALIZABLE is covered by SSI. `RatingPolicy` writes are not refused: their rules are row-local CHECKs.
 - **Money:** a NULL `connectFeeMicros` means "not set" and must never be read as 0 — the rater refuses it.
 - **Non-overlap:** an `EXCLUDE` constraint on `(uuid =, range &&)` needs the `btree_gist` extension, which is not
   installed (infrastructure decision). The `TariffAssignment` guard instead takes a transaction advisory lock per
   billing account and checks committed rows (READ COMMITTED; SERIALIZABLE is covered by SSI); writes under
   REPEATABLE READ are refused (TR010).
 - **Guards:** `billing.rating_policy_guard`, `tariff_guard`, `tariff_version_guard`, `tariff_rate_guard`,
-  `tariff_assignment_guard` — SECURITY INVOKER triggers (BEFORE INSERT OR UPDATE OR DELETE), pinned
+  `tariff_assignment_guard` — SECURITY INVOKER triggers (BEFORE INSERT OR UPDATE OR DELETE), and
+  `billing.tariff_truncate_guard` (BEFORE TRUNCATE FOR EACH STATEMENT on all five tables), pinned
   `search_path`, no PUBLIC EXECUTE. Codes: TR001 initial state, TR002 identity immutable, TR003 frozen row,
   TR004 transition, TR005 policy not published, TR006 publish in the past, TR007 rate outside a live DRAFT,
   TR008 hard delete, TR009 overlap, TR010 REPEATABLE READ, TR011 tariff retired / deleted, TR012 tariff delete
   refused, TR013 publishing UPDATE changed content, TR014 assignment history, TR015 retiring a version in effect,
-  TR016 no live rate at publish, TR017 CLOSED billing account. The migration sets `lock_timeout = '5s'`.
+  TR016 no live rate at publish, TR017 CLOSED billing account, TR018 approver authored / edited, TR019 TRUNCATE.
+  The migration sets `lock_timeout = '5s'`.
+- **TRUNCATE (TR019):** refused for every role, the owner included (BL011 / FA003 pattern). Single test-only
+  exception, following the FG095 precedent: the admin-set DATABASE setting `telvyn.e2e_instance` (read from
+  `pg_db_role_setting`, never from the session; only approved disposable E2E instances carry it) AND the
+  transaction-local opt-in `SET LOCAL telvyn.tariff_e2e_cleanup = 'on'`. Runtime identities have no TRUNCATE
+  privilege at all. No trigger is ever disabled.
 - **Privileges:** tables owned by `telvyn_migrator`; no grant to anyone (`telvyn_app`, `telvyn_authn`,
   `telvyn_finance` revoked; excluded from the grant scripts' generic loop). Only `id`, `status`, `createdAt`,
   `updatedAt` have column defaults.
 - **Drift / privilege:** `TARIFF_FOUNDATION_DRIFT_OK` pins owner-only ACLs, **no rows**, no value-implying
-  default, the guards, CHECKs and partial unique indexes, and "no tariff permission / operation";
-  `PRIV_CHECK_TARIFF_FOUNDATION_OK` proves 42501 for every runtime read / write. The tariff management and
+  default, the guards, CHECKs and partial unique indexes, and "no tariff permission / operation", and
+  the TRUNCATE guard (session marker never read); `PRIV_CHECK_TARIFF_FOUNDATION_OK` proves 42501 for every
+  runtime read / write / TRUNCATE. The tariff management and
   estimate slices (RESERVATION-RENEWAL-DESIGN §12 slices 4+) must update these pins.
 - **Tests:** `apps/api/test/tariff-foundation.e2e.test.ts`. Lifecycle tests roll back every write; five
-  two-connection race tests commit, and their rows are removed by a TRUNCATE of the five tables that runs only
-  after proving every row was created by the run's users, so the tables are empty afterwards.
-- **Rollback:** previous release + a forward migration that drops the five tables, the five guard functions and
+  two-connection race tests and the REPEATABLE READ matrix commit fixtures, and their rows are removed by a
+  TRUNCATE of the five tables (through the TR019 E2E path) that runs only after proving every row was created
+  by the run's users, so the tables are empty afterwards.
+- **Rollback:** previous release + a forward migration that drops the five tables, the six guard functions and
   the four enums (`TariffLifecycleStatus`, `TariffStatus`, `TariffDirection`, `RatingTimeBasis`) after proving
   they hold no rows, and removes the two check blocks in the same release.

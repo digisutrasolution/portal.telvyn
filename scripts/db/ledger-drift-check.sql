@@ -2642,15 +2642,19 @@ BEGIN
   -- Guards: INVOKER trigger functions, pinned search_path, no PUBLIC EXECUTE, enabled on
   -- their table for INSERT, UPDATE and DELETE, and still carrying their rules.
   FOR r IN SELECT * FROM (VALUES
-      ('rating_policy_guard',     'RatingPolicy',     ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008', 'TR013',
+      ('rating_policy_guard',     'RatingPolicy',     ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008', 'TR013', 'TR018',
                                                             '"lastEditorUserId" <> NEW."authorUserId"']),
-      ('tariff_guard',            'Tariff',           ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008', 'TR012']),
-      ('tariff_version_guard',    'TariffVersion',    ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR005', 'TR006', 'TR008', 'TR011',
-                                                            'TR013', 'TR015', 'TR016', 'FOR SHARE', 'clock_timestamp()']),
-      ('tariff_rate_guard',       'TariffRate',       ARRAY['TR001', 'TR002', 'TR003', 'TR007', 'TR008', 'FOR NO KEY UPDATE',
-                                                            'SET "lastEditorUserId" = NEW."editorUserId"']),
+      ('tariff_guard',            'Tariff',           ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR008', 'TR010', 'TR012',
+                                                            'repeatable read']),
+      ('tariff_version_guard',    'TariffVersion',    ARRAY['TR001', 'TR002', 'TR003', 'TR004', 'TR005', 'TR006', 'TR008', 'TR010',
+                                                            'TR011', 'TR013', 'TR015', 'TR016', 'TR018', 'repeatable read',
+                                                            'FOR SHARE', 'clock_timestamp()',
+                                                            'r."deletedByUserId" = NEW."approverUserId"']),
+      ('tariff_rate_guard',       'TariffRate',       ARRAY['TR001', 'TR002', 'TR003', 'TR007', 'TR008', 'TR010', 'repeatable read',
+                                                            'FOR NO KEY UPDATE', 'NEW."editorUserId" <> OLD."editorUserId"',
+                                                            'v_actor := NEW."deletedByUserId"', 'SET "lastEditorUserId" = v_actor']),
       ('tariff_assignment_guard', 'TariffAssignment', ARRAY['TR001', 'TR002', 'TR003', 'TR008', 'TR009', 'TR010', 'TR011',
-                                                            'TR014', 'TR017', 'FOR SHARE', 'clock_timestamp()',
+                                                            'TR014', 'TR017', 'FOR SHARE', 'clock_timestamp()', 'cannot be extended',
                                                             'pg_advisory_xact_lock', 'repeatable read', '&&'])) AS t(fn, tbl, needles) LOOP
     SELECT p.prosrc INTO v_txt FROM pg_proc p
      WHERE p.oid = to_regprocedure(format('billing.%I()', r.fn)) AND NOT p.prosecdef
@@ -2672,6 +2676,28 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- TRUNCATE guard (AGENT-12 N3): refused unless the admin-set DATABASE E2E marker (never the
+  -- session value) AND a transaction-local opt-in are both present; on every tariff table.
+  SELECT p.prosrc INTO v_txt FROM pg_proc p
+   WHERE p.oid = to_regprocedure('billing.tariff_truncate_guard()') AND NOT p.prosecdef
+     AND p.prorettype = 'trigger'::regtype AND p.proacl IS NOT NULL
+     AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig);
+  IF v_txt IS NULL OR has_function_privilege('public', 'billing.tariff_truncate_guard()', 'EXECUTE')
+     OR position('TR019' IN v_txt) = 0 OR position('pg_db_role_setting' IN v_txt) = 0
+     OR position('''telvyn.e2e_instance=_%''' IN v_txt) = 0 OR position('s.setrole = 0' IN v_txt) = 0
+     OR position('telvyn.tariff_e2e_cleanup' IN v_txt) = 0
+     OR position('current_setting(''telvyn.e2e_instance''' IN v_txt) > 0 THEN
+    RAISE EXCEPTION 'DRIFT: billing.tariff_truncate_guard is missing, changed or reads the E2E marker from the session';
+  END IF;
+  FOREACH v_t IN ARRAY ARRAY['RatingPolicy', 'Tariff', 'TariffVersion', 'TariffRate', 'TariffAssignment'] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger g
+                    WHERE g.tgname = 'tariff_truncate_guard' AND g.tgrelid = to_regclass(format('public.%I', v_t))
+                      AND g.tgfoid = to_regprocedure('billing.tariff_truncate_guard()') AND g.tgenabled = 'O'
+                      AND NOT g.tgisinternal AND g.tgtype = 34) THEN  -- STATEMENT | BEFORE | TRUNCATE
+      RAISE EXCEPTION 'DRIFT: TRUNCATE guard on % is missing, disabled or not BEFORE TRUNCATE FOR EACH STATEMENT', v_t;
+    END IF;
+  END LOOP;
+
   -- Shape / publish / maker-checker constraints.
   FOR r IN SELECT * FROM (VALUES
       ('RatingPolicy', 'RatingPolicy_publish_complete_check'), ('RatingPolicy', 'RatingPolicy_approver_check'),
@@ -2683,6 +2709,7 @@ BEGIN
       ('TariffVersion', 'TariffVersion_soft_delete_check'), ('TariffVersion', 'TariffVersion_versionNo_check'),
       ('TariffRate', 'TariffRate_matchPrefix_check'), ('TariffRate', 'TariffRate_ratePerMinuteMicros_check'),
       ('TariffRate', 'TariffRate_connectFeeMicros_check'), ('TariffRate', 'TariffRate_destinationGroup_check'),
+      ('TariffRate', 'TariffRate_deletedBy_check'), ('TariffRate', 'TariffRate_deletedByUserId_fkey'),
       ('TariffAssignment', 'TariffAssignment_effective_range_check'),
       ('TariffVersion', 'TariffVersion_tariffId_currency_fkey'), ('TariffRate', 'TariffRate_versionId_currency_fkey'),
       ('TariffAssignment', 'TariffAssignment_billingAccountId_tenantId_fkey'),
@@ -2716,4 +2743,4 @@ BEGIN
   END IF;
 END
 $$;
-\echo 'TARIFF_FOUNDATION_DRIFT_OK: five inert, value-free tariff tables (owner-only, no rows, no value defaults); guard triggers, publish / maker-checker CHECKs and partial unique indexes intact; no tariff permission or operation.'
+\echo 'TARIFF_FOUNDATION_DRIFT_OK: five inert, value-free tariff tables (owner-only, no rows, no value defaults); guard and TRUNCATE-guard triggers, publish / maker-checker CHECKs and partial unique indexes intact; no tariff permission or operation.'

@@ -888,7 +888,8 @@ DECLARE
     'SELECT count(*) FROM "TariffAssignment"',
     'INSERT INTO "TariffAssignment"("tenantId","billingAccountId","tariffId","effectiveFrom","createdByUserId") VALUES (uuidv7(), uuidv7(), uuidv7(), now(), uuidv7())',
     'UPDATE "TariffAssignment" SET "effectiveTo" = now() WHERE false',
-    'DELETE FROM "TariffAssignment" WHERE false'
+    'DELETE FROM "TariffAssignment" WHERE false',
+    'TRUNCATE "RatingPolicy", "Tariff", "TariffVersion", "TariffRate", "TariffAssignment"'
   ];
 BEGIN
   IF to_regclass('public."Tariff"') IS NULL OR to_regclass('public."TariffAssignment"') IS NULL
@@ -911,6 +912,6 @@ BEGIN
 END
 $$;
 
-\echo 'PRIV_CHECK_TARIFF_FOUNDATION_OK: runtime role denied every read and write on the five tariff tables; no tariff permission exists.'
+\echo 'PRIV_CHECK_TARIFF_FOUNDATION_OK: runtime role denied every read, write and TRUNCATE on the five tariff tables; no tariff permission exists.'
 
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

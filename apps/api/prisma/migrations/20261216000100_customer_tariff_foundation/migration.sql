@@ -16,11 +16,13 @@
 --                     version has no live rate; only a version that has not yet taken effect
 --                     can be RETIRED (a version in effect is superseded, never withdrawn)
 --   TariffRate        rows of a version: direction, E.164 digit prefix, integer micros rate and
---                     optional connect fee, currency-tagged through a composite FK; frozen
---                     with their version
+--                     optional connect fee, currency-tagged through a composite FK; replaced
+--                     (soft delete + insert, both stamped by user), never edited; frozen with
+--                     their version
 --   TariffAssignment  tenant-owned, effective-dated BillingAccount -> Tariff link;
 --                     non-overlapping per billing account (guarded insert, see section C);
---                     never starts, ends or disappears in the past; never on a CLOSED account
+--                     never starts, ends or disappears in the past; never created on, or
+--                     extended for, a CLOSED account
 --
 -- VALUE-FREE: no row is inserted (no seed, no default tariff - Q14), no price, currency,
 -- increment, minimum, rounding mode or time basis is chosen, and no column default implies
@@ -34,14 +36,17 @@
 -- access with their own authorization.
 --
 -- Guards: five SECURITY INVOKER trigger functions in schema billing (owner: the migration
--- role, which owns the schema), pinned search_path, no PUBLIC EXECUTE. SQLSTATEs TR001-TR017.
+-- role, which owns the schema) plus a TRUNCATE guard, pinned search_path, no PUBLIC EXECUTE.
+-- SQLSTATEs TR001-TR019.
 -- Every guard that depends on a parent row's state reads that row FOR SHARE (or FOR NO KEY
 -- UPDATE), so a concurrent parent change (retire, soft delete, publish, account close) and the
 -- dependent write serialize instead of both committing (write skew; AGENT-12 review M1).
--- Maker-checker: the approver is neither the author nor the last editor (rates record their
--- editor on the version), and the publishing UPDATE may change nothing but status and approver.
+-- Writes whose guard checks a parent or child row are refused under REPEATABLE READ (TR010).
+-- Maker-checker: the approver is neither the author, nor the last editor, nor the creator or
+-- soft-deleter of any rate of the version (rates are replaced, never edited) (TR018), and the
+-- publishing UPDATE may change nothing but status and approver. TRUNCATE is refused (TR019).
 -- Runs as telvyn_migrator; needs no role from the migration window.
--- Rollback: previous release + a forward migration dropping the five tables, their guard
+-- Rollback: previous release + a forward migration dropping the five tables, their six guard
 -- functions and the four enum types (they hold no rows and nothing references them).
 -- =============================================================================
 
@@ -156,6 +161,7 @@ CREATE TABLE "TariffRate" (
     "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "deletedAt" TIMESTAMPTZ(6),
+    "deletedByUserId" UUID,
 
     CONSTRAINT "TariffRate_pkey" PRIMARY KEY ("id")
 );
@@ -231,6 +237,9 @@ CREATE INDEX "TariffRate_versionId_currency_idx" ON "TariffRate"("versionId", "c
 CREATE INDEX "TariffRate_editorUserId_idx" ON "TariffRate"("editorUserId");
 
 -- CreateIndex
+CREATE INDEX "TariffRate_deletedByUserId_idx" ON "TariffRate"("deletedByUserId");
+
+-- CreateIndex
 CREATE INDEX "TariffAssignment_billingAccountId_effectiveFrom_idx" ON "TariffAssignment"("billingAccountId", "effectiveFrom");
 
 -- CreateIndex
@@ -277,6 +286,9 @@ ALTER TABLE "TariffRate" ADD CONSTRAINT "TariffRate_versionId_currency_fkey" FOR
 
 -- AddForeignKey
 ALTER TABLE "TariffRate" ADD CONSTRAINT "TariffRate_editorUserId_fkey" FOREIGN KEY ("editorUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+
+-- AddForeignKey
+ALTER TABLE "TariffRate" ADD CONSTRAINT "TariffRate_deletedByUserId_fkey" FOREIGN KEY ("deletedByUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
 ALTER TABLE "TariffAssignment" ADD CONSTRAINT "TariffAssignment_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
@@ -345,7 +357,9 @@ ALTER TABLE "TariffRate"
   -- "unsupported" is OWNER-UNDECIDED (OD-C17 C17-b); the estimate slice decides, not this schema.
   ADD CONSTRAINT "TariffRate_ratePerMinuteMicros_check" CHECK ("ratePerMinuteMicros" >= 0),
   -- NULL connectFeeMicros means "not set", never 0: the rater must refuse it, not default it.
-  ADD CONSTRAINT "TariffRate_connectFeeMicros_check" CHECK ("connectFeeMicros" IS NULL OR "connectFeeMicros" >= 0);
+  ADD CONSTRAINT "TariffRate_connectFeeMicros_check" CHECK ("connectFeeMicros" IS NULL OR "connectFeeMicros" >= 0),
+  -- Every rate change is recorded by user: the creator (editorUserId) and the soft-deleter.
+  ADD CONSTRAINT "TariffRate_deletedBy_check" CHECK (("deletedAt" IS NULL) = ("deletedByUserId" IS NULL));
 -- One live rate per (version, direction, prefix): longest-prefix match stays deterministic.
 CREATE UNIQUE INDEX "TariffRate_versionId_direction_matchPrefix_live_key"
   ON "TariffRate" ("versionId", "direction", "matchPrefix") WHERE "deletedAt" IS NULL;
@@ -357,12 +371,18 @@ ALTER TABLE "TariffAssignment"
 -- TR001 initial state   TR002 identity immutable   TR003 frozen row      TR004 transition
 -- TR005 policy not published at publish             TR006 publish in the past
 -- TR007 rate write outside a live DRAFT version     TR008 hard delete
--- TR009 overlapping assignment                      TR010 REPEATABLE READ assignment write
+-- TR009 overlapping assignment                      TR010 REPEATABLE READ write
 -- TR011 tariff not usable (retired / deleted)       TR012 tariff soft delete refused
 -- TR013 publishing UPDATE changed content           TR014 assignment history rewrite
 -- TR015 retiring a version that has taken effect    TR016 publish without a live rate
--- TR017 assignment to a CLOSED billing account
+-- TR017 assignment to / extension on a CLOSED billing account
+-- TR018 approver is an author / editor of what is published (maker-checker)
+-- TR019 TRUNCATE of a tariff table
 -- Decision times use clock_timestamp() (the instant of the statement, not of the transaction).
+-- Every write whose guard checks a parent or child row under a row lock is refused under
+-- REPEATABLE READ (TR010): a REPEATABLE READ snapshot cannot see the row a concurrent writer
+-- committed after it was taken, so the check could pass on stale data (write skew; AGENT-12 N1).
+-- READ COMMITTED re-reads after each lock wait; SERIALIZABLE is protected by SSI.
 
 CREATE FUNCTION "billing"."rating_policy_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
@@ -398,7 +418,12 @@ BEGIN
           OLD."ratingTimeBasis", OLD."lastEditorUserId", OLD."deletedAt", OLD."retiredAt") THEN
         RAISE EXCEPTION 'the publishing update may change only status and approver' USING ERRCODE = 'TR013';
       END IF;
-      NEW."publishedAt" := clock_timestamp();  -- completeness and maker-checker are CHECK constraints
+      -- Maker-checker (the CHECK constraint stays as a backstop). A policy is one row: its
+      -- editor stamps are the author and the last editor.
+      IF NEW."approverUserId" = NEW."authorUserId" OR NEW."approverUserId" = NEW."lastEditorUserId" THEN
+        RAISE EXCEPTION 'the approver authored or last edited this rating policy' USING ERRCODE = 'TR018';
+      END IF;
+      NEW."publishedAt" := clock_timestamp();  -- completeness is a CHECK constraint
     END IF;
   ELSIF OLD."status" = 'PUBLISHED' AND NEW."status" = 'RETIRED' THEN
     IF (NEW."minimumBilledSeconds", NEW."initialIncrementSeconds", NEW."subsequentIncrementSeconds",
@@ -435,6 +460,9 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
+  IF current_setting('transaction_isolation') = 'repeatable read' THEN
+    RAISE EXCEPTION 'tariff changes cannot run under REPEATABLE READ' USING ERRCODE = 'TR010';
+  END IF;
   IF NEW."id" <> OLD."id" OR NEW."currency" <> OLD."currency" OR NEW."authorUserId" <> OLD."authorUserId"
      OR NEW."createdAt" <> OLD."createdAt" THEN
     RAISE EXCEPTION 'tariff identity and currency are immutable' USING ERRCODE = 'TR002';
@@ -469,6 +497,9 @@ DECLARE
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'tariff versions are never hard-deleted' USING ERRCODE = 'TR008';
+  END IF;
+  IF current_setting('transaction_isolation') = 'repeatable read' THEN
+    RAISE EXCEPTION 'tariff version writes cannot run under REPEATABLE READ' USING ERRCODE = 'TR010';
   END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW."status" <> 'DRAFT' OR NEW."deletedAt" IS NOT NULL OR NEW."lastEditorUserId" <> NEW."authorUserId" THEN
@@ -512,11 +543,20 @@ BEGIN
         RAISE EXCEPTION 'a version cannot be published with an effectiveFrom in the past' USING ERRCODE = 'TR006';
       END IF;
       -- Rate writers hold this row FOR NO KEY UPDATE until they commit, and this UPDATE holds it
-      -- against them afterwards, so the check below sees every committed rate and no later one.
+      -- against them afterwards, so the checks below see every committed rate and no later one.
       IF NOT EXISTS (SELECT 1 FROM public."TariffRate" r WHERE r."versionId" = NEW."id" AND r."deletedAt" IS NULL) THEN
         RAISE EXCEPTION 'a version without a live rate cannot be published' USING ERRCODE = 'TR016';
       END IF;
-      NEW."publishedAt" := clock_timestamp();  -- policy presence and maker-checker are CHECK constraints
+      -- Maker-checker over every recorded edit (AGENT-12 N2): the approver is not the author, not
+      -- the last editor, and neither created nor soft-deleted ANY rate of this version (live or
+      -- deleted). Rates are replaced, never edited, so these stamps are the complete rate history.
+      IF NEW."approverUserId" = NEW."authorUserId" OR NEW."approverUserId" = NEW."lastEditorUserId"
+         OR EXISTS (SELECT 1 FROM public."TariffRate" r
+                     WHERE r."versionId" = NEW."id"
+                       AND (r."editorUserId" = NEW."approverUserId" OR r."deletedByUserId" = NEW."approverUserId")) THEN
+        RAISE EXCEPTION 'the approver authored or edited this tariff version' USING ERRCODE = 'TR018';
+      END IF;
+      NEW."publishedAt" := clock_timestamp();  -- policy presence is a CHECK constraint
     END IF;
   ELSIF OLD."status" = 'PUBLISHED' AND NEW."status" = 'RETIRED' THEN
     IF (NEW."effectiveFrom", NEW."ratingPolicyId", NEW."lastEditorUserId", NEW."approverUserId", NEW."publishedAt", NEW."deletedAt")
@@ -540,31 +580,38 @@ BEGIN
 END
 $fn$;
 
--- Rates are written only into a live DRAFT version. The parent row is locked FOR NO KEY UPDATE
--- (conflicting with the publish UPDATE and serializing rate writers of one version), and the
--- rate's editor becomes the version's last editor, so the approver can never be a rate editor
--- who edited last.
+-- Rates are written only into a live DRAFT version, and are REPLACED, never edited: the only
+-- UPDATE is the soft delete, which records its user (deletedByUserId). Every rate change is thus
+-- stamped by user (creator or deleter) for the publish maker-checker check (TR018). The parent
+-- row is locked FOR NO KEY UPDATE (conflicting with the publish UPDATE and serializing rate
+-- writers of one version), and the acting user becomes the version's last editor.
 CREATE FUNCTION "billing"."tariff_rate_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE
   v_status  text;
   v_deleted timestamptz;
+  v_actor   uuid;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'tariff rates are never hard-deleted' USING ERRCODE = 'TR008';
   END IF;
-  IF TG_OP = 'INSERT' AND NEW."deletedAt" IS NOT NULL THEN
-    RAISE EXCEPTION 'a tariff rate must be created live' USING ERRCODE = 'TR001';
+  IF current_setting('transaction_isolation') = 'repeatable read' THEN
+    RAISE EXCEPTION 'tariff rate writes cannot run under REPEATABLE READ' USING ERRCODE = 'TR010';
   END IF;
-  IF TG_OP = 'UPDATE' THEN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW."deletedAt" IS NOT NULL OR NEW."deletedByUserId" IS NOT NULL THEN
+      RAISE EXCEPTION 'a tariff rate must be created live' USING ERRCODE = 'TR001';
+    END IF;
+    v_actor := NEW."editorUserId";
+  ELSE
     IF NEW."id" <> OLD."id" OR NEW."versionId" <> OLD."versionId" OR NEW."currency" <> OLD."currency"
-       OR NEW."createdAt" <> OLD."createdAt" THEN
-      RAISE EXCEPTION 'tariff rate identity is immutable' USING ERRCODE = 'TR002';
+       OR NEW."editorUserId" <> OLD."editorUserId" OR NEW."createdAt" <> OLD."createdAt" THEN
+      RAISE EXCEPTION 'tariff rate identity and editor are immutable' USING ERRCODE = 'TR002';
     END IF;
     IF OLD."deletedAt" IS NOT NULL THEN
       RAISE EXCEPTION 'a deleted tariff rate cannot change' USING ERRCODE = 'TR003';
     END IF;
-    NEW."updatedAt" := clock_timestamp();
+    v_actor := NEW."deletedByUserId";
   END IF;
   SELECT x."status"::text, x."deletedAt" INTO v_status, v_deleted
     FROM public."TariffVersion" x WHERE x."id" = NEW."versionId" FOR NO KEY UPDATE;
@@ -574,8 +621,17 @@ BEGIN
   IF v_status <> 'DRAFT' OR v_deleted IS NOT NULL THEN
     RAISE EXCEPTION 'rates can only change in a live DRAFT version' USING ERRCODE = 'TR007';
   END IF;
-  UPDATE public."TariffVersion" SET "lastEditorUserId" = NEW."editorUserId"
-   WHERE "id" = NEW."versionId" AND "lastEditorUserId" IS DISTINCT FROM NEW."editorUserId";
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW."deletedAt" IS NULL OR NEW."deletedByUserId" IS NULL
+       OR (NEW."direction", NEW."matchPrefix", NEW."destinationGroup", NEW."ratePerMinuteMicros", NEW."connectFeeMicros")
+          IS DISTINCT FROM (OLD."direction", OLD."matchPrefix", OLD."destinationGroup", OLD."ratePerMinuteMicros", OLD."connectFeeMicros") THEN
+      RAISE EXCEPTION 'a tariff rate is replaced, never edited: soft-delete it (with deletedByUserId) and insert a new one' USING ERRCODE = 'TR003';
+    END IF;
+    NEW."deletedAt" := clock_timestamp();
+    NEW."updatedAt" := NEW."deletedAt";
+  END IF;
+  UPDATE public."TariffVersion" SET "lastEditorUserId" = v_actor
+   WHERE "id" = NEW."versionId" AND "lastEditorUserId" IS DISTINCT FROM v_actor;
   RETURN NEW;
 END
 $fn$;
@@ -589,7 +645,8 @@ $fn$;
 -- History is never rewritten (TR014): an assignment starts at or after the decision time, its
 -- end is never set or moved into the past, and one that has taken effect is ended, not deleted.
 -- The tariff and the billing account are read FOR SHARE (conflicting with retire / soft delete /
--- account close). CLOSING accounts stay assignable (owner question).
+-- account close): a CLOSED account gets no new assignment and no extension (TR017); ending or
+-- shortening one stays possible. CLOSING accounts stay assignable (owner question).
 CREATE FUNCTION "billing"."tariff_assignment_guard"() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE
@@ -637,6 +694,16 @@ BEGIN
     IF NEW."deletedAt" IS NOT NULL AND OLD."effectiveFrom" <= v_now THEN
       RAISE EXCEPTION 'an assignment that has taken effect is ended (effectiveTo), never deleted' USING ERRCODE = 'TR014';
     END IF;
+    -- Extending (a later end, or removing the end) on a CLOSED account is a new commitment: refused.
+    IF NEW."deletedAt" IS NULL AND OLD."effectiveTo" IS NOT NULL
+       AND (NEW."effectiveTo" IS NULL OR NEW."effectiveTo" > OLD."effectiveTo") THEN
+      v_status := NULL;
+      SELECT b."status"::text INTO v_status FROM public."BillingAccount" b
+       WHERE b."id" = NEW."billingAccountId" AND b."tenantId" = NEW."tenantId" FOR SHARE;
+      IF v_status = 'CLOSED' THEN
+        RAISE EXCEPTION 'an assignment of a CLOSED billing account cannot be extended' USING ERRCODE = 'TR017';
+      END IF;
+    END IF;
     NEW."updatedAt" := v_now;
   END IF;
   IF NEW."deletedAt" IS NULL THEN
@@ -651,6 +718,27 @@ BEGIN
 END
 $fn$;
 
+-- TRUNCATE bypasses the row guards (no TR008, no history rules), so it is refused for every
+-- role, the owner included (AGENT-12 N3; the BL011 / FA003 / FG091 pattern). The single,
+-- test-only exception follows the FG095 precedent: it needs BOTH the admin-set DATABASE marker
+-- telvyn.e2e_instance (ALTER DATABASE, read from pg_db_role_setting - never from the session;
+-- only the approved disposable E2E instances carry it, production never does) AND a
+-- transaction-local opt-in (SET LOCAL telvyn.tariff_e2e_cleanup = 'on'). Only the table owner
+-- holds TRUNCATE at all; runtime identities have no privilege on these tables.
+CREATE FUNCTION "billing"."tariff_truncate_guard"() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF coalesce(current_setting('telvyn.tariff_e2e_cleanup', true), '') = 'on'
+     AND EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s
+                   JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
+                  CROSS JOIN LATERAL unnest(s.setconfig) c
+                  WHERE d.datname = current_database() AND s.setrole = 0 AND c LIKE 'telvyn.e2e_instance=_%') THEN
+    RETURN NULL;
+  END IF;
+  RAISE EXCEPTION 'tariff tables are never truncated (%)', TG_TABLE_NAME USING ERRCODE = 'TR019';
+END
+$fn$;
+
 CREATE TRIGGER "rating_policy_guard" BEFORE INSERT OR UPDATE OR DELETE ON "RatingPolicy"
   FOR EACH ROW EXECUTE FUNCTION "billing"."rating_policy_guard"();
 CREATE TRIGGER "tariff_guard" BEFORE INSERT OR UPDATE OR DELETE ON "Tariff"
@@ -661,12 +749,23 @@ CREATE TRIGGER "tariff_rate_guard" BEFORE INSERT OR UPDATE OR DELETE ON "TariffR
   FOR EACH ROW EXECUTE FUNCTION "billing"."tariff_rate_guard"();
 CREATE TRIGGER "tariff_assignment_guard" BEFORE INSERT OR UPDATE OR DELETE ON "TariffAssignment"
   FOR EACH ROW EXECUTE FUNCTION "billing"."tariff_assignment_guard"();
+CREATE TRIGGER "tariff_truncate_guard" BEFORE TRUNCATE ON "RatingPolicy"
+  FOR EACH STATEMENT EXECUTE FUNCTION "billing"."tariff_truncate_guard"();
+CREATE TRIGGER "tariff_truncate_guard" BEFORE TRUNCATE ON "Tariff"
+  FOR EACH STATEMENT EXECUTE FUNCTION "billing"."tariff_truncate_guard"();
+CREATE TRIGGER "tariff_truncate_guard" BEFORE TRUNCATE ON "TariffVersion"
+  FOR EACH STATEMENT EXECUTE FUNCTION "billing"."tariff_truncate_guard"();
+CREATE TRIGGER "tariff_truncate_guard" BEFORE TRUNCATE ON "TariffRate"
+  FOR EACH STATEMENT EXECUTE FUNCTION "billing"."tariff_truncate_guard"();
+CREATE TRIGGER "tariff_truncate_guard" BEFORE TRUNCATE ON "TariffAssignment"
+  FOR EACH STATEMENT EXECUTE FUNCTION "billing"."tariff_truncate_guard"();
 
 REVOKE ALL ON FUNCTION "billing"."rating_policy_guard"() FROM PUBLIC;
 REVOKE ALL ON FUNCTION "billing"."tariff_guard"() FROM PUBLIC;
 REVOKE ALL ON FUNCTION "billing"."tariff_version_guard"() FROM PUBLIC;
 REVOKE ALL ON FUNCTION "billing"."tariff_rate_guard"() FROM PUBLIC;
 REVOKE ALL ON FUNCTION "billing"."tariff_assignment_guard"() FROM PUBLIC;
+REVOKE ALL ON FUNCTION "billing"."tariff_truncate_guard"() FROM PUBLIC;
 
 -- ============================ D. least privilege ==============================
 -- No runtime identity holds anything on the tariff tables in this slice (the grant scripts
@@ -719,7 +818,7 @@ BEGIN
   END LOOP;
 
   FOREACH v_t IN ARRAY ARRAY['rating_policy_guard', 'tariff_guard', 'tariff_version_guard', 'tariff_rate_guard',
-                             'tariff_assignment_guard'] LOOP
+                             'tariff_assignment_guard', 'tariff_truncate_guard'] LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(format('billing.%I()', v_t))
                      AND NOT p.prosecdef AND p.prorettype = 'trigger'::regtype AND p.proacl IS NOT NULL
                      AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)) THEN
@@ -736,6 +835,15 @@ BEGIN
                        'public."TariffRate"'::regclass, 'public."TariffAssignment"'::regclass);
   IF v <> 5 THEN
     RAISE EXCEPTION 'ASSERT: expected 5 enabled tariff guard triggers, found %', v;
+  END IF;
+  -- BEFORE TRUNCATE FOR EACH STATEMENT (tgtype 34) on every tariff table.
+  SELECT count(*) INTO v FROM pg_trigger g
+   WHERE g.tgname = 'tariff_truncate_guard' AND g.tgenabled = 'O' AND NOT g.tgisinternal AND g.tgtype = 34
+     AND g.tgfoid = 'billing.tariff_truncate_guard()'::regprocedure
+     AND g.tgrelid IN ('public."RatingPolicy"'::regclass, 'public."Tariff"'::regclass, 'public."TariffVersion"'::regclass,
+                       'public."TariffRate"'::regclass, 'public."TariffAssignment"'::regclass);
+  IF v <> 5 THEN
+    RAISE EXCEPTION 'ASSERT: expected 5 enabled tariff TRUNCATE guard triggers, found %', v;
   END IF;
 
   -- Inert: no permission or catalogue operation for tariffs exists.

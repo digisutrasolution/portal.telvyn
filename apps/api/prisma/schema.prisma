@@ -90,6 +90,7 @@ model User {
   ratingPoliciesLastEdited  RatingPolicy[]            @relation("RatingPolicyLastEditor")
   tariffVersionsLastEdited  TariffVersion[]           @relation("TariffVersionLastEditor")
   tariffRatesEdited         TariffRate[]              @relation("TariffRateEditor")
+  tariffRatesDeleted        TariffRate[]              @relation("TariffRateDeleter")
 
   @@index([tenantId])
 }
@@ -2378,14 +2379,17 @@ model TariffRate {
   destinationGroup    String? // CHECK identifier shape
   ratePerMinuteMicros BigInt // CHECK >= 0; zero-price meaning OWNER-UNDECIDED (C17-b)
   connectFeeMicros    BigInt? // CHECK >= 0 (OD-C04); NULL = not set, never read as 0 (the rater refuses it)
-  editorUserId        String          @db.Uuid // becomes the version's lastEditorUserId
+  editorUserId        String          @db.Uuid // immutable; becomes the version's lastEditorUserId (rates are replaced, never edited)
   editor              User            @relation("TariffRateEditor", fields: [editorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   createdAt           DateTime        @default(now()) @db.Timestamptz(6)
   updatedAt           DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
   deletedAt           DateTime?       @db.Timestamptz(6)
+  deletedByUserId     String?         @db.Uuid // set with deletedAt (CHECK); becomes the version's lastEditorUserId
+  deletedBy           User?           @relation("TariffRateDeleter", fields: [deletedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([versionId, currency])
   @@index([editorUserId])
+  @@index([deletedByUserId])
 }
 
 /// Tenant-owned, effective-dated BillingAccount -> Tariff link [effectiveFrom,
