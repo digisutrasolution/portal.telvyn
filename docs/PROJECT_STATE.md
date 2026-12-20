@@ -68,6 +68,10 @@
 >   spend gauge key carried no date, so a hold released after a day or month rollover under-counted the
 >   new period — **fixed by PR #75 (`1f421b8`)**; FRAUD-GAUGE-RECONCILE-001 and R6 sweeper liveness remain
 >   open. **F-S13-RR-02 (Low)** — a stale kill-switch comment — open.
+> - **Step 14 slice 1 (2026-12-20, owner-authorized value-free slice; draft PR, not merged, not
+>   deployed):** fraud `SpendReservation` sweeper expiry re-checks `expiresAt <= now` atomically in the
+>   guarded UPDATE (RESERVATION-RENEWAL-DESIGN §5.4 / §12 row 1). No migration, no fraud-policy value
+>   changed, mixed-version safe.
 > - **Scratch databases dropped 2026-12-15 (owner-authorized):** `telvyn_ws_e_reval54` (ws-e, 5438) and
 >   `telvyn_reconlock_eval` (ws-a, 5437), each after a sha256-recorded dump. Evidence:
 >   `portal.telvyn-launch\evidence\s13-scratch-cleanup\`. The ws-a cluster again holds only `telvyn_ws_a`
