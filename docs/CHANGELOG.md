@@ -6,6 +6,26 @@ Format: Keep a Changelog; SemVer once releases begin.
 ## [Unreleased]
 
 ### Added
+- 2026-12-22 — **feat(rating): server-computed admission estimate + no-tariff DENY behind a default-OFF
+  switch (Step 14 slice 4; migration 57 `20261216000200_rating_admission_estimate_reader`; draft PR; not
+  deployed).** Owner basis ADR-0033 Q2 / Q14 (2026-12-19); owner authorization 2026-12-22 "Authorize,
+  default-off". New validated setting `RATING_ADMISSION_MODE = off | shadow | enforce` (default **off**;
+  an unknown value fails the boot) and `RATING_ADMISSION_ESTIMATE_WINDOW_SECONDS` (**no default**; the
+  window is owner-undecided, Q3 / Q10). `off` = today's behaviour byte-for-byte (unit + E2E). `shadow`
+  records the would-be outcome (log line + bounded per-tenant Redis counter `fraud:rating:{tenant}:{yyyymmdd}`)
+  and changes nothing. `enforce` holds the server estimate in the tariff currency, DENIES with a lowercase
+  `rating` reason (`no_tariff_assigned`, `no_rate_for_destination`, `policy_not_published`,
+  `currency_mismatch`, `overflow`, `estimate_unavailable`) after the fraud controls, never holds zero, and
+  fingerprints replays without the caller's estimate (v2, R4); `estimatedCostMicros` stays accepted on the
+  wire (no API change) but is ignored and a divergence is recorded. Pure estimator
+  `apps/api/src/rating/admission-estimate.ts` (integer BigInt, rounds up, overflow-checked, every
+  owner-undecided parameter fails closed). Read path: one read-only STABLE SECURITY DEFINER
+  `billing.rating_admission_resolve` owned by `telvyn_ledger_fn`, EXECUTE `telvyn_app` only; the owner gets
+  column-level SELECT on exactly the columns it reads; no runtime identity gains a tariff-table privilege.
+  New markers `RATING_ADMISSION_DRIFT_OK`, `PRIV_CHECK_RATING_ADMISSION_OK`; the `TARIFF_FOUNDATION_DRIFT_OK`
+  "no grantee" pin now admits only that definer owner's column reads. New guarded E2E
+  `rating-admission-estimate.e2e.test.ts` (SYNTHETIC prices only). Enforce is not enabled anywhere; turning
+  `shadow` / `enforce` on is a call-admission change that needs the §5A drain (owner-only for enforce).
 - 2026-12-20 — **feat(billing): customer tariff foundation schema, value-free (Step 14 slice 3; migration 56
   `20261216000100_customer_tariff_foundation`; inert; not deployed).** Owner basis ADR-0033 Q13 / Q14
   (2026-12-19). Five platform tables `RatingPolicy`, `Tariff`, `TariffVersion`, `TariffRate`,
@@ -123,6 +143,9 @@ Format: Keep a Changelog; SemVer once releases begin.
     owner decision) in `docs/telecom/slices/README.md` §5.
 
 ### Fixed
+- 2026-12-22 — docs(database): the tariff TRUNCATE opt-in (TR019) was described as "transaction-local"; a
+  session-level `SET` also satisfies the guard — the admin-set database marker is the real gate (Low,
+  carried from #83 review). `DATABASE.md` and `CUSTOMER-SELL-TARIFF-FOUNDATION.md` corrected.
 - 2026-12-20 — **fix(fraud): atomic expiry re-check for spend reservations (Step 14 slice 1;
   RESERVATION-RENEWAL-DESIGN §5.4 / §12, ADR-0033 Q12; no migration; not deployed).** The sweeper's EXPIRED
   transition (`SpendReservationService.expireDue`) now guards `status = 'ACTIVE' AND expiresAt <= now` in the

@@ -102,6 +102,16 @@ Rules (proposed):
 
 ## 6. Server-computed estimate (OD-C17 direction)
 
+> **Status 2026-12-22 (Step 14 slice 4, draft PR, not deployed):** implemented behind
+> `RATING_ADMISSION_MODE` (default **off**) — pure estimator `apps/api/src/rating/admission-estimate.ts`, read
+> path `billing.rating_admission_resolve` (migration 57). Sizing rounds up unconditionally, so the estimate
+> does not consume `subSecondMode`, `residualMicrosMode` or `chargeUnanswered` (they stay for final rating,
+> TS-10). Every undecided input fails closed: no window configured → `estimate_unavailable`
+> (`window_undecided`); zero rate (C17-b) → `estimate_unavailable` (`zero_rate_undecided`); NULL connect fee →
+> `estimate_unavailable` (`connect_fee_unset`); tariff ≠ account currency (OD-C10) → `currency_mismatch`;
+> several default accounts → `estimate_unavailable` (`billing_account_ambiguous`). With no tariff rows (main
+> today) every call resolves to `no_tariff_assigned`.
+
 ```
 estimate(session, windowSeconds) ->
     Money | DENY{NO_TARIFF_ASSIGNED | NO_RATE_FOR_DESTINATION | POLICY_NOT_PUBLISHED |
@@ -182,7 +192,9 @@ Implemented value-free in migration 56; each is **Proposed** until the owner con
   of the version (TR018). A DRAFT version's or policy's own fields record only author and last editor; per-edit
   audit events in the management slice are to cover intermediate editors.
 - **Guarded writes are refused under REPEATABLE READ** (TR010, re-review N1), and **TRUNCATE is refused**
-  (TR019, N3) except the E2E cleanup path (admin-set database marker plus a transaction-local opt-in).
+  (TR019, N3) except the E2E cleanup path (admin-set database marker plus the `telvyn.tariff_e2e_cleanup`
+  opt-in; the tests set it transaction-locally, but a session `SET` also satisfies it — the database marker is
+  the real gate).
 - **A NULL connect fee is "not set", never 0**: the rater must refuse it (no zero-cost fallback, Q14).
 
 Left for the owner, documented only (not implemented):

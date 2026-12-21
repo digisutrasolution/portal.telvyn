@@ -615,3 +615,15 @@ Dockerfiles / production compose · deploy runbook (RUNBOOK.md) · staging/prod 
   `telvyn_app` pool; the search on the general API.
 - `ci-bootstrap-grants.sql` no longer grants `telvyn_app` UPDATE on `User.emailVerifiedAt`.
 - Rollback: forward migration only (ADR-0028 R16 for reconciliation).
+
+## Rating admission estimate rollout switch (Step 14 slice 4) — not deployed
+
+| Variable | Process | Values | Default | Notes |
+|---|---|---|---|---|
+| `RATING_ADMISSION_MODE` | `api` | `off` \| `shadow` \| `enforce` (exact, lowercase) | `off` | unknown value = boot failure. Set in no shipped config, compose file or template; **`enforce` is owner-only** |
+| `RATING_ADMISSION_ESTIMATE_WINDOW_SECONDS` | `api` | integer 1..21600 (≤ the 6 h fraud hold TTL) | **none** | the admission window is OWNER-UNDECIDED (ADR-0033 Q3 / Q10); unset = every estimate fails closed (`window_undecided`). Not set anywhere |
+
+Changing either value is a call-admission contract change → `docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md` §5A
+drain (all instances stopped and restarted with the same value) and §7A to roll back. Migration 57
+(`20261216000200_rating_admission_estimate_reader`) runs inside the migration window like every definer
+migration. Operator reads: `docs/RUNBOOK.md` "Rating admission estimate".

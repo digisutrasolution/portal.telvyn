@@ -1188,10 +1188,13 @@ FinancialOperation, runtime grant or code path reads or writes these tables.
 - **TRUNCATE (TR019):** refused for every role, the owner included (BL011 / FA003 pattern). Single test-only
   exception, following the FG095 precedent: the admin-set DATABASE setting `telvyn.e2e_instance` (read from
   `pg_db_role_setting`, never from the session; only approved disposable E2E instances carry it) AND the
-  transaction-local opt-in `SET LOCAL telvyn.tariff_e2e_cleanup = 'on'`. Runtime identities have no TRUNCATE
-  privilege at all. No trigger is ever disabled.
-- **Privileges:** tables owned by `telvyn_migrator`; no grant to anyone (`telvyn_app`, `telvyn_authn`,
-  `telvyn_finance` revoked; excluded from the grant scripts' generic loop). Only `id`, `status`, `createdAt`,
+  opt-in setting `telvyn.tariff_e2e_cleanup = 'on'`. The tests set it with `SET LOCAL` (transaction-local), but
+  a session-level `SET` satisfies the guard too: the opt-in is a guard against accidents, and the
+  admin-set database marker is the real gate (wording corrected 2026-12-22, Low carried from #83). Runtime
+  identities have no TRUNCATE privilege at all. No trigger is ever disabled.
+- **Privileges:** tables owned by `telvyn_migrator`; no grant to any runtime identity (`telvyn_app`, `telvyn_authn`,
+  `telvyn_finance` revoked; excluded from the grant scripts' generic loop). Since migration 57 (slice 4, below)
+  the definer owner `telvyn_ledger_fn` holds column-level SELECT on the columns the estimate resolver reads. Only `id`, `status`, `createdAt`,
   `updatedAt` have column defaults.
 - **Drift / privilege:** `TARIFF_FOUNDATION_DRIFT_OK` pins owner-only ACLs, **no rows**, no value-implying
   default, the guards, CHECKs and partial unique indexes, and "no tariff permission / operation", and
@@ -1205,3 +1208,40 @@ FinancialOperation, runtime grant or code path reads or writes these tables.
 - **Rollback:** previous release + a forward migration that drops the five tables, the six guard functions and
   the four enums (`TariffLifecycleStatus`, `TariffStatus`, `TariffDirection`, `RatingTimeBasis`) after proving
   they hold no rows, and removes the two check blocks in the same release.
+
+## Rating admission estimate reader — migration 57 (Step 14 slice 4, 2026-12-22; VALUE-FREE; not deployed)
+
+Migration `20261216000200_rating_admission_estimate_reader` (ws-a block; runs as `telvyn_migrator` inside the
+migration window, `scripts/db/ledger-migration-pre.sql`). Owner basis ADR-0033 Q2 / Q14; authorization
+2026-12-22 "Authorize, default-off". Inserts nothing; chooses no value.
+
+- **`billing.rating_admission_resolve(p_tenant_id uuid, p_destination_digits text, p_direction "TariffDirection")`**
+  — `LANGUAGE plpgsql STABLE SECURITY DEFINER`, owner `telvyn_ledger_fn`, `search_path = pg_catalog, pg_temp`
+  (no `jit` setting: R15 keeps `jit=off` for the reconciliation readers only). Resolves at the database's own
+  transaction time (`now()`): the tenant's **single** ACTIVE default billing account (a default is unique per
+  tenant and currency, so a multi-currency tenant has several and none is chosen — OD-C10) → the live
+  assignment whose `[effectiveFrom, effectiveTo)` contains t → the tariff (ACTIVE, not deleted) → the
+  PUBLISHED, live version with the greatest `effectiveFrom ≤ t` (DRAFT, RETIRED and future versions never
+  price a call) → its rating policy (status and increment columns as data) → the longest live rate prefix of
+  the destination for the direction (every prefix of the digits is probed through
+  `TariffRate_versionId_direction_matchPrefix_live_key`; exact = longest). Returns exactly one row, NULL from
+  the first missing link on; it decides nothing. As a STABLE function, every query reads the caller's
+  statement snapshot. Input errors: `RA001` (tenant / direction NULL), `RA002` (destination not 1–15 digits).
+- **Privileges:** EXECUTE `telvyn_app` only (`telvyn_authn`, `telvyn_finance`, PUBLIC: none). The owner gets
+  column-level SELECT only on: `TariffAssignment` (id, tenantId, billingAccountId, tariffId, effectiveFrom,
+  effectiveTo, deletedAt), `Tariff` (id, currency, status, deletedAt), `TariffVersion` (id, tariffId, status,
+  effectiveFrom, ratingPolicyId, deletedAt), `RatingPolicy` (id, status, minimumBilledSeconds,
+  initialIncrementSeconds, subsequentIncrementSeconds, deletedAt), `TariffRate` (versionId, direction,
+  matchPrefix, ratePerMinuteMicros, connectFeeMicros, deletedAt) — no author / editor / approver column, no
+  write. Its existing `BillingAccount` column reads are reused unchanged. No runtime identity gains any
+  tariff-table privilege (still 42501).
+- **Drift / privilege:** `RATING_ADMISSION_DRIFT_OK` pins the definer shape (owner, STABLE, pinned path only),
+  its resolution rules, read-only body, EXECUTE grantees, the exact owner column sets and "no runtime
+  privilege on a tariff table"; it is on the TB-R2 `telvyn_app` allow-list. `TARIFF_FOUNDATION_DRIFT_OK` now
+  admits column-level SELECT by `telvyn_ledger_fn` and nothing else (the "no rows" pin is unchanged).
+  `PRIV_CHECK_RATING_ADMISSION_OK` (as `telvyn_app`): may execute, resolves nothing for an unknown tenant,
+  validates input, cannot `SET ROLE telvyn_ledger_fn`.
+- **Consumer:** `RatingAdmissionService` (`apps/api/src/rating/`), only when `RATING_ADMISSION_MODE` is
+  `shadow` or `enforce` (default `off`: never called). See `docs/SECURITY.md` and `docs/RUNBOOK.md`.
+- **Rollback:** previous release + a forward migration that drops the function and revokes the column grants
+  (nothing references either; no data).

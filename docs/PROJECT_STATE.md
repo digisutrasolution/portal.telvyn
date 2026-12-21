@@ -51,6 +51,20 @@
 >   named image owner, staging, encrypted managed-database connectivity, staging E2E, a rollback rehearsal
 >   and the final image / SBOM; EXC-OS-001..006 undecided; no vulnerability exception approved. **#65**
 >   (draft) base-image evaluation — evaluation only, **never merges**.
+> - **`main` at slice 4 branch point (2026-12-22, verified with `git log origin/main`):** `a4324d2`, **56
+>   migrations** — Step 14 merges #81 `f651efe` (slice 1 fraud expiry re-check), #82 `016aab6` (TS-03/04/05
+>   contracts, Proposed), #84 `53827ed` (slice 8 harness skeleton), #83 `a4324d2` (slice 3 tariff foundation,
+>   migration 56). The "Current `main`" line above is the 2026-12-20 snapshot; the slice 3 / slice 8 bullets
+>   below predate their merges.
+> - **Step 14 slice 4 (2026-12-22, DRAFT PR, not merged, not deployed; owner "Authorize, default-off"):**
+>   server-computed admission estimate + no-tariff DENY behind `RATING_ADMISSION_MODE = off | shadow |
+>   enforce` (default **off** = unchanged; unknown value fails boot); migration 57
+>   `20261216000200_rating_admission_estimate_reader` (read-only definer `billing.rating_admission_resolve`,
+>   EXECUTE `telvyn_app` only; no runtime tariff-table privilege). `main` will have **57 migrations** after
+>   merge. The estimate window has **no default** (owner-undecided, Q3 / Q10), every tariff value stays
+>   PENDING, and `enforce` is owner-only behind the §5A drain; nothing enables it. Open owner decisions: the
+>   window, C17-b zero-rate meaning, OD-C10 currency rule (incl. multi-currency default accounts), OD-C03 /
+>   OD-C04 for final rating, whether `shadow` itself must drain (documented as yes), and enforce activation.
 > - **Step 14 slice 3 (2026-12-20, PR open, not merged):** customer tariff foundation schema, migration 56
 >   `20261216000100_customer_tariff_foundation` — inert and value-free (no rows, no default tariff, no
 >   commercial value; ADR-0033 Q13 / Q14). `main` will have **56 migrations** after merge. Every

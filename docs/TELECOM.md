@@ -414,3 +414,15 @@ Design only; nothing built, migrated or accepted. ADR-0032 and ADR-0033 stay **P
   `UsageReservation`, and the synthetic load harness whose pass criteria must be met before any
   reservation window is accepted. No window is chosen; 60 s is not accepted.
 - Owner questions: ADR-0033 "Step 13 proposed directions" (Q1–Q14).
+
+## Server-computed admission estimate — IMPLEMENTED, default OFF (Step 14 slice 4, 2026-12-22; draft PR; not deployed)
+
+`CallAuthorizationService.authorizeCall` (the `/v1/fraud/authorize` enforcing hook) can size its fraud hold
+from the customer sell tariff instead of the caller: `RATING_ADMISSION_MODE = off | shadow | enforce`
+(default `off`, unchanged behaviour). In `enforce` an OUTBOUND call is priced from the tenant's single ACTIVE
+default billing account → live tariff assignment → PUBLISHED version in effect → rating policy → longest
+matching rate prefix (LCR 12J-8 rule), at database time, and any missing link DENIES with a lowercase
+`rating` reason (`docs/RUNBOOK.md`). Every commercial value (rates, fees, increments, currency, the window)
+stays OWNER-UNDECIDED: none is chosen in code, config or seed, and the window has no default. Inbound /
+forwarded legs (OD-C07), the edge admission handler (TS-09), the billing gate and renewal are not part of
+this slice. Design: `docs/telecom/RESERVATION-RENEWAL-DESIGN.md` §12 row 4.
