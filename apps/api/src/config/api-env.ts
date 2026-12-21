@@ -4,6 +4,7 @@ import { parseEd25519PrivateKey } from "@/common/internal/keys";
 import { parseTrustedProxies, TRUST_NONE_LITERAL, TrustedProxyConfigError } from "@/common/client-ip";
 import { ConfigError, assertNoForeignSecrets, resolveSecrets, type EnvSource } from "./secrets";
 import { API_FOREIGN_SECRETS, API_SECRET_NAMES } from "./service-secrets";
+import { RatingAdmissionEnvShape } from "./rating-admission-config";
 
 /**
  * General API configuration (ADR-0025 I1/I2). Holds the telvyn_app database URL,
@@ -48,6 +49,9 @@ export const ApiEnvSchema = z.object({
         return z.NEVER;
       }
     }),
+  // Step 14 slice 4: server-computed admission estimate rollout switch (default off; an unknown
+  // mode fails the boot). See rating-admission-config.ts.
+  ...RatingAdmissionEnvShape,
 });
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;

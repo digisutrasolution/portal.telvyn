@@ -21,6 +21,8 @@ import { FraudSweeperService } from "./maintenance/fraud-sweeper.service";
 import { VelocityCounterService } from "./counters/velocity-counter.service";
 import { SpendReservationService } from "./reservations/spend-reservation.service";
 import { FraudAlertService } from "./alerts/fraud-alert.service";
+import { RatingAdmissionService } from "@/rating/rating-admission.service";
+import { RATING_ADMISSION_CONFIG, parseRatingAdmissionConfig } from "@/config/rating-admission-config";
 
 /**
  * Fraud control plane (Phase 12R, ADR-0021).
@@ -83,6 +85,9 @@ import { FraudAlertService } from "./alerts/fraud-alert.service";
     SpendReservationService,
     FraudAlertService,
     FraudSweeperService,
+    // Step 14 slice 4: server-computed admission estimate (default off; validated at boot).
+    { provide: RATING_ADMISSION_CONFIG, useFactory: () => parseRatingAdmissionConfig(process.env) },
+    RatingAdmissionService,
   ],
   exports: [
     FraudEventsService,
