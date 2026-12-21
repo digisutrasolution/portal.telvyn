@@ -203,6 +203,7 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
     // Phase 13-3D (ADR-0027 D5): + the five balance / history / statement / entry / platform-balance reads.
     // Phase 13-3E (ADR-0028 R15): + the ten bank-reconciliation reads (migration 47 added the by-id account read).
     // Phase 13-3F (WS-A): + the keyset receiving-account search; EMAIL-VERIFY-001 + the email-verification confirm.
+    // Step 14 slice 4: + the read-only tariff resolution for the admission estimate (migration 57).
     expect(await definers(app)).toEqual([
       "bank_recon_account_read", "bank_recon_accounts_read", "bank_recon_accounts_search", "bank_recon_candidates_read", "bank_recon_exceptions_read",
       "bank_recon_fundings_read", "bank_recon_history_read", "bank_recon_imports_read",
@@ -211,6 +212,7 @@ describe("identity separation: effective privileges (ADR-0023 TB-R1/R2)", () => 
       "billing_account_ledger_entries_read", "billing_account_ledger_entry_read",
       "billing_account_read", "billing_account_read_list", "billing_account_statement_read",
       "billing_account_transitions_read", "email_verification_confirm", "financial_audit_read", "platform_ledger_balances_read",
+      "rating_admission_resolve",
     ]);
     // Phase 13-3C (ADR-0026 F9): the read-only confirmation rendering (empty unless the actor may fund).
     expect(await definers(authn)).toEqual(["funding_confirmation_view"]);

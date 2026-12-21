@@ -27,6 +27,18 @@ info:
     HTTP: the edge-gateway invokes `CallAuthorizationService` in-process with a server-derived tenant
     after node authentication (EDGE_SERVICE_PRINCIPAL_PROPOSAL.md, F-BC-04). Both entry points share
     this contract's semantics.
+
+
+    **Status note 2026-12-22 (Step 14 slice 4, draft PR, not deployed; wire unchanged).** Behind the
+    rollout switch `RATING_ADMISSION_MODE` (default `off` = Part A as built, unchanged) the enforcing
+    route can size the hold from a server-computed estimate (ADR-0033 Q2 / Q14). In `enforce` the
+    caller's `estimatedCostMicros` is still accepted but ignored for the hold and the spend checks, a
+    missing or invalid customer sell tariff is DENY with `reasons[0].control = "rating"` and a lowercase
+    code (`no_tariff_assigned`, `no_rate_for_destination`, `policy_not_published`, `currency_mismatch`,
+    `overflow`, `estimate_unavailable`), and the replay fingerprint binds the normalized destination only
+    (no amount; R4). This supersedes, for `enforce`, Part B's caller-sized `estimatedCost` and its
+    amount-bound fingerprint; the Part B money shape (OD-C15 / OD-C16) is still undecided. `telvyn.v1.yaml`
+    is unchanged (the reason `code` is a free string there).
   x-telvyn-status: PROPOSAL
 tags:
   - name: fraud

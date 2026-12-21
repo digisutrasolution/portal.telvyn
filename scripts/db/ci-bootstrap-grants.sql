@@ -76,7 +76,9 @@ DECLARE
     'ReconciliationException',
     -- Step 14 slice 3 (ADR-0033 Q13/Q14): the customer tariff foundation is inert and
     -- value-free; no runtime identity reads or writes it until a later slice grants
-    -- exactly what it needs.
+    -- exactly what it needs. Step 14 slice 4 (migration 57) reads them only through the
+    -- definer billing.rating_admission_resolve (EXECUTE telvyn_app, granted by the migration);
+    -- this script never grants a tariff table to the runtime.
     'RatingPolicy',
     'Tariff',
     'TariffVersion',

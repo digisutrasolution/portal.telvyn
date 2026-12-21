@@ -676,3 +676,36 @@ SELECT "currency", "kind", count(*) AS unresolved, min("createdAt") AS oldest
   FROM "ReconciliationException" WHERE "status" <> 'RESOLVED'
  GROUP BY "currency", "kind" ORDER BY "currency", "kind";
 ```
+
+## Rating admission estimate (Step 14 slice 4) — read the shadow counters, diagnose DENYs (not deployed)
+
+`RATING_ADMISSION_MODE` (`off` default | `shadow` | `enforce`) and
+`RATING_ADMISSION_ESTIMATE_WINDOW_SECONDS` (no default; owner-undecided) are read by the `api` at boot; an
+unknown mode fails the boot. Changing either is a §5A drain (`docs/deploy/RUNBOOK_DEPLOY_ROLLBACK.md`);
+`enforce` is owner-only.
+
+- **Shadow / enforce counters** (bounded labels, per tenant per UTC day, kept 8 days, best-effort): Redis hash
+  `fraud:rating:<tenantId>:<yyyymmdd>`, read-only with `HGETALL`. Fields: `<mode>:ok`,
+  `<mode>:<code>:<detail>`, `<mode>:caller_estimate_divergent` (the caller's `estimatedCostMicros` differed
+  from the server estimate; in `enforce` the caller value is ignored). Each evaluation also logs one line
+  `rating_admission mode=… tenant=… outcome=… detail=… caller_estimate=absent|equal|divergent|unrated`
+  (no amounts, no destination).
+- **Enforce DENY reasons** (`reasons[0].control = "rating"`, lowercase code; a `FraudEvent` with
+  `source = "rating"` is raised, throttled per tenant and code):
+
+  | code | detail | meaning / operator action |
+  |---|---|---|
+  | `no_tariff_assigned` | `no_billing_account` / `no_assignment` / `tariff_not_active` / `no_version_in_effect` | no ACTIVE default billing account, no live assignment, a retired / deleted tariff, or no PUBLISHED version in effect (DRAFT, RETIRED and future versions never price). Today, with no tariffs, every call. Platform tariff management (not built) |
+  | `no_rate_for_destination` | `no_rate` | the version has no live rate prefix for the destination |
+  | `policy_not_published` | `policy_missing` / `policy_not_published` | the version's rating policy is not PUBLISHED |
+  | `currency_mismatch` | `tariff_account_currency` / `hold_currency` | tariff ≠ billing-account currency, or ≠ the tenant's spend-limit currency (no FX, OD-C10) |
+  | `overflow` | `overflow` | the estimate exceeds the ledger / hold bound — never truncated |
+  | `estimate_unavailable` | `window_undecided` / `zero_rate_undecided` / `connect_fee_unset` / `billing_account_ambiguous` / `invalid_destination` / `store_unavailable` | an owner-undecided input (no window; zero rate C17-b; NULL connect fee; several default accounts) or the reader failed — fail closed |
+
+- **Latency budget (engineering default, not commercial):** the resolver read is bounded by
+  `RATING_RESOLVE_TIMEOUT_MS` (1 000 ms) and the counter write by `RATING_OUTCOME_RECORD_TIMEOUT_MS` (250 ms).
+  A rise in `store_unavailable` means the database is slow or failing; in `enforce` those calls are DENIED.
+- **Before enabling `enforce`** see the activation prerequisites in `docs/SECURITY.md` (uncovered
+  destinations and NULL connect fees DENY; window approval; preview divergence; spend-currency DENY first).
+- The fraud controls (kill switches, destination rules, spend, velocity, concurrency) always run first and
+  keep their own codes. `/v1/fraud/authorize/preview` is unchanged in every mode (dry run, caller estimate).

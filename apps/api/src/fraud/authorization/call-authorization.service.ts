@@ -7,6 +7,8 @@ import { SpendReservationService, type FinalizeOutcome, type SpendReservationVie
 import { FraudAlertService } from "../alerts/fraud-alert.service";
 import { FraudAuthorizationService } from "./fraud-authorization.service";
 import type { FraudDecision, FraudDecisionReason } from "./fraud-decision";
+import { RatingAdmissionService } from "@/rating/rating-admission.service";
+import { checkHoldCurrency, type EstimateDeny, type EstimateResult } from "@/rating/admission-estimate";
 
 /**
  * Call Authorization — the enforcing hook (Phase 12R-8, ADR-0021). The FIRST
@@ -62,10 +64,25 @@ import type { FraudDecision, FraudDecisionReason } from "./fraud-decision";
  * canonical request (normalized destination + estimate). A replay with the same
  * callKey and a different fingerprint is 409 `call_key_reused` (alerted), never
  * an ALLOW for the original hold.
+ *
+ * **Server-computed estimate (Step 14 slice 4; ADR-0033 Q2 / Q14; owner "Authorize, default-off").**
+ * `RATING_ADMISSION_MODE` (rating-admission-config.ts) selects:
+ *  - `off` (default): exactly the behaviour above — the caller's optional estimate is evaluated,
+ *    held and fingerprinted (v1); the tariff reader is never called.
+ *  - `shadow`: additionally computes the server estimate and records the would-be outcome
+ *    (bounded labels); decision, hold, fingerprint and response are unchanged.
+ *  - `enforce`: the server estimate replaces the caller's for the spend checks and the hold, in
+ *    the tariff currency; any rating DENY (no tariff, no rate, unpublished policy, currency
+ *    mismatch, overflow, estimate unavailable) denies with a lowercase `rating` reason, after the
+ *    fraud controls (kill switch, destination, spend, velocity), which always run first. A hold is
+ *    never zero. The fingerprint (v2) binds only the destination (R4); the caller's
+ *    `estimatedCostMicros` is still accepted on the wire but ignored, and a divergence is recorded.
+ * Switching modes changes the fingerprint version of new holds → a call-admission contract change
+ * that is NOT mixed-version safe (RUNBOOK_DEPLOY_ROLLBACK.md §5A drain / §7A rollback).
  */
 
 /** How long an authorized call holds its reservation before the TTL sweeper returns it (max call duration). */
-const CALL_RESERVATION_TTL_SECONDS = 6 * 3600;
+export const CALL_RESERVATION_TTL_SECONDS = 6 * 3600;
 
 export interface AuthorizeCallInput {
   /** Idempotency key for this call attempt — the token used to settle/release it. */
@@ -103,6 +120,21 @@ export function authorizeFingerprint(destinationRaw: string, estimatedCostMicros
   return createHash("sha256").update(canonical).digest("hex");
 }
 
+/**
+ * Enforce-mode fingerprint (R4, Step 14 slice 4): the hold is sized by the server, so the replay
+ * fingerprint binds only the normalized destination — never the caller's estimate. Versioned (v2)
+ * so it can never equal a v1 fingerprint.
+ */
+export function serverEstimateFingerprint(destinationRaw: string): string {
+  const norm = normalizeE164(destinationRaw);
+  const canonical = JSON.stringify({
+    v: 2,
+    destination: norm.ok ? norm.value.e164 : `raw:${destinationRaw.trim()}`,
+    estimate: "server",
+  });
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
 @Injectable()
 export class CallAuthorizationService {
   private readonly logger = new Logger(CallAuthorizationService.name);
@@ -112,21 +144,41 @@ export class CallAuthorizationService {
     private readonly counters: VelocityCounterService,
     private readonly reservations: SpendReservationService,
     private readonly alerts: FraudAlertService,
+    private readonly rating: RatingAdmissionService,
   ) {}
 
   /** Authorize a live call: decide, and on ALLOW commit the enforcing side effects. */
   async authorizeCall(ctx: TenantContext, input: AuthorizeCallInput): Promise<CallAuthorization> {
-    const fingerprint = authorizeFingerprint(input.destinationRaw, input.estimatedCostMicros);
+    const mode = this.rating.mode;
+    const enforce = mode === "enforce";
+    const fingerprint = enforce
+      ? serverEstimateFingerprint(input.destinationRaw)
+      : authorizeFingerprint(input.destinationRaw, input.estimatedCostMicros);
 
     // 1. Idempotency — a retry of an already-authorized call takes nothing twice.
     const existing = await this.reservations.find(ctx, input.callKey);
     if (existing) return this.replay(input, existing, fingerprint);
 
+    // 1b. Server estimate (slice 4). off: never computed. shadow: computed and recorded only.
+    // enforce: replaces the caller's estimate for the spend checks and the hold.
+    // Defensive (AGENT-12 Low-2): the service never throws by contract; if it ever did, shadow
+    // continues exactly as off, and enforce fails closed (store_unavailable → DENY below).
+    let estimate: EstimateResult | null = null;
+    if (mode !== "off") {
+      try {
+        estimate = await this.rating.estimate(ctx.tenantId, input.destinationRaw);
+      } catch {
+        estimate = { ok: false, code: "estimate_unavailable", detail: "store_unavailable" };
+      }
+      if (mode === "shadow") await this.recordRating(ctx.tenantId, estimate, input.estimatedCostMicros);
+    }
+    const evaluatedEstimate = enforce ? (estimate?.ok ? Number(estimate.amountMicros) : undefined) : input.estimatedCostMicros;
+
     // 2. Decide (pre-state). A DENY here is a kill-switch / destination / currency /
     // per-call spend / invalid-destination / fail-closed reject — no side effects taken.
     const { decision, velocityLimits, spendLimits, spendCurrency } = await this.authorization.decide(ctx, {
       destinationRaw: input.destinationRaw,
-      estimatedCostMicros: input.estimatedCostMicros,
+      estimatedCostMicros: evaluatedEstimate,
     });
     if (decision.decision === "DENY") {
       // A concurrent retry of this same call may have created (and counted) the hold
@@ -138,12 +190,29 @@ export class CallAuthorizationService {
       return this.deny(decision.reasons, decision.destinationE164, decision.destinationCountry);
     }
 
+    // 2b. enforce: the fraud controls passed; now the rating outcome decides (fail closed, never zero).
+    let holdMicros = input.estimatedCostMicros ?? 0;
+    let holdCurrency = spendCurrency;
+    if (enforce) {
+      const final = estimate === null ? null : estimate.ok ? checkHoldCurrency(estimate, spendCurrency) : estimate;
+      if (final === null || !final.ok) {
+        const d: EstimateDeny = final ?? { ok: false, code: "estimate_unavailable", detail: "store_unavailable" };
+        await this.recordRating(ctx.tenantId, d, input.estimatedCostMicros);
+        const raced = await this.reservations.find(ctx, input.callKey);
+        if (raced) return this.replay(input, raced, fingerprint);
+        return this.denyRating(input.callKey, d, decision);
+      }
+      await this.recordRating(ctx.tenantId, final, input.estimatedCostMicros);
+      holdMicros = Number(final.amountMicros);
+      holdCurrency = final.currency as typeof spendCurrency;
+    }
+
     // 3. ALLOW (pre-state) — commit the enforcing side effects, race-safe + fail-closed.
     // The hold is created first (it claims the callKey); only its creator takes a slot.
     const reserved = await this.reservations.reserve(ctx, {
       idempotencyKey: input.callKey,
-      amountMicros: input.estimatedCostMicros ?? 0,
-      currency: spendCurrency,
+      amountMicros: holdMicros,
+      currency: holdCurrency,
       requestFingerprint: fingerprint,
       correlationId: input.callKey,
       ttlSeconds: CALL_RESERVATION_TTL_SECONDS,
@@ -167,6 +236,7 @@ export class CallAuthorizationService {
       }
 
       const periodCaps = spendLimits.filter((s) => s.period !== "PER_CALL");
+      // enforce: holdCurrency === spendCurrency whenever spend limits exist (checkHoldCurrency).
       if (periodCaps.length > 0 && spendCurrency !== null) {
         // Read the windows this hold was counted in (its recorded createdAt), so a
         // commit that straddles 00:00 UTC is checked against the totals that include it (F-S13-RR-01).
@@ -266,6 +336,27 @@ export class CallAuthorizationService {
     const denied: FraudDecision = {
       decision: "DENY",
       reasons: [{ control, code, message: `${code} (enforced at commit)` }],
+      destinationE164: base.destinationE164,
+      destinationCountry: base.destinationCountry,
+    };
+    await this.alerts.alertOnDecision(denied, { correlationId: callKey });
+    return this.deny(denied.reasons, denied.destinationE164, denied.destinationCountry);
+  }
+
+  /** Outcome recording is observability only: a failure can never change an admission outcome (Low-2). */
+  private async recordRating(tenantId: string, result: EstimateResult, callerEstimateMicros: number | undefined): Promise<void> {
+    try {
+      await this.rating.recordOutcome(tenantId, result, callerEstimateMicros);
+    } catch {
+      // fail-open
+    }
+  }
+
+  /** enforce: a rating DENY after the fraud controls passed — nothing was committed; alert and deny (lowercase code). */
+  private async denyRating(callKey: string, d: EstimateDeny, base: FraudDecision): Promise<CallAuthorization> {
+    const denied: FraudDecision = {
+      decision: "DENY",
+      reasons: [{ control: "rating", code: d.code, message: `server estimate unavailable: ${d.code} (${d.detail})` }],
       destinationE164: base.destinationE164,
       destinationCountry: base.destinationCountry,
     };

@@ -1034,7 +1034,9 @@ BEGIN
          'billing.bank_recon_matches_read(uuid,uuid,text,uuid,uuid,integer)',
          'billing.bank_recon_exceptions_read(uuid,uuid,text,text,uuid,uuid,integer)',
          'billing.bank_recon_summary_read(uuid,uuid)',
-         'billing.bank_recon_history_read(uuid,uuid,uuid,uuid,integer)');
+         'billing.bank_recon_history_read(uuid,uuid,uuid,uuid,integer)',
+         -- Step 14 slice 4: the read-only tariff resolution for the admission estimate.
+         'billing.rating_admission_resolve(uuid,text,"TariffDirection")');
     CONTINUE WHEN r.secdef AND r.who = 'telvyn_finance' AND r.sig IN (
          'billing.billing_account_provision(uuid,uuid,uuid,uuid,"Currency",text,boolean,text,text,text)',
          'billing.billing_account_transition(uuid,uuid,uuid,uuid,"BillingAccountStatus",text,text,text)',
@@ -2600,6 +2602,9 @@ $$;
 -- triggers; no row (no seed, no default tariff), no value-implying column default, no
 -- privilege for anyone but the owner, no tariff permission or operation. The tariff
 -- management / estimate slices must update the "no rows" and "no grantee" pins below.
+-- Step 14 slice 4 (migration 20261216000200) updated the "no grantee" pin: the only other
+-- grantee is the definer owner telvyn_ledger_fn, with column-level SELECT on exactly the
+-- columns billing.rating_admission_resolve reads (asserted in RATING_ADMISSION_DRIFT_OK).
 -- -----------------------------------------------------------------------------
 DO $$
 DECLARE
@@ -2620,11 +2625,16 @@ BEGIN
       FROM pg_class c, aclexplode(c.relacl) a
      WHERE c.oid = to_regclass(format('public.%I', v_t)) AND a.grantee <> c.relowner;
     IF v_txt IS NOT NULL THEN
-      RAISE EXCEPTION 'DRIFT: % grants privileges to % (the tariff foundation is inert)', v_t, v_txt;
+      RAISE EXCEPTION 'DRIFT: % grants table privileges to % (the tariff foundation is inert)', v_t, v_txt;
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass(format('public.%I', v_t))
-                 AND a.attnum > 0 AND NOT a.attisdropped AND a.attacl IS NOT NULL) THEN
-      RAISE EXCEPTION 'DRIFT: % has a column-level grant', v_t;
+    -- Column-level grants: only the slice 4 definer owner, SELECT only (exact set pinned below).
+    SELECT string_agg(DISTINCT pg_get_userbyid(x.grantee) || ':' || x.privilege_type, ',') INTO v_txt
+      FROM pg_attribute a, aclexplode(a.attacl) x
+     WHERE a.attrelid = to_regclass(format('public.%I', v_t)) AND a.attnum > 0 AND NOT a.attisdropped
+       AND a.attacl IS NOT NULL AND x.grantee <> (SELECT c.relowner FROM pg_class c WHERE c.oid = a.attrelid)
+       AND NOT (pg_get_userbyid(x.grantee) = 'telvyn_ledger_fn' AND x.privilege_type = 'SELECT');
+    IF v_txt IS NOT NULL THEN
+      RAISE EXCEPTION 'DRIFT: % has a column-level grant other than telvyn_ledger_fn SELECT: %', v_t, v_txt;
     END IF;
     SELECT string_agg(a.attname, ',') INTO v_txt
       FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
@@ -2743,4 +2753,86 @@ BEGIN
   END IF;
 END
 $$;
-\echo 'TARIFF_FOUNDATION_DRIFT_OK: five inert, value-free tariff tables (owner-only, no rows, no value defaults); guard and TRUNCATE-guard triggers, publish / maker-checker CHECKs and partial unique indexes intact; no tariff permission or operation.'
+\echo 'TARIFF_FOUNDATION_DRIFT_OK: five inert, value-free tariff tables (owner-only plus the slice 4 definer owner's column reads, no rows, no value defaults); guard and TRUNCATE-guard triggers, publish / maker-checker CHECKs and partial unique indexes intact; no tariff permission or operation.'
+-- -----------------------------------------------------------------------------
+-- RATING ADMISSION ESTIMATE READER (Step 14 slice 4; migration 20261216000200; ADR-0033
+-- Q2 / Q14; owner "Authorize, default-off" 2026-12-22). One read-only SECURITY DEFINER,
+-- billing.rating_admission_resolve, owned by telvyn_ledger_fn (STABLE, pinned search_path,
+-- no jit setting), EXECUTE telvyn_app only; its owner reads exactly the listed tariff columns
+-- (column-level SELECT, no write); no runtime identity holds anything on a tariff table.
+-- -----------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_sig text := 'billing.rating_admission_resolve(uuid,text,"TariffDirection")';
+  v_txt text;
+  v_t   text;
+  r     record;
+BEGIN
+  IF to_regprocedure(v_sig) IS NULL THEN
+    RAISE EXCEPTION 'DRIFT: % is missing (migration 20261216000200 not applied)', v_sig;
+  END IF;
+  SELECT p.prosrc INTO v_txt FROM pg_proc p
+   WHERE p.oid = to_regprocedure(v_sig) AND p.prosecdef AND p.provolatile = 's'
+     AND pg_get_userbyid(p.proowner) = 'telvyn_ledger_fn'
+     AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'];
+  IF v_txt IS NULL THEN
+    RAISE EXCEPTION 'DRIFT: % must be a STABLE SECURITY DEFINER owned by telvyn_ledger_fn with only a pinned search_path', v_sig;
+  END IF;
+  -- Resolution rules still present (DB time; single ACTIVE default account; live assignment;
+  -- PUBLISHED version with effectiveFrom <= t; soft deletes excluded; longest live prefix).
+  FOREACH v_t IN ARRAY ARRAY['now()', '"isDefault"', 'default_account_count <> 1', '''ACTIVE''',
+                             '"effectiveTo" > v_t', '''PUBLISHED''', '"effectiveFrom" <= v_t',
+                             '"deletedAt" IS NULL', '= ANY (v_prefixes)', 'length(r."matchPrefix") DESC',
+                             'RA001', 'RA002'] LOOP
+    IF position(v_t IN v_txt) = 0 THEN
+      RAISE EXCEPTION 'DRIFT: % lost a resolution rule (%)', v_sig, v_t;
+    END IF;
+  END LOOP;
+  IF v_txt ~* '\m(insert|update|delete|truncate|execute|perform)\M' THEN
+    RAISE EXCEPTION 'DRIFT: % must stay read-only (no write, dynamic SQL or PERFORM)', v_sig;
+  END IF;
+  SELECT string_agg(DISTINCT pg_get_userbyid(a.grantee), ',' ORDER BY pg_get_userbyid(a.grantee)) INTO v_txt
+    FROM pg_proc p, aclexplode(p.proacl) a
+   WHERE p.oid = to_regprocedure(v_sig) AND a.privilege_type = 'EXECUTE';
+  IF v_txt IS DISTINCT FROM 'telvyn_app,telvyn_ledger_fn' THEN
+    RAISE EXCEPTION 'DRIFT: % EXECUTE grantees changed: %', v_sig, coalesce(v_txt, '<none>');
+  END IF;
+  IF has_function_privilege('public', v_sig, 'EXECUTE') OR has_function_privilege('telvyn_authn', v_sig, 'EXECUTE')
+     OR has_function_privilege('telvyn_finance', v_sig, 'EXECUTE') THEN
+    RAISE EXCEPTION 'DRIFT: only telvyn_app may execute %', v_sig;
+  END IF;
+  -- The owner's tariff reads: exact column sets, SELECT only, no table-level privilege.
+  FOR r IN SELECT * FROM (VALUES
+      ('TariffAssignment', 'billingAccountId,deletedAt,effectiveFrom,effectiveTo,id,tariffId,tenantId'),
+      ('Tariff',           'currency,deletedAt,id,status'),
+      ('TariffVersion',    'deletedAt,effectiveFrom,id,ratingPolicyId,status,tariffId'),
+      ('RatingPolicy',     'deletedAt,id,initialIncrementSeconds,minimumBilledSeconds,status,subsequentIncrementSeconds'),
+      ('TariffRate',       'connectFeeMicros,deletedAt,direction,matchPrefix,ratePerMinuteMicros,versionId')) AS t(tbl, cols) LOOP
+    SELECT string_agg(column_name::text, ',' ORDER BY column_name::text) INTO v_txt
+      FROM information_schema.column_privileges
+     WHERE table_schema = 'public' AND table_name = r.tbl AND grantee = 'telvyn_ledger_fn' AND privilege_type = 'SELECT';
+    IF v_txt IS DISTINCT FROM r.cols THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn SELECT columns on % changed: %', r.tbl, coalesce(v_txt, '<none>');
+    END IF;
+    IF has_table_privilege('telvyn_ledger_fn', format('public.%I', r.tbl), 'SELECT')
+       OR has_any_column_privilege('telvyn_ledger_fn', format('public.%I', r.tbl), 'INSERT')
+       OR has_any_column_privilege('telvyn_ledger_fn', format('public.%I', r.tbl), 'UPDATE')
+       OR has_table_privilege('telvyn_ledger_fn', format('public.%I', r.tbl), 'DELETE')
+       OR has_table_privilege('telvyn_ledger_fn', format('public.%I', r.tbl), 'TRUNCATE') THEN
+      RAISE EXCEPTION 'DRIFT: telvyn_ledger_fn must hold only column-level SELECT on %', r.tbl;
+    END IF;
+    IF EXISTS (SELECT 1 FROM unnest(ARRAY['telvyn_app', 'telvyn_authn', 'telvyn_finance']) w(who)
+                WHERE has_any_column_privilege(w.who, format('public.%I', r.tbl), 'SELECT')
+                   OR has_any_column_privilege(w.who, format('public.%I', r.tbl), 'INSERT')
+                   OR has_any_column_privilege(w.who, format('public.%I', r.tbl), 'UPDATE')
+                   OR has_table_privilege(w.who, format('public.%I', r.tbl), 'DELETE')
+                   OR has_table_privilege(w.who, format('public.%I', r.tbl), 'TRUNCATE')) THEN
+      RAISE EXCEPTION 'DRIFT: a runtime identity holds a privilege on % (estimate reads go through the definer only)', r.tbl;
+    END IF;
+  END LOOP;
+  IF pg_has_role('telvyn_app', 'telvyn_ledger_fn', 'MEMBER') THEN
+    RAISE EXCEPTION 'DRIFT: telvyn_app must not be a member of telvyn_ledger_fn';
+  END IF;
+END
+$$;
+\echo 'RATING_ADMISSION_DRIFT_OK: billing.rating_admission_resolve is a read-only STABLE definer (telvyn_ledger_fn, pinned search_path), EXECUTE telvyn_app only; its owner reads exact tariff columns; no runtime identity holds a tariff-table privilege.'

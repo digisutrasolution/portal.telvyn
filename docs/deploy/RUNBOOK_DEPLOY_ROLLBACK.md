@@ -140,6 +140,26 @@ adds `expiresAt <= now` to the sweep's guarded UPDATE, and no version moves `exp
 old and new instances expire the same holds; concurrent sweeps stay status-guarded. A later release that
 lets `expiresAt` move (renewal) must not run beside a version without this re-check (§5A drain).
 
+**Step 14 slice 4 (server-computed admission estimate, migration 57, `RATING_ADMISSION_MODE`).** Shipping
+the release with the mode at its default **`off`** is mixed-version safe: `off` is today's behaviour
+byte-for-byte (same decisions, holds, v1 fingerprints, responses), and migration 57 only adds a read-only
+function and column grants to its owner. **Changing the mode is a call-admission contract change and is NOT
+mixed-version safe**, in either direction:
+- every instance must run the same mode (two instances in different modes give one call two different
+  answers; `enforce` holds carry a v2 fingerprint, so a retry reaching an `off` / `shadow` instance — or a
+  v1 hold retried on an `enforce` instance — is 409 `call_key_reused`);
+- so every mode change (`off` ↔ `shadow` ↔ `enforce`) follows §5A in full: D2 global kill switch, D3 drain to
+  **zero** `ACTIVE` holds with a `requestFingerprint` (abandon the remainder through the running version; the
+  6 h sweep fallback does not apply), D4 stop every instance, D6 start every instance with the new value,
+  D7–D8 verify and reopen;
+- **`enforce` is owner-only.** It must not be set in any shipped config, compose file or environment
+  template. With no tariff assigned, `enforce` DENIES every call `no_tariff_assigned`, and without an
+  owner-approved `RATING_ADMISSION_ESTIMATE_WINDOW_SECONDS` every call is `estimate_unavailable`
+  (`window_undecided`); that is the intended fail-closed state, not an outage;
+- rollback from `enforce` (or `shadow`) to `off` is §7A: kill switch, drain the new-mode holds through the
+  same mode, stop, restart with `off`. A code rollback of this release itself while the mode is `off` is a
+  plain §7 rollback; migration 57 stays (expand-only).
+
 Callers must retry `complete` / `abandon` on 5xx/connection errors during D4–D6. If they don't, the
 sweep expires the holds after the TTL; the result is over-counting, never extra calls.
 

@@ -914,4 +914,44 @@ $$;
 
 \echo 'PRIV_CHECK_TARIFF_FOUNDATION_OK: runtime role denied every read, write and TRUNCATE on the five tariff tables; no tariff permission exists.'
 
+-- =============================================================================
+-- Step 14 slice 4 (migration 20261216000200; ADR-0033 Q2/Q14; owner "Authorize,
+-- default-off"): the runtime role reads tariff data ONLY through the read-only
+-- definer billing.rating_admission_resolve. Positive: it may execute it, and for a
+-- tenant with no billing account it resolves nothing (one row, every link NULL).
+-- Negative: every tariff table is still 42501 (block above), and the runtime role
+-- cannot assume the definer owner.
+-- =============================================================================
+DO $$
+DECLARE
+  r record;
+  n integer;
+BEGIN
+  IF to_regprocedure('billing.rating_admission_resolve(uuid,text,"TariffDirection")') IS NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: billing.rating_admission_resolve missing (migration 20261216000200 not applied)';
+  END IF;
+  IF NOT has_function_privilege(current_user, 'billing.rating_admission_resolve(uuid,text,"TariffDirection")', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PRIV_FAIL: runtime role cannot execute billing.rating_admission_resolve';
+  END IF;
+  SELECT count(*) INTO n FROM billing.rating_admission_resolve(uuidv7(), '14155550123', 'OUTBOUND');
+  SELECT * INTO r FROM billing.rating_admission_resolve(uuidv7(), '14155550123', 'OUTBOUND');
+  IF n <> 1 OR r.resolved_at IS NULL OR r.default_account_count <> 0 OR r.billing_account_id IS NOT NULL
+     OR r.tariff_id IS NOT NULL OR r.tariff_version_id IS NOT NULL OR r.rate_per_minute_micros IS NOT NULL THEN
+    RAISE EXCEPTION 'PRIV_FAIL: rating_admission_resolve resolved something for an unknown tenant';
+  END IF;
+  BEGIN
+    PERFORM * FROM billing.rating_admission_resolve(uuidv7(), '+1415', 'OUTBOUND');
+    RAISE EXCEPTION 'PRIV_FAIL: rating_admission_resolve accepted a non-digit destination';
+  EXCEPTION WHEN SQLSTATE 'RA002' THEN NULL;
+  END;
+  BEGIN
+    SET LOCAL ROLE telvyn_ledger_fn;
+    RAISE EXCEPTION 'PRIV_FAIL: runtime role could assume telvyn_ledger_fn';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;  -- 42501: the expected denial
+  END;
+END
+$$;
+
+\echo 'PRIV_CHECK_RATING_ADMISSION_OK: runtime role executes only the read-only tariff resolver (nothing resolved for an unknown tenant; input validated), still denied every tariff table, and cannot assume the definer owner.'
+
 \echo 'PRIV_CHECK_OK: restricted runtime-role privilege verification passed.'

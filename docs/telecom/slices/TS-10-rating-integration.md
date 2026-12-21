@@ -4,6 +4,10 @@
   §7 (settlement interface); `CUSTOMER-SELL-TARIFF-FOUNDATION.md` (PR #69, Proposed);
   `usage-rating.v1.proposal.yaml`; `telecom-events.v1.asyncapi.yaml` (`billing.usage.rated`).
   Nothing built. **No monetary value is chosen here.**
+- **Status note 2026-12-22:** point 1 (admission estimate) is implemented for the existing
+  `/v1/fraud/authorize` hook behind `RATING_ADMISSION_MODE` (default off; Step 14 slice 4, draft PR) as a
+  *sizing* function only (`apps/api/src/rating/admission-estimate.ts`, rounds up, value-free). Final rating
+  (`rate`, `maxBillableSeconds`, `inputsHash`) and point 2 are still not built.
 
 ## Goal
 
