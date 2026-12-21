@@ -1669,5 +1669,24 @@ Q14 ("no silent default and no zero-cost fallback"); authorization 2026-12-22 "A
   function returns only the resolved rate facts for that tenant's own account.
 - **Bounded observability.** Outcome labels are a fixed enum (no free text, amounts or destinations);
   counter writes are fail-open and never affect admission.
+- **Bounded latency, never an outcome change (AGENT-12 Low-1 / Low-2).** The resolver read has a latency
+  budget (`RATING_RESOLVE_TIMEOUT_MS`, engineering default 1 000 ms: statement timeout, pool wait and an outer
+  cleared-timer ceiling); the outcome counter write is bounded (`RATING_OUTCOME_RECORD_TIMEOUT_MS`, 250 ms) and
+  fail-open. A timeout, error or malformed row is `store_unavailable`: DENY in `enforce`, recorded only in
+  `shadow`. The call-authorization branch also catches any unexpected error from the rating service, so
+  `shadow` stays identical to `off` and `enforce` fails closed.
+- **Carried forward (AGENT-12 Low-3):** the definer reuses the shared NOLOGIN owner `telvyn_ledger_fn` and
+  takes a tenant id argument bound only by the server-side `TenantContext` (the `billing_account_*` definer
+  pattern). Follow-up: a dedicated NOLOGIN `telvyn_rating_fn` and session-context binding when ADR-0030 RLS
+  lands.
+- **Activation prerequisites for `enforce` (AGENT-12 Info-4 / Info-5; owner):**
+  1. destinations without a matching rate and tariffs with a NULL connect fee DENY (fail-closed by design) —
+     the owner's tariffs must cover every destination that should be callable;
+  2. the estimate window `RATING_ADMISSION_ESTIMATE_WINDOW_SECONDS` needs an owner-approved value (no default);
+  3. `/v1/fraud/authorize/preview` still evaluates the caller's estimate, so in `enforce` preview and enforcing
+     answers can diverge;
+  4. a server estimate in a currency other than the tenant's spend-limit currency may DENY first with a
+     fraud spend reason (the spend caps compare the server amount before the rating currency check runs),
+     not as `currency_mismatch`; it is denied either way, only the reported reason differs.
 - **Residuals:** final rating (TS-10), the billing gate / `UsageReservation` (slice 5), renewal (slice 6)
   and the edge admission path (TS-09) are not built; the preview route still evaluates the caller's estimate.

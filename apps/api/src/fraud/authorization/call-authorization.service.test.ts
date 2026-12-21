@@ -443,6 +443,45 @@ describe("rating admission — enforce", () => {
   });
 });
 
+describe("rating admission — a throwing rating service can never change the outcome (AGENT-12 Low-2)", () => {
+  const boom = () => vi.fn().mockRejectedValue(new Error("boom"));
+  it("shadow: estimate() throws → identical to off (decision, hold, fingerprint, response)", async () => {
+    const off = make({ decide: vi.fn().mockResolvedValue(decision({ spendCurrency: "EUR" })) });
+    const sh = make({ mode: "shadow", estimate: boom(), decide: vi.fn().mockResolvedValue(decision({ spendCurrency: "EUR" })) });
+    const rOff = await off.svc.authorizeCall(ctx, input);
+    const rSh = await sh.svc.authorizeCall(ctx, input);
+    expect(rSh).toEqual(rOff);
+    expect(sh.reserve.mock.calls).toEqual(off.reserve.mock.calls);
+    expect(sh.decide.mock.calls).toEqual(off.decide.mock.calls);
+    expect(sh.recordOutcome).toHaveBeenCalledWith("t1", { ok: false, code: "estimate_unavailable", detail: "store_unavailable" }, 1000);
+  });
+  it("shadow: recordOutcome() throws → identical to off", async () => {
+    const off = make();
+    const sh = make({ mode: "shadow", recordOutcome: boom() });
+    expect(await sh.svc.authorizeCall(ctx, input)).toEqual(await off.svc.authorizeCall(ctx, input));
+    expect(sh.reserve.mock.calls).toEqual(off.reserve.mock.calls);
+  });
+  it("enforce: estimate() throws → fail-closed DENY estimate_unavailable, nothing reserved", async () => {
+    const { svc, reserve, alertOnDecision } = make({ mode: "enforce", estimate: boom() });
+    const r = await svc.authorizeCall(ctx, input);
+    expect(r.decision).toBe("DENY");
+    expect(r.reasons).toEqual([expect.objectContaining({ control: "rating", code: "estimate_unavailable" })]);
+    expect(r.reasons[0].message).toContain("store_unavailable");
+    expect(reserve).not.toHaveBeenCalled();
+    expect(alertOnDecision).toHaveBeenCalled();
+  });
+  it("enforce: recordOutcome() throws → the decision is unchanged (ALLOW still holds the server amount; DENY still denies)", async () => {
+    const ok = make({ mode: "enforce", estimate: vi.fn().mockResolvedValue(SERVER_OK), recordOutcome: boom(), decide: vi.fn().mockResolvedValue(decision({ spendCurrency: "EUR" })) });
+    expect((await ok.svc.authorizeCall(ctx, input)).decision).toBe("ALLOW");
+    expect(ok.reserve).toHaveBeenCalledWith(ctx, expect.objectContaining({ amountMicros: 4242, currency: "EUR" }));
+    const no = make({ mode: "enforce", recordOutcome: boom() });
+    const r = await no.svc.authorizeCall(ctx, input);
+    expect(r.decision).toBe("DENY");
+    expect(r.reasons[0]).toEqual(expect.objectContaining({ control: "rating", code: "no_tariff_assigned" }));
+    expect(no.reserve).not.toHaveBeenCalled();
+  });
+});
+
 describe("fingerprints", () => {
   it("v2 ignores the estimate, follows the normalized destination, and never equals v1", () => {
     expect(serverEstimateFingerprint("+1 (415) 555-0123")).toBe(serverEstimateFingerprint(DEST));

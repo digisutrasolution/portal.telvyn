@@ -1242,6 +1242,14 @@ migration window, `scripts/db/ledger-migration-pre.sql`). Owner basis ADR-0033 Q
   `PRIV_CHECK_RATING_ADMISSION_OK` (as `telvyn_app`): may execute, resolves nothing for an unknown tenant,
   validates input, cannot `SET ROLE telvyn_ledger_fn`.
 - **Consumer:** `RatingAdmissionService` (`apps/api/src/rating/`), only when `RATING_ADMISSION_MODE` is
-  `shadow` or `enforce` (default `off`: never called). See `docs/SECURITY.md` and `docs/RUNBOOK.md`.
+  `shadow` or `enforce` (default `off`: never called). It calls the function in one READ ONLY transaction with
+  `SET LOCAL statement_timeout`, a bounded pool wait and an outer cleared-timer ceiling, all
+  `RATING_RESOLVE_TIMEOUT_MS` (an engineering default of 1 000 ms, not a commercial value); a timeout, error or
+  malformed row is `estimate_unavailable / store_unavailable`. See `docs/SECURITY.md` and `docs/RUNBOOK.md`.
+- **Carried forward (AGENT-12 Low-3, accepted for this slice):** the definer reuses the shared NOLOGIN owner
+  `telvyn_ledger_fn` and takes the tenant id as an argument bound by the server-side `TenantContext`, exactly
+  like the existing `billing_account_*` definers; nothing in the database binds the argument to the caller.
+  Follow-up: a dedicated NOLOGIN `telvyn_rating_fn` owner, and session-context binding of the tenant once
+  ADR-0030 RLS lands.
 - **Rollback:** previous release + a forward migration that drops the function and revokes the column grants
   (nothing references either; no data).

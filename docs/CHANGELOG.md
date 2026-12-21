@@ -26,6 +26,13 @@ Format: Keep a Changelog; SemVer once releases begin.
   "no grantee" pin now admits only that definer owner's column reads. New guarded E2E
   `rating-admission-estimate.e2e.test.ts` (SYNTHETIC prices only). Enforce is not enabled anywhere; turning
   `shadow` / `enforce` on is a call-admission change that needs the §5A drain (owner-only for enforce).
+  Independent review (AGENT-12) fixes: the resolver read is bounded (READ ONLY transaction, `SET LOCAL
+  statement_timeout`, pool wait and a cleared-timer ceiling, engineering default `RATING_RESOLVE_TIMEOUT_MS`
+  1 000 ms), the counter write is bounded (250 ms) and fail-open, every rating error is caught so `shadow`
+  cannot change an outcome and `enforce` fails closed (`store_unavailable`); new
+  `rating-admission.service.test.ts`. Carried forward: shared `telvyn_ledger_fn` definer owner with a
+  `TenantContext`-bound tenant argument (dedicated `telvyn_rating_fn` + RLS binding later); `enforce`
+  activation prerequisites recorded in `docs/SECURITY.md`.
 - 2026-12-20 — **feat(billing): customer tariff foundation schema, value-free (Step 14 slice 3; migration 56
   `20261216000100_customer_tariff_foundation`; inert; not deployed).** Owner basis ADR-0033 Q13 / Q14
   (2026-12-19). Five platform tables `RatingPolicy`, `Tariff`, `TariffVersion`, `TariffRate`,

@@ -702,5 +702,10 @@ unknown mode fails the boot. Changing either is a §5A drain (`docs/deploy/RUNBO
   | `overflow` | `overflow` | the estimate exceeds the ledger / hold bound — never truncated |
   | `estimate_unavailable` | `window_undecided` / `zero_rate_undecided` / `connect_fee_unset` / `billing_account_ambiguous` / `invalid_destination` / `store_unavailable` | an owner-undecided input (no window; zero rate C17-b; NULL connect fee; several default accounts) or the reader failed — fail closed |
 
+- **Latency budget (engineering default, not commercial):** the resolver read is bounded by
+  `RATING_RESOLVE_TIMEOUT_MS` (1 000 ms) and the counter write by `RATING_OUTCOME_RECORD_TIMEOUT_MS` (250 ms).
+  A rise in `store_unavailable` means the database is slow or failing; in `enforce` those calls are DENIED.
+- **Before enabling `enforce`** see the activation prerequisites in `docs/SECURITY.md` (uncovered
+  destinations and NULL connect fees DENY; window approval; preview divergence; spend-currency DENY first).
 - The fraud controls (kill switches, destination rules, spend, velocity, concurrency) always run first and
   keep their own codes. `/v1/fraud/authorize/preview` is unchanged in every mode (dry run, caller estimate).

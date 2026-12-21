@@ -161,10 +161,16 @@ export class CallAuthorizationService {
 
     // 1b. Server estimate (slice 4). off: never computed. shadow: computed and recorded only.
     // enforce: replaces the caller's estimate for the spend checks and the hold.
+    // Defensive (AGENT-12 Low-2): the service never throws by contract; if it ever did, shadow
+    // continues exactly as off, and enforce fails closed (store_unavailable → DENY below).
     let estimate: EstimateResult | null = null;
     if (mode !== "off") {
-      estimate = await this.rating.estimate(ctx.tenantId, input.destinationRaw);
-      if (mode === "shadow") await this.rating.recordOutcome(ctx.tenantId, estimate, input.estimatedCostMicros);
+      try {
+        estimate = await this.rating.estimate(ctx.tenantId, input.destinationRaw);
+      } catch {
+        estimate = { ok: false, code: "estimate_unavailable", detail: "store_unavailable" };
+      }
+      if (mode === "shadow") await this.recordRating(ctx.tenantId, estimate, input.estimatedCostMicros);
     }
     const evaluatedEstimate = enforce ? (estimate?.ok ? Number(estimate.amountMicros) : undefined) : input.estimatedCostMicros;
 
@@ -191,12 +197,12 @@ export class CallAuthorizationService {
       const final = estimate === null ? null : estimate.ok ? checkHoldCurrency(estimate, spendCurrency) : estimate;
       if (final === null || !final.ok) {
         const d: EstimateDeny = final ?? { ok: false, code: "estimate_unavailable", detail: "store_unavailable" };
-        await this.rating.recordOutcome(ctx.tenantId, d, input.estimatedCostMicros);
+        await this.recordRating(ctx.tenantId, d, input.estimatedCostMicros);
         const raced = await this.reservations.find(ctx, input.callKey);
         if (raced) return this.replay(input, raced, fingerprint);
         return this.denyRating(input.callKey, d, decision);
       }
-      await this.rating.recordOutcome(ctx.tenantId, final, input.estimatedCostMicros);
+      await this.recordRating(ctx.tenantId, final, input.estimatedCostMicros);
       holdMicros = Number(final.amountMicros);
       holdCurrency = final.currency as typeof spendCurrency;
     }
@@ -335,6 +341,15 @@ export class CallAuthorizationService {
     };
     await this.alerts.alertOnDecision(denied, { correlationId: callKey });
     return this.deny(denied.reasons, denied.destinationE164, denied.destinationCountry);
+  }
+
+  /** Outcome recording is observability only: a failure can never change an admission outcome (Low-2). */
+  private async recordRating(tenantId: string, result: EstimateResult, callerEstimateMicros: number | undefined): Promise<void> {
+    try {
+      await this.rating.recordOutcome(tenantId, result, callerEstimateMicros);
+    } catch {
+      // fail-open
+    }
   }
 
   /** enforce: a rating DENY after the fraud controls passed — nothing was committed; alert and deny (lowercase code). */
